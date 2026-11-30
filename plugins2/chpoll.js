@@ -37,9 +37,10 @@ async function prepare(conn, args, reply) {
     const options = info && info.options;
     const option = voter.pickOption(choice, options);
     if (!option) {
-        return reply(options
+        await reply(options
             ? `❌ Ye option poll mein nahi mila.\n\n📋 *Options:*\n${options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
-            : '❌ Poll ke options nahi mile.') && null;
+            : '❌ Poll ke options nahi mile.');
+        return null;
     }
     if (!options && /^\d+$|^[a-z]$/i.test(choice)) {
         await reply('⚠️ Poll ke options fetch nahi hue, isliye number/letter nahi chalega. Option ka *poora naam* likho (jaisa poll mein hai).');

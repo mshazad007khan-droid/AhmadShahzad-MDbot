@@ -73,12 +73,15 @@ async function addExif(webp) {
     } catch (_) { return webp; }
 }
 
-async function makeSticker(input, dir, secs) {
+async function makeSticker(input, dir, secs, fit) {
     const out = path.join(dir, 'st.webp');
     const tries = [{ fps: 15, size: 512, q: 45 }, { fps: 12, size: 512, q: 32 }, { fps: 10, size: 400, q: 24 }, { fps: 8, size: 320, q: 18 }];
     let last = null;
     for (const t of tries) {
-        const vf = `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${t.size}:${t.size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`;
+        // v15: default = FULL SIZE (video poora canvas bhar deta hai, beech se barabar katta hai). `.as fit` = poori video chhoti dikhe (pehle jaisa)
+        const vf = fit
+            ? `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${t.size}:${t.size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`
+            : `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=increase:flags=lanczos,crop=${t.size}:${t.size},format=yuva420p`;
         await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(secs), '-i', input, '-vf', vf, '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(t.q), '-compression_level', '4', '-loop', '0', '-preset', 'default', '-vsync', '0', out], 120000);
         last = fs.readFileSync(out);
         if (last.length <= MAX_STICKER) break;
@@ -120,6 +123,7 @@ cmd({
     const { from, args } = ctx;
     const a = (args || []).map(x => String(x).toLowerCase());
     const mode = a.find(x => ['note', 'sticker', 'voice', 'legacy'].includes(x)) || (String(process.env.AS_MODE || '').toLowerCase() === 'legacy' ? 'legacy' : 'both');
+    const fitMode = a.includes('fit');
     const secs = Math.min(10, Math.max(1, parseFloat(a.find(x => /^\d+(\.\d+)?$/.test(x))) || 8));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asx_'));
     try {
@@ -136,7 +140,7 @@ cmd({
         // ── NATIVE sound sticker (default) ──
         if (mode === 'both' && audio) {
             try {
-                const st = await makeSticker(input, dir, secs);
+                const st = await makeSticker(input, dir, secs, fitMode);
                 const ogg = await makeSoundOgg(input, dir, secs);
                 await require('../lib/soundsticker').send(conn, from, { webp: st, ogg, seconds: Math.min(secs, 9.9), quoted: mek });
                 return;
@@ -145,7 +149,7 @@ cmd({
             }
         }
         if (mode !== 'voice') {
-            const st = await makeSticker(input, dir, secs);
+            const st = await makeSticker(input, dir, secs, fitMode);
             await conn.sendMessage(from, { sticker: st }, { quoted: mek });
         }
         if (mode !== 'sticker') {

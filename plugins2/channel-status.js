@@ -228,6 +228,8 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     if (!(await requirePremium(ctx))) return;
+    // chforward bot ke apne account se forward karta hai — sirf owner / paired user (gcforward jaisa), koi ajnabi nahi
+    if (!require('../lib/premium-check').isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
     return require('../lib/chforward').run(conn, mek, ctx, (ctx.args || []).join(' '));
 });
 

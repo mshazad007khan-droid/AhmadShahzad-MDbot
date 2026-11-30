@@ -75,10 +75,17 @@ async function toVoiceNote(input, dir, af) {
 const skipvoice = require('../lib/skipvoice');
 // messageId pehle se register: bgmusic/voice-changer hook is voice ko dobara process karke delete na kar de
 const sendPtt = async (conn, ctx, mek, buf) => {
-    try { return await conn.sendMessage(ctx.from, { audio: buf, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: mek, messageId: skipvoice.newId() }); }
+    // v15 FIX (.me ki voice kahi forward nahi hoti thi): voice note ke saath seconds + waveform bhi jate hain —
+    // bina inke WhatsApp ise "adhoora" voice maanta hai aur forward / replay theek nahi chalta.
+    let meta = {};
+    try { meta = await require('../lib/chforward').voiceMeta(buf); } catch (_) {}
+    const content = { audio: buf, mimetype: 'audio/ogg; codecs=opus', ptt: true };
+    if (meta.seconds) content.seconds = meta.seconds;
+    if (meta.waveform) content.waveform = meta.waveform;
+    try { return await conn.sendMessage(ctx.from, content, { quoted: mek, messageId: skipvoice.newId() }); }
     catch (e) {   // v13.2: messageId / quoted ki wajah se fail ho to seedha simple send
         console.warn('[ME] ptt send retry:', e && e.message);
-        return conn.sendMessage(ctx.from, { audio: buf, mimetype: 'audio/ogg; codecs=opus', ptt: true });
+        return conn.sendMessage(ctx.from, content);
     }
 };
 
