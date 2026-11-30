@@ -18,7 +18,7 @@
 - Sirf free/legal sources — pirate sites ki APIs aksar band ho jati hain aur copyright ka masla hai.
 
 ## Naam
-- `arslan.js` → `ahmadcore.js`; `arslanLog/arslanPair/arslanStore/arslanmd` → `ahmad*` (sab 96 jagah). Bot ke behaviour mein koi farq nahi.
+- `ahmadshahzad.js` → `ahmadcore.js`; `ahmadshahzadLog/ahmadshahzadPair/ahmadshahzadStore/ahmadshahzadmd` → `ahmad*` (sab 96 jagah). Bot ke behaviour mein koi farq nahi.
 - `lib/system.js` dobara obfuscate (source: `_source_unobfuscated/system.src.js`). Strong obfuscation ke liye: `npm i && node scripts/obfuscate-system.js` (javascript-obfuscator install hone par wahi use hota hai).
 
 ## v12.1 — pairing "code mila par connect nahi hua" FIX

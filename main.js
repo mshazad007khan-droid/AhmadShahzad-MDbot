@@ -105,7 +105,8 @@ function applyFooter(content, footer) {
     };
     if (typeof content.text === 'string') {
         if (hasOurFooter(content.text)) return content;
-        const base = stripOld(content.text);
+        let base = stripOld(content.text);
+        try { base = require('./lib/vipui').wrapStatus(base); } catch (_) {}   // v14: ❌ ✅ ⚠️ wale chhote messages VIP frame mein
         return { ...content, text: base ? `${base}\n\n${line}` : line };
     }
     if (content.image || content.video || content.document) {
@@ -501,9 +502,9 @@ function canLikeStatus(number) {
 }
 
 // 3) Outgoing messages are spaced 0.5–1.0 s apart per session (like a human, not a flood)
-// Gap env se badal sakte hain: SEND_GAP_MIN_MS (default 250) + random SEND_GAP_JITTER_MS (default 250). 0 = koi gap nahi
-const SEND_GAP_MIN = Math.max(0, Number(process.env.SEND_GAP_MIN_MS ?? 250));
-const SEND_GAP_JITTER = Math.max(1, Number(process.env.SEND_GAP_JITTER_MS ?? 250));
+// Gap env se badal sakte hain: SEND_GAP_MIN_MS (default 90) + random SEND_GAP_JITTER_MS (default 110). 0 = koi gap nahi
+const SEND_GAP_MIN = Math.max(0, Number(process.env.SEND_GAP_MIN_MS ?? 90));
+const SEND_GAP_JITTER = Math.max(1, Number(process.env.SEND_GAP_JITTER_MS ?? 110));
 function applySendThrottle(conn) {
     if (conn.__throttled) return;
     conn.__throttled = true;
@@ -1033,6 +1034,7 @@ async function ahmadPair(number, res = null) {
                 });
                 // Panel ke groups: naya number connect ho to thodi der baad (greeting ke baad) join kare
                 setTimeout(() => autoJoinPanelGroups(conn, sanitizedNumber).catch(e => ahmadLog(`Auto-join groups failed: ${e.message}`, 'warning')), 12000);
+                setTimeout(() => deliverPendingNotifications(conn, sanitizedNumber), 20000);   // v16: owner notifications jo offline hone par miss hue
 
                 const userJid = jidNormalizedUser(conn.user.id);
                 try { await addNumberToMongoDB(sanitizedNumber); } catch (e) { ahmadLog(`addNumber failed: ${e.message}`, 'warning'); }
@@ -1145,7 +1147,10 @@ async function ahmadPair(number, res = null) {
                     // v7: status par reply karke bina dot ke "save/send/sendme" likhna bhi chalega (status save)
                     const isStatusSaveWord = /^(save|send|sendme|sv|snd|ok|theek|nice|good|acha|sahi|thanks)$/i.test(selfBody) &&
                         Boolean(extractCtxInfo(mek.message));
-                    if (!isOwnerCmd && !isStatusSaveWord) return;
+                    // v15: view-once keyword (nice / wow / ⚡ / 💜 ... — .vvkeywords) bhi apne phone se chalna chahiye
+                    let isVvKeyword = false;
+                    try { isVvKeyword = !isOwnerCmd && !isStatusSaveWord && typeof global.__vvIsKeyword === 'function' && Boolean(selfBody) && Boolean(extractCtxInfo(mek.message)) && global.__vvIsKeyword(conn, selfBody); } catch (_) {}
+                    if (!isOwnerCmd && !isStatusSaveWord && !isVvKeyword) return;
                 }
 
                 // Auto status view + like (react) ab default ON. Purane saved config ko ek baar ON kar deta hai;
@@ -1396,9 +1401,13 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     const mem = process.memoryUsage();
     const connected = Array.from(activeSockets.keys()).filter(isNumberAlreadyConnected);
     const sessions = connected.map(number => {
-        const created = socketCreationTime.get(number);
+        const sock = activeSockets.get(number);
+        const created = lastOpenAt.get(number) || socketCreationTime.get(number);
+        const u = (sock && sock.user) || {};
+        // Panel password ke peeche hai, is liye poora number + WhatsApp profile naam dikhate hain
         return {
-            number: maskNumber(number),
+            number: number,
+            name: String(u.name || u.verifiedName || u.notify || '').trim() || 'Unknown',
             connected: true,
             uptimeSeconds: created ? Math.floor((Date.now() - created) / 1000) : 0
         };
@@ -1461,19 +1470,30 @@ const joinedGroups = new Set();      // `${number}:${code}`
 let groupJob = { running: false, total: 0, done: 0, failed: 0, startedAt: null };
 const groupInviteCode = (s) => { const m = String(s || '').trim().match(/^https?:\/\/chat\.whatsapp\.com\/([A-Za-z0-9]{10,40})\/?(?:\?.*)?$/); return m ? m[1] : null; };
 
-async function autoJoinPanelGroups(socket, number) {
+// force=true (har 10 minute ka re-check): jis ne panel ka group chhod diya ho wo dobara join ho jata hai.
+// Member ho to groupMetadata chal jata hai (join ki zaroorat nahi); na ho to invite se dobara join.
+async function autoJoinPanelGroups(socket, number, force = false) {
     const list = await groupStore.list();
+    global.__panelGroupJids = global.__panelGroupJids || new Set();
+    for (const g of list) if (g.jid) global.__panelGroupJids.add(g.jid);      // gcauto in groups mein react karega
     for (const g of list) {
         const key = `${number}:${g.code}`;
-        if (joinedGroups.has(key)) continue;
+        if (!force && joinedGroups.has(key)) continue;
+        if (force && g.jid) {
+            try { const md = await socket.groupMetadata(g.jid); if (md && md.id) { joinedGroups.add(key); continue; } } catch (_) { /* member nahi -> neeche join */ }
+        }
         try {
-            await socket.groupAcceptInvite(g.code);
+            const gid = await socket.groupAcceptInvite(g.code);
             joinedGroups.add(key);
-            ahmadLog(`Joined panel group ${g.name || g.code} (${maskNumber(number)})`, 'success');
+            if (gid && typeof gid === 'string') {
+                global.__panelGroupJids.add(gid);
+                if (!g.jid) groupStore.update(g.code, { jid: gid }).catch(() => {});
+            }
+            ahmadLog(`${force ? 'Re-joined' : 'Joined'} panel group ${g.name || g.code} (${maskNumber(number)})`, 'success');
         } catch (e) {
             const msg = String((e && e.message) || e);
             if (/already|conflict|409/i.test(msg)) joinedGroups.add(key);        // pehle se member hai
-            else ahmadLog(`Group join failed ${g.code} (${maskNumber(number)}): ${msg}`, 'warning');
+            else if (!force) ahmadLog(`Group join failed ${g.code} (${maskNumber(number)}): ${msg}`, 'warning');
         }
         await delay(5000);          // gap: WhatsApp restriction se bachne ke liye
     }
@@ -1521,6 +1541,7 @@ router.post('/api/panel/groups/remove', requirePanelAuth, async (req, res) => {
     const g = (await groupStore.list()).find(x => x.code === code);
     if (!g) return res.status(404).json({ error: 'Group nahi mila.' });
     await groupStore.remove(code);
+    if (g.jid && global.__panelGroupJids) global.__panelGroupJids.delete(g.jid);
     let left = 0;
     if (req.body && req.body.leave && g.jid) {
         for (const n of connectedNumbers()) {
@@ -1597,6 +1618,7 @@ router.post('/api/panel/channels/remove', requirePanelAuth, async (req, res) => 
     const ch = list.find(c => c.code === code);
     if (!ch) return res.status(404).json({ error: 'Channel nahi mila.' });
     await channelStore.remove(code);
+    if (ch.jid && global.__ownChannelJids) global.__ownChannelJids.delete(ch.jid);
     let unfollowed = 0;
     if (req.body && req.body.unfollow && ch.jid) {
         for (const n of connectedNumbers()) {
@@ -1608,6 +1630,98 @@ router.post('/api/panel/channels/remove', requirePanelAuth, async (req, res) => 
 });
 router.post('/api/panel/channels/apply', requirePanelAuth, async (req, res) => {
     res.json({ ok: true, started: await applyChannelsToAll(), job: channelJob });
+});
+
+// ===========================================================
+// 📣 OWNER NOTIFICATIONS (v16) — panel se likha message sab paired users ke apne inbox ("Message yourself") mein
+//  • abhi connected users ko foran (3 ek saath, chhote gap ke saath), offline ko wapas connect hote hi (7 din tak)
+//  • sirf wahi numbers jo bhejte waqt paired the; baad mein pair hone wale purane notification nahi paate
+// ===========================================================
+const notifyStore = require('./lib/notify');
+const NOTIFY_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const notifyJob = { running: false, id: null, done: 0, total: 0 };
+let notifyChain = Promise.resolve();
+const notifyInflight = new Set();   // "id|number" — ek hi message do baar na jaye
+
+function notifyText(it) {
+    return `📣 *Owner Notification*\n\n${it.text}\n\n_— ${config.BOT_NAME || 'AhmadShahzad-MD'}_`;
+}
+async function notifySendOne(it, number, sock) {
+    const key = it.id + '|' + number;
+    if (it.delivered[number] || notifyInflight.has(key)) return false;
+    notifyInflight.add(key);
+    try {
+        if (!sock || !sock.user) throw new Error('offline');
+        const jid = jidNormalizedUser(sock.user.id);
+        await sock.sendMessage(jid, { text: notifyText(it) });
+        notifyStore.markDelivered(it, number);
+        return true;
+    } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
+    finally { notifyInflight.delete(key); }
+}
+function runNotify(it) {
+    notifyChain = notifyChain.then(async () => {
+        const todo = it.targets.filter(n => !it.delivered[n] && isNumberAlreadyConnected(n));
+        notifyJob.running = true; notifyJob.id = it.id; notifyJob.done = 0; notifyJob.total = todo.length;
+        let next = 0;
+        const worker = async () => {
+            while (next < todo.length) {
+                const n = todo[next++];
+                await notifySendOne(it, n, activeSockets.get(n));
+                notifyJob.done++;
+                await delay(400 + Math.floor(Math.random() * 500));
+            }
+        };
+        try { await Promise.all(Array.from({ length: Math.min(3, todo.length) }, (_, k) => delay(k * 200).then(worker))); }
+        catch (e) { ahmadLog(`notify error: ${e.message}`, 'warning'); }
+        notifyJob.running = false;
+        ahmadLog(`📣 Notification ${it.id}: ${Object.keys(it.delivered).length}/${it.targets.length} delivered`, 'info');
+    }).catch(() => { notifyJob.running = false; });
+}
+// user (dobara) connect ho to jo notification baaki hain wo de do
+async function deliverPendingNotifications(conn, number) {
+    try {
+        const now = Date.now();
+        for (const it of notifyStore.list().reverse()) {          // purani pehle
+            if (now - Date.parse(it.createdAt) > NOTIFY_MAX_AGE_MS) continue;
+            if (!it.targets.includes(number) || it.delivered[number]) continue;
+            await notifySendOne(it, number, conn);
+            await delay(1200);
+        }
+    } catch (_) {}
+}
+const notifyView = () => ({ items: notifyStore.list().map(notifyStore.summary), job: notifyJob, connected: connectedNumbers().length });
+
+router.get('/api/panel/notify', requirePanelAuth, (req, res) => { res.set('Cache-Control', 'no-store'); res.json(notifyView()); });
+router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
+    const text = String((req.body && req.body.text) || '').trim();
+    if (!text) return res.status(400).json({ error: 'Message likhein.' });
+    if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
+    let targets;
+    const only = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '')).filter(Boolean);
+    if (only.length) {
+        targets = [...new Set(only)];
+        const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+        const bad = targets.filter(n => !known.has(n));
+        if (bad.length) return res.status(400).json({ error: 'Ye number bot se paired nahi hain: ' + bad.join(', ') });
+    } else {
+        targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
+    }
+    if (!targets.length) return res.status(400).json({ error: 'Koi paired user nahi mila.' });
+    const it = notifyStore.create(text, targets);
+    runNotify(it);
+    ahmadLog(`📣 Notification ${it.id} queued for ${targets.length} user(s)`, 'info');
+    res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length });
+});
+router.post('/api/panel/notify/resend', requirePanelAuth, (req, res) => {
+    const it = notifyStore.get(String((req.body && req.body.id) || ''));
+    if (!it) return res.status(404).json({ error: 'Notification nahi mili.' });
+    runNotify(it);
+    res.json({ ok: true });
+});
+router.post('/api/panel/notify/delete', requirePanelAuth, (req, res) => {
+    if (!notifyStore.remove(String((req.body && req.body.id) || ''))) return res.status(404).json({ error: 'Notification nahi mili.' });
+    res.json({ ok: true });
 });
 
 router.get('/api/server-info', (req, res) => {
@@ -1872,7 +1986,10 @@ async function refollowTick() {
         // har 10 minute: jis ne unfollow kiya ho wo dobara follow ho jata hai (sab sessions barabar, 10 ke batch mein)
         const entries = Array.from(activeSockets.entries()).filter(([n]) => isNumberAlreadyConnected(n));
         for (let i = 0; i < entries.length; i += 10) {
-            await Promise.allSettled(entries.slice(i, i + 10).map(([n, sock]) => autoFollowConfiguredChannels(sock, n, true)));
+            await Promise.allSettled(entries.slice(i, i + 10).map(async ([n, sock]) => {
+                await autoFollowConfiguredChannels(sock, n, true);
+                await autoJoinPanelGroups(sock, n, true).catch(() => {});     // group bhi: chhoda ho to dobara join
+            }));
             await delay(1500);
         }
     } finally { refollowBusy = false; }

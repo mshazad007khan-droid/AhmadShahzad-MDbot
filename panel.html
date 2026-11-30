@@ -199,6 +199,19 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div id="rcs"><div class="sk"></div><div class="sk"></div></div></div>
     </section>
 
+    <!-- NOTIFY -->
+    <section class="page" id="p-nt">
+      <div class="glass card"><h2>📣 Owner Notification</h2>
+        <div class="sub">Yahan jo likhenge wo <b>sab paired users ke apne inbox</b> (Message yourself) mein chala jayega. Jo user abhi offline hai use wapas connect hote hi mil jayega (7 din tak).</div>
+        <textarea id="ntText" rows="6" maxlength="3000" placeholder="Misal: Aaj bot mein naye commands add hue hain. .menu likh kar dekhein 🔥" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
+        <div class="row wrap" style="margin-top:8px"><input id="ntNums" type="text" placeholder="(optional) sirf in numbers ko: 923001234567, 923009876543 — khali = sab users" autocomplete="off"></div>
+        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn" id="ntSend">📤 Send Notification</button></div>
+        <div id="ntJob"></div>
+      </div>
+      <div class="glass card"><h2 style="margin:0 0 4px">History <span class="chip" id="ntN">0</span></h2><div class="sub">Delivered = inbox mein pahunch gaya. Pending = abhi offline, connect hote hi jayega.</div>
+        <div id="ntList"><div class="sk"></div></div></div>
+    </section>
+
     <!-- LOGS -->
     <section class="page" id="p-lg">
       <div class="glass card"><div class="row wrap"><h2 style="margin:0">🧾 Logs</h2><span class="sp"></span>
@@ -221,7 +234,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   'use strict';
   var $=function(i){return document.getElementById(i)};
   var TOKEN='', timer=null, page='dash', lastCh=null, lastGr=null, lastMetrics=null, logsData=[], lvFilter='all', logTick=0, pending={};
-  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['lg','🧾','Logs'],['sv','🌐','Servers']];
+  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['nt','📣','Notify'],['lg','🧾','Logs'],['sv','🌐','Servers']];
 
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
   function api(path,opt){opt=opt||{};opt.headers=Object.assign({'x-panel-token':TOKEN,'Content-Type':'application/json'},opt.headers||{});
@@ -264,7 +277,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     Array.prototype.forEach.call(document.querySelectorAll('[data-p]'),function(e){e.classList.toggle('on',e.getAttribute('data-p')===p)});
     $('title').textContent=PAGES.filter(function(x){return x[0]===p})[0][2];window.scrollTo(0,0);
     try{ss()&&ss().setItem('ahmad_page',p)}catch(e){}
-    if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
+    if(p==='nt')loadNotify();if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
   document.addEventListener('click',function(e){
     var n=e.target.closest&&e.target.closest('[data-p]');if(n){go(n.getAttribute('data-p'));return}
     var c=e.target.closest&&e.target.closest('[data-copy]');if(c){copy(c.getAttribute('data-copy'))}});
@@ -285,7 +298,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     if(box.getAttribute('data-n')!=String(cards.length)){box.setAttribute('data-n',cards.length);box.innerHTML=cards.map(function(c,i){return '<div class="glass stat"><div class="l">'+c[0]+' '+c[1]+'</div><div class="v" id="sv'+i+'">–</div><div class="h">'+c[3]+'</div></div>'}).join('')}
     cards.forEach(function(c,i){var el=$('sv'+i);if(!el)return;if(c[4]!=null)el.textContent=c[4];else if(c[2]!=null)countUp(el,Number(c[2]));else el.textContent='–'});
     var items=s.items||[];$('sessCount').textContent=items.length;
-    $('sessList').innerHTML=items.length?items.map(function(x){return '<div class="sess"><span class="dot"></span><b>'+esc(x.number)+'</b><span class="sp"></span><span class="chip g">'+(x.connected===false?'offline':'connected')+'</span><span class="chip">⏱ '+dur(x.uptimeSeconds)+'</span></div>'}).join(''):'<div class="empty">Abhi koi session connected nahi hai.</div>';
+    $('sessList').innerHTML=items.length?items.map(function(x){return '<div class="sess"><span class="dot"></span><b>+'+esc(x.number)+'</b><span style="opacity:.85">👤 '+esc(x.name||'')+'</span><span class="sp"></span><span class="chip g">'+(x.connected===false?'offline':'connected')+'</span><span class="chip">⏱ '+dur(x.uptimeSeconds)+'</span></div>'}).join(''):'<div class="empty">Abhi koi session connected nahi hai.</div>';
     var chips=[];if(sys.nodeVersion)chips.push('Node '+sys.nodeVersion);if(sys.platform)chips.push(sys.platform);if(sys.cpuCores)chips.push(sys.cpuCores+' CPU');
     if(sys.hostTotalMemoryMB)chips.push('Host RAM '+sys.hostFreeMemoryMB+' / '+sys.hostTotalMemoryMB+' MB free');if(mem.heapUsedMB!=null)chips.push('Heap '+mem.heapUsedMB+' MB');
     if(sys.loadAverage&&sys.loadAverage.length)chips.push('Load '+sys.loadAverage.map(function(x){return x.toFixed(2)}).join(' '));
@@ -371,12 +384,32 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   $('glink').addEventListener('keydown',function(e){if(e.key==='Enter')$('gadd').click()});
   $('gapply').onclick=function(){post('/api/panel/groups/apply').then(function(r){toast(r.started?'Apply shuru ho gaya':'Pehle se chal raha hai','ok');kick();loadGroups()}).catch(function(e){toast(e.message,'er')})};
 
+  /* notifications */
+  var lastNt=null;
+  function renderNotify(d){lastNt=d;var it=d.items||[];$('ntN').textContent=it.length;var j=d.job||{};
+    $('ntJob').innerHTML=j.running?'<div class="note"><span>⏳</span><span>Bhej raha hoon… <b>'+j.done+'/'+j.total+'</b></span></div>':'';
+    $('ntList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);
+      return '<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="info" style="flex:1;min-width:200px"><div class="nm">'+esc(x.text.length>140?x.text.slice(0,140)+'…':x.text)+'</div>'
+      +'<div class="mut sm">'+t.toLocaleString()+'</div><div class="chips" style="margin-top:6px"><span class="chip g">✅ '+x.delivered+'/'+x.total+'</span>'+(x.pending?'<span class="chip">⏳ pending '+x.pending+'</span>':'')+'</div></div>'
+      +(x.pending?'<button class="btn s" data-ntre="'+esc(x.id)+'">🔁 Retry</button>':'')+'<button class="btn s" data-ntdel="'+esc(x.id)+'">🗑️</button></div>'}).join(''):'<div class="empty">Abhi koi notification nahi bheji.</div>'}
+  function loadNotify(){return api('/api/panel/notify').then(renderNotify).catch(function(){})}
+  $('ntText').addEventListener('input',function(){$('ntCount').textContent=$('ntText').value.length+'/3000'});
+  $('ntSend').onclick=function(){var t=$('ntText').value.trim(),n=$('ntNums').value.trim();if(!t){toast('Message likhein','er');return}
+    confirmDlg({title:'Notification bhejein?',text:n?'Sirf chune hue numbers ko jayegi.':'Ye message SAB paired users ke inbox mein jayega.',ok:'Haan, bhejo'}).then(function(r){if(!r)return;
+      $('ntSend').disabled=true;
+      post('/api/panel/notify',{text:t,numbers:n}).then(function(x){$('ntText').value='';$('ntCount').textContent='0/3000';toast('Queue ho gaya — '+x.connectedNow+' abhi connected, baaki connect hote hi','ok');kick();return loadNotify()})
+      .catch(function(e){toast(e.message,'er')}).then(function(){$('ntSend').disabled=false})})};
+  document.addEventListener('click',function(e){
+    var a=e.target.closest&&e.target.closest('[data-ntre]');if(a){post('/api/panel/notify/resend',{id:a.getAttribute('data-ntre')}).then(function(){toast('Dobara bhej raha hoon','ok');kick();loadNotify()}).catch(function(er){toast(er.message,'er')})}
+    var b=e.target.closest&&e.target.closest('[data-ntdel]');if(b){confirmDlg({title:'History se hata dein?',text:'Jo pending users ko abhi nahi mila, unhe ye ab nahi jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/notify/delete',{id:b.getAttribute('data-ntdel')}).then(loadNotify).catch(function(er){toast(er.message,'er')})})}});
+
   /* polling: 2s while a job runs, else 5s */
-  function running(){return !!((lastCh&&lastCh.job&&lastCh.job.running)||(lastGr&&lastGr.job&&lastGr.job.running))}
+  function running(){return !!((lastNt&&lastNt.job&&lastNt.job.running)||(lastCh&&lastCh.job&&lastCh.job.running)||(lastGr&&lastGr.job&&lastGr.job.running))}
   function tick(){
     if(!TOKEN)return;logTick++;
     var jobs=[];
     if(page==='ch'||page==='gr'||page==='dash'||running()||logTick%2===0){jobs.push(loadChannels().catch(function(){}),loadGroups().catch(function(){}))}
+    if(page==='nt'||(lastNt&&lastNt.job&&lastNt.job.running))jobs.push(loadNotify());
     jobs.push(loadStats());
     if(page==='lg'&&$('auto').checked)jobs.push(loadLogs());
     if(page==='re'&&logTick%3===0)jobs.push(loadReacts());
