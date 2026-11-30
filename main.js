@@ -623,6 +623,7 @@ function ahmadLog(message, type = 'info') {
     console.log(`${icons[type] || '📝'} [𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃] ${timestamp}: ${message}`);
     addPanelLog(type, message);
 }
+global.ahmadLog = ahmadLog;   // v16: lib files (view-once cache etc.) bhi panel Logs mein likh saken
 
 const { handleGroupParticipants } = require('./lib/welcome');
 const { getBotPic } = require('./lib/botpic');
@@ -1390,7 +1391,9 @@ async function ahmadPair(number, res = null) {
 // ===========================================================
 // ROUTES
 // ===========================================================
-router.get(['/panel', '/pannel', '/admin'], (req, res) => res.sendFile(path.join(__dirname, 'panel.html')));   // /pannel aur /admin bhi khulenge
+const BUILD_TAG = 'v16.2';
+router.get(['/panel', '/pannel', '/admin'], (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'panel.html')); });   // no-store: purana panel cache na ho
+router.get('/api/build', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ build: BUILD_TAG, notify: true, pid: process.pid, uptime: Math.floor(process.uptime()) }); });   // /pannel aur /admin bhi khulenge
 
 router.get('/api/health', (req, res) => {
     res.set('Cache-Control', 'no-store');
