@@ -209,7 +209,8 @@ const failText = (e) => {
     const why = (e && e.message) || String(e)
     if (why === 'MEDIA_EMPTY') {
         return '*❌ MEDIA NAHI MILI*\n\nYa to ye view-once bot ke online hone se *PEHLE* aaya tha, ya WhatsApp se expire ho chuka hai.\n' +
-            'Bot online hone ke *BAAD* aane wali view-once par `.vv` hamesha chalega (bot usay aate hi save kar leta hai).'
+            'Bot online hone ke *BAAD* aane wali view-once par `.vv` hamesha chalega (bot usay aate hi save kar leta hai).' +
+            '\n\n🔎 Panel → *Logs* mein "👁️ View-once ... cache ho gayi" ya "save NAHI hui" likha milega — usse pata chalega bot ne usay pakda ya nahi.'
     }
     return '*❌ VIEW ONCE ERROR*\n_' + why + '_'
 }
