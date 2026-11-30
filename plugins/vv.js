@@ -69,6 +69,7 @@ const findCtx = (message) => {
     return {}
 }
 
+const vvlog = (m, t) => { try { (global.ahmadLog || ((x) => console.log(x)))(m, t) } catch (_) {} }
 const ownerJid = (conn) => settings.ownerJid(conn)
 const numOf = (j) => String(j || '').split('@')[0].split(':')[0]
 
@@ -99,15 +100,18 @@ async function obtainMedia(conn, mek, from, quoted, ctxInfo) {
     const qMessage = (quoted && quoted.message) || ctxInfo.quotedMessage || {}
     const participant = (quoted && quoted.participant) || ctxInfo.participant
 
-    // 1) cache
+    // 1) cache — pehle ID se, na mile to usi chat ki sabse nayi view-once se (v17)
     try {
-        const cached = stanzaId && extras.getViewOnce(stanzaId)
+        const found = extras.findViewOnce({ id: stanzaId, chat: from, from: participant })
+        const cached = found && found.item
         if (cached && cached.buffer && cached.buffer.length) {
+            vvlog(`👁️ .vv cache se mili (${found.how}) [reply-id ${stanzaId || '-'}${found.how === 'chat' ? ' → cache-id ' + found.pickedId : ''}]`, 'info')
             return {
                 buffer: cached.buffer, kind: cached.kind, viaCache: true, isVO: true,
                 media: { caption: cached.caption, mimetype: cached.mimetype, ptt: cached.ptt, seconds: cached.seconds, waveform: cached.waveform }
             }
         }
+        vvlog(`👁️ .vv cache mein nahi mili [reply-id ${stanzaId || '-'} · chat ${from} · cache mein ${found ? found.known : 0} item] — ab seedha download try hoga`, 'warning')
     } catch (e) { reasons.push('cache: ' + e.message) }
 
     let { msg, viewOnce } = unwrap(qMessage)
@@ -187,7 +191,19 @@ async function deliver(conn, mek, m, from, dest, quoteMek, { quiet, announce }) 
     if (!quoted && (ctxInfo.stanzaId || ctxInfo.quotedMessage)) {
         quoted = { stanzaId: ctxInfo.stanzaId, id: ctxInfo.stanzaId, participant: ctxInfo.participant, sender: ctxInfo.participant, message: ctxInfo.quotedMessage || {} }
     }
-    if (!quoted || (!quoted.message && !quoted.stanzaId && !ctxInfo.stanzaId)) return { status: 'NO_REPLY' }
+    if (!quoted || (!quoted.message && !quoted.stanzaId && !ctxInfo.stanzaId)) {
+        // v17: reply na ho to bhi `.vv` is chat ki sabse nayi saved view-once utha leta hai (keyword / reaction wale quiet mode mein nahi)
+        if (quiet) return { status: 'NO_REPLY' }
+        const f = extras.findViewOnce({ chat: from, maxAgeMs: 30 * 60 * 1000 })
+        if (!(f && f.item && f.item.buffer && f.item.buffer.length)) return { status: 'NO_REPLY' }
+        const it = f.item
+        if (announce) conn.sendMessage(from, { react: { text: '👁️', key: mek.key } }).catch(() => {})
+        const built = buildContent({ buffer: it.buffer, kind: it.kind, media: it }, numOf(it.from))
+        await conn.sendMessage(dest, built.content, quoteMek ? { quoted: quoteMek } : {})
+        if (built.isAudio) await conn.sendMessage(dest, { text: built.caption }, quoteMek ? { quoted: quoteMek } : {})
+        if (announce) conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {})
+        return { status: 'OK' }
+    }
 
     let got
     try { got = await obtainMedia(conn, mek, from, quoted, ctxInfo) }
