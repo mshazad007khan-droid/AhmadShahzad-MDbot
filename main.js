@@ -1391,7 +1391,7 @@ async function ahmadPair(number, res = null) {
 // ===========================================================
 // ROUTES
 // ===========================================================
-const BUILD_TAG = 'v16.2';
+const BUILD_TAG = 'v17';
 router.get(['/panel', '/pannel', '/admin'], (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'panel.html')); });   // no-store: purana panel cache na ho
 router.get('/api/build', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ build: BUILD_TAG, notify: true, pid: process.pid, uptime: Math.floor(process.uptime()) }); });   // /pannel aur /admin bhi khulenge
 

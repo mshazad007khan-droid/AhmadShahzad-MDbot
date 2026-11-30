@@ -384,8 +384,8 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   $('glink').addEventListener('keydown',function(e){if(e.key==='Enter')$('gadd').click()});
   $('gapply').onclick=function(){post('/api/panel/groups/apply').then(function(r){toast(r.started?'Apply shuru ho gaya':'Pehle se chal raha hai','ok');kick();loadGroups()}).catch(function(e){toast(e.message,'er')})};
 
-  /* build tag: agar yahan 'v16.2' nahi dikh raha to server par PURANA code chal raha hai (naya deploy nahi hua) */
-  try{fetch('/api/build',{cache:'no-store'}).then(function(r){return r.json()}).then(function(b){$('build').textContent='build: '+b.build+(b.notify?' · notify ✓':'')}).catch(function(){$('build').textContent='build: purana (v16.2 nahi)'})}catch(e){}
+  /* build tag: agar yahan 'v17' nahi dikh raha to server par PURANA code chal raha hai (naya deploy nahi hua) */
+  try{fetch('/api/build',{cache:'no-store'}).then(function(r){return r.json()}).then(function(b){$('build').textContent='build: '+b.build+(b.notify?' · notify ✓':'')}).catch(function(){$('build').textContent='build: purana (v17 nahi)'})}catch(e){}
 
   /* notifications */
   var lastNt=null;
