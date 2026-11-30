@@ -15,6 +15,8 @@
 const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage, jidNormalizedUser } = require('@whiskeysockets/baileys');
+const os = require('os');
+const { spawn } = require('child_process');
 const { cmd } = require('../ahmadcore');
 const { isSessionUser } = require('../lib/premium-check');
 
@@ -75,6 +77,89 @@ function quotedTarget(conn, mek, from) {
     };
 }
 
+
+// ---------- video / gif / photo -> sticker (WebP) ----------
+function ffWebp(input, output, animated) {
+    const vf = animated
+        ? 'fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba'
+        : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba';
+    const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', input];
+    if (animated) args.push('-t', '8');                       // max 8 sec (WhatsApp sticker limit)
+    args.push('-vf', vf, '-an', '-vcodec', 'libwebp', '-lossless', '0', '-q:v', animated ? '45' : '70', '-compression_level', '4');
+    if (animated) args.push('-loop', '0', '-preset', 'default');
+    else args.push('-frames:v', '1');
+    args.push(output);
+    return new Promise((resolve, reject) => {
+        const p = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+        let err = '';
+        const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch (_) {} reject(new Error('ffmpeg timeout')); }, 60000);
+        p.stderr.on('data', d => { err += d; });
+        p.on('error', e => { clearTimeout(t); reject(e); });
+        p.on('close', c => { clearTimeout(t); c === 0 ? resolve() : reject(new Error('ffmpeg: ' + err.trim().split('\n').slice(-2).join(' | '))); });
+    });
+}
+async function toWebpSticker(buf, animated) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-'));
+    try {
+        const inp = path.join(dir, 'in.bin'), out = path.join(dir, 'out.webp');
+        fs.writeFileSync(inp, buf);
+        await ffWebp(inp, out, animated);
+        let r = fs.readFileSync(out);
+        if (animated && r.length > 900 * 1024) {                // bohat bhaari ho to aur compress
+            await ffWebp(inp, out, true).catch(() => {});
+            r = fs.readFileSync(out);
+        }
+        return r;
+    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
+}
+
+
+// ---------- CAPTURE (debug): asli WhatsApp sticker-reaction ka format pakadne ke liye ----------
+// .srcapture on  -> phir apne phone se kisi message par STICKER REACTION lagao -> bytes data/sr-capture.log mein save.
+// Bot ke halka sa proto.Message.decode hook se, sirf ON hone par kaam karta hai.
+const CAP = { on: false };
+const CAP_FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'sr-capture.log');
+try {
+    const { proto } = require('@whiskeysockets/baileys');
+    if (proto && proto.Message && !proto.Message.__srCap) {
+        const origDecode = proto.Message.decode;
+        proto.Message.decode = function (r, l) {
+            const res = origDecode.call(this, r, l);
+            if (CAP.on) {
+                try {
+                    const SKIP = new Set(['messageContextInfo', 'senderKeyDistributionMessage', 'conversation', 'extendedTextMessage', 'imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'protocolMessage']);
+                    const keys = Object.keys(res).filter(k => res[k] != null && !SKIP.has(k));
+                    const st = res.stickerMessage, rc = res.reactionMessage;
+                    // sirf kaam ki cheezein: reaction / sticker / koi anjaan field (native sticker-reaction inhi mein se ek hoga)
+                    if ((rc || st || res.encReactionMessage || keys.length) && (Buffer.isBuffer(r) || r instanceof Uint8Array)) {
+                        const strip = (o) => { try { return JSON.parse(JSON.stringify(o, (k, v) => (v && v.type === 'Buffer') || (typeof v === 'string' && v.length > 200) ? '[big]' : v)); } catch (_) { return null; } };
+                        fs.appendFileSync(CAP_FILE, JSON.stringify({ t: new Date().toISOString(), keys: Object.keys(res).filter(k => res[k] != null), reaction: rc ? strip(rc) : null, sticker: st ? strip({ ctx: st.contextInfo, animated: st.isAnimated, mime: st.mimetype }) : null, other: strip(Object.fromEntries(keys.filter(k => k !== 'reactionMessage' && k !== 'stickerMessage').map(k => [k, res[k]]))), hex: Buffer.from(r).toString('hex').slice(0, 6000) }) + '\n');
+                    }
+                } catch (_) {}
+            }
+            return res;
+        };
+        proto.Message.__srCap = true;
+    }
+} catch (_) {}
+cmd({ pattern: 'srcapture', desc: 'Sticker-reaction format capture: .srcapture on|off|show', category: 'sticker', react: '🧪', use: '.srcapture on', filename: __filename },
+async (conn, mek, m, ctx) => {
+    const { args, reply, from } = ctx;
+    if (!allowed(ctx)) return reply('*YEH COMMAND SIRF PAIRED BOT USER / OWNER KE LIYE HAI 😎*');
+    const a = String(args[0] || '').toLowerCase();
+    if (a === 'on') { CAP.on = true; return reply('🧪 Capture ON. Ab apne phone se kisi message par *sticker reaction* lagao. Phir `.srcapture show` likho.'); }
+    if (a === 'off') { CAP.on = false; return reply('🧪 Capture OFF.'); }
+    if (a === 'file') {
+        if (!fs.existsSync(CAP_FILE)) return reply('📭 Abhi koi capture file nahi bani. Pehle `.srcapture on` karke phone se sticker reaction lagao.');
+        return conn.sendMessage(from, { document: fs.readFileSync(CAP_FILE), mimetype: 'text/plain', fileName: 'sr-capture.log', caption: '🧪 Sticker-reaction capture log' }, { quoted: mek });
+    }
+    if (a === 'show') {
+        let t = ''; try { t = fs.readFileSync(CAP_FILE, 'utf8').trim().split('\n').slice(-3).join('\n'); } catch (_) {}
+        return reply(t ? '🧪 *Last captures:*\n```' + t.slice(0, 3500) + '```' : '📭 Abhi kuch capture nahi hua (reaction lagane ke baad dobara try karo).');
+    }
+    return reply('🧪 `.srcapture on` · `.srcapture show` · `.srcapture file` · `.srcapture off`');
+});
+
 // ---------- .sts ----------
 cmd({
     pattern: 'sts',
@@ -108,22 +193,26 @@ cmd({
         return reply('🧹 Saare saved stickers hata diye.');
     }
 
-    // save
+    // save  (sticker, VIDEO sticker, gif, video ya photo — sab par reply chalta hai)
     const ci = getContext(mek);
-    const st = ci && unwrap(ci.quotedMessage).stickerMessage;
-    if (!st) {
-        return reply('💾 *STICKER SAVE*\n\nKisi *sticker par reply* karke likho:\n`.sts <name>`  (jaise `.sts dog`)\n\n📋 `.sts list` · 🗑️ `.sts del <name>` · 🧹 `.sts clear`');
+    const q = ci ? unwrap(ci.quotedMessage) : {};
+    const st = q.stickerMessage;
+    const vid = q.videoMessage, img = q.imageMessage;
+    if (!st && !vid && !img) {
+        return reply('💾 *STICKER SAVE*\n\nKisi *sticker / video sticker / video / gif / photo par reply* karke likho:\n`.sts <name>`  (jaise `.sts dog`)\n\n📋 `.sts list` · 🗑️ `.sts del <name>` · 🧹 `.sts clear`');
     }
     let name = cleanName(args.join(''));
     if (!name) { let i = names.length + 1; while (idx[String(i)]) i++; name = String(i); }
     try {
-        const stream = await downloadContentFromMessage(st, 'sticker');
+        const node = st || vid || img;
+        const stream = await downloadContentFromMessage(node, st ? 'sticker' : (vid ? 'video' : 'image'));
         const chunks = []; for await (const c of stream) chunks.push(c);
-        const buf = Buffer.concat(chunks);
-        if (!buf.length) throw new Error('sticker download nahi hua');
+        let buf = Buffer.concat(chunks);
+        if (!buf.length) throw new Error('download nahi hua');
+        if (!st) buf = await toWebpSticker(buf, Boolean(vid));      // video/gif -> animated sticker, photo -> static sticker
         fs.writeFileSync(path.join(poolDir(conn), name + '.webp'), buf);
         const replaced = Boolean(idx[name]);
-        idx[name] = { animated: Boolean(st.isAnimated) || isAnimatedWebp(buf), at: Date.now() };
+        idx[name] = { animated: (st ? Boolean(st.isAnimated) : Boolean(vid)) || isAnimatedWebp(buf), at: Date.now() };
         saveIndex(conn, idx);
         const total = Object.keys(idx).length;
         const p = ctx.prefix || '.';

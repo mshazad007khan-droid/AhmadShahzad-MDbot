@@ -158,40 +158,38 @@ cmd({
 });
 
 // ═══════════════════════════ .ufpp (full profile photo, no crop) ═══════════════════════════
-function ffmpegBin() {
-    try { const r = spawnSync('ffmpeg', ['-version'], { timeout: 8000 }); if (r.status === 0) return 'ffmpeg'; } catch (_) {}
-    try { return require('@ffmpeg-installer/ffmpeg').path || 'ffmpeg'; } catch (_) { return 'ffmpeg'; }
-}
-function runFfmpeg(args) {
-    return new Promise((resolve, reject) => {
-        const p = spawn(ffmpegBin(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
-        let err = '';
-        p.stderr.on('data', d => { err += d; if (err.length > 4000) err = err.slice(-2000); });
-        p.on('error', reject);
-        p.on('close', c => c === 0 ? resolve() : reject(new Error('ffmpeg: ' + err.trim().split('\n').pop())));
-    });
-}
-// photo ko bina kaate square bana do (baqi jagah blur / white / black se bhar do)
-async function makeSquare(buffer, mode = 'blur', size = 640) {
+// v14: WhatsApp profile photo hamesha gol/square dikhata hai, isliye lambi ya chaudi photo kat jati thi.
+//      Ab poori photo ek square canvas ke beech mein aati hai (koi hissa nahi katta), baaki jagah usi photo ka dhundhla background.
+//      Modes: (default) full = poori photo + blur bg | circle = gol dikhne par bhi poori | blur | white | black | raw = asal size (WhatsApp kaat sakta hai)
+//      Ab har PAIRED bot user apni hi photo badal sakta hai (pehle sirf owner).
+const { isSessionUser } = require('../lib/premium-check');
+const vipui = require('../lib/vipui');
+
+function ffmpegBin() { return require('../lib/ffq').ffmpegBin(); }
+function runFfmpeg(args) { return require('../lib/ffq').run(ffmpegBin(), args, 60000); }
+
+// photo ko bina kaate square bana do. scale = photo canvas ka kitna hissa ghere (1 = poora, 0.8 = chhoti, gol mein bhi poori dikhe)
+async function makeSquare(buffer, mode = 'blur', size = 800, scale = 1) {
     const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
     try {
         const inp = path.join(dir, 'in'), out = path.join(dir, 'out.jpg');
         fs.writeFileSync(inp, buffer);
-        const fit = `scale=${size}:${size}:force_original_aspect_ratio=decrease`;
+        const fitPx = Math.max(64, Math.round(size * scale));
+        const fit = `scale=${fitPx}:${fitPx}:force_original_aspect_ratio=decrease:flags=lanczos`;
         let fc;
         if (mode === 'white' || mode === 'black') {
             fc = `[0:v]${fit},pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=${mode}[o]`;
         } else {
-            fc = `[0:v]split[a][b];[a]scale=${size}:${size}:force_original_aspect_ratio=increase,crop=${size}:${size},gblur=sigma=28,eq=brightness=-0.08[bg];[b]${fit}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[o]`;
+            fc = `[0:v]split[a][b];[a]scale=${size}:${size}:force_original_aspect_ratio=increase,crop=${size}:${size},gblur=sigma=30,eq=brightness=-0.06:saturation=1.1[bg];[b]${fit}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuvj420p[o]`;
         }
         await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-filter_complex', fc, '-map', '[o]', '-frames:v', '1', '-q:v', '2', out]);
         return fs.readFileSync(out);
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
 
-// v13.2: poori photo, ASPECT RATIO ke saath (koi crop / padding nahi) — lambi side max 1280
-async function makeFull(buffer) {
+// asal aspect ratio (lambi side max 1280) — WhatsApp server isse square mein kaat sakta hai
+async function makeRaw(buffer) {
     const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
     try {
@@ -202,17 +200,18 @@ async function makeFull(buffer) {
         return fs.readFileSync(out);
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
-// Baileys ka updateProfilePicture hamesha square 640 mein kaat/resize karta hai. Isliye seedha WhatsApp ko image bhejte hain;
-// na chale to Baileys ke tareeqe par wapas.
-async function setOwnPP(conn, jid, img) {
+
+// Profile photo set: seedha WhatsApp ko image bhejte hain (Baileys apna 640 resize na kare); na chale to Baileys ka tareeqa.
+async function setOwnPP(sock, jid, img) {
     try {
-        await conn.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content: [{ tag: 'picture', attrs: { type: 'image' }, content: img }] });
+        await sock.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content: [{ tag: 'picture', attrs: { type: 'image' }, content: img }] });
         return 'direct';
     } catch (e) {
-        await conn.updateProfilePicture(jid, img);
+        await sock.updateProfilePicture(jid, img);
         return 'baileys';
     }
 }
+
 async function imageFrom(m, mek) {
     const grab = async (msg) => {
         if (!msg) return null;
@@ -228,35 +227,70 @@ async function imageFrom(m, mek) {
         return Buffer.concat(chunks);
     };
     if (m.quoted && m.quoted.message) { const r = await grab(m.quoted.message).catch(() => null); if (r) return r; }
+    const ci = (() => { const msg = mek.message || {}; for (const k of Object.keys(msg)) { const v = msg[k]; if (v && typeof v === 'object' && v.contextInfo && v.contextInfo.quotedMessage) return v.contextInfo; } return null; })();
+    if (ci) { const r = await grab(ci.quotedMessage).catch(() => null); if (r) return r; }
     return grab(mek.message).catch(() => null);
+}
+
+// Jis ne command di uska apna session (taake wohi apni photo badle, kisi aur ki nahi)
+function ownSockFor(conn, ctx) {
+    const clean = (v) => numOf(v).replace(/\D/g, '');
+    if (ctx.isMe) return conn;
+    const ids = [ctx.senderNumber, ctx.sender, ctx.senderAlt].map(clean).filter(Boolean);
+    const socks = global.activeSockets;
+    if (ids.length && socks && typeof socks.forEach === 'function') {
+        let found = null;
+        socks.forEach((sock, key) => {
+            if (found || !sock || !sock.user) return;
+            const mine = [clean(sock.user.id), clean(sock.user.lid), clean(key)].filter(Boolean);
+            if (ids.some(i => mine.includes(i))) found = sock;
+        });
+        if (found) return found;
+    }
+    return (ctx.isOwner || ctx.isCreator) ? conn : null;
 }
 
 cmd({
     pattern: 'ufpp',
-    alias: ['fullpp', 'fullprofile', 'setfullpp', 'nocroppp'],
+    alias: ['upff', 'fullpp', 'fullprofile', 'setfullpp', 'nocroppp'],
     desc: 'Apni profile photo bina crop kiye (poori photo) lagao',
-    category: 'owner',
+    category: 'tools',          // (owner nahi) — har paired bot user apni photo badal sake; check neeche khud hota hai
     react: '🖼️',
-    use: '.ufpp [full|blur|white|black]  (photo par reply karke ya photo ke caption mein)',
+    use: '.ufpp [full|circle|blur|white|black|raw]  (photo par reply karke ya photo ke caption mein)',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    const { reply, args, isOwner, isCreator } = ctx;
-    if (!(isOwner || isCreator)) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*');
+    const { reply, args } = ctx;
+    const sock = ownSockFor(conn, ctx);
+    if (!sock && !isSessionUser(ctx)) return reply('⛔ Ye command sirf bot se paired (connected) user chala sakta hai — jis ka number bot se juda ho.');
+    const target = sock || conn;
+    const p = P();
     const buf = await imageFrom(m, mek);
-    if (!buf) return reply(`🖼️ *UFPP — Full Profile Photo*\n\nKisi *photo par reply* karke likho:\n${P()}ufpp  (poori photo, bina crop)\n${P()}ufpp blur  (square + blur background)\n${P()}ufpp white / black\n\nPoori photo bina crop ke aap ki profile par lag jayegi.`);
-    const mode = (args.find(x => /^(full|blur|white|black)$/i.test(x)) || 'full').toLowerCase();
+    if (!buf) {
+        return reply(vipui.box('UFPP · FULL DP', [
+            '🖼️ Kisi *photo par reply* karke likho:',
+            '',
+            `➜ *${p}ufpp*  ${vipui.smallCaps('poori photo, bina crop')}`,
+            `➜ *${p}ufpp circle*  ${vipui.smallCaps('gol dikhe tab bhi poori')}`,
+            `➜ *${p}ufpp blur*  ${vipui.smallCaps('dhundhla background')}`,
+            `➜ *${p}ufpp white* / *black*  ${vipui.smallCaps('seedha rang')}`,
+            `➜ *${p}ufpp raw*  ${vipui.smallCaps('asal size (kat sakti hai)')}`,
+            '',
+            '✨ Sirf *apni* profile photo badalti hai.'
+        ], { icon: '🖼️' }));
+    }
+    const mode = (args.find(x => /^(full|circle|blur|white|black|raw)$/i.test(x)) || 'full').toLowerCase();
     try {
         conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        const me = String(conn.user.id).split(':')[0].split('@')[0] + '@s.whatsapp.net';
-        let used = mode, how;
-        if (mode === 'full') {
-            try { how = await setOwnPP(conn, me, await makeFull(buf)); }
-            catch (e) { used = 'blur'; how = await setOwnPP(conn, me, await makeSquare(buf, 'blur', 720)); }   // full reject ho to blur-square
-        } else {
-            how = await setOwnPP(conn, me, await makeSquare(buf, mode, 720));
-        }
+        const me = String(target.user.id).split(':')[0].split('@')[0] + '@s.whatsapp.net';
+        let img;
+        if (mode === 'raw') img = await makeRaw(buf);
+        else if (mode === 'circle') img = await makeSquare(buf, 'blur', 800, 0.8);
+        else if (mode === 'full') img = await makeSquare(buf, 'blur', 800, 1);
+        else img = await makeSquare(buf, mode, 800, 1);
+        await setOwnPP(target, me, img);
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
-        return conn.sendMessage(ctx.from, { text: `✅ *Profile photo update ho gayi* (bina crop)\nStyle: ${used}${used !== mode ? ' _(full accept nahi hui, blur-square lagayi)_' : ''}\n\n💡 ${P()}ufpp  (poori photo)  •  ${P()}ufpp blur  •  ${P()}ufpp white  •  ${P()}ufpp black` }, { quoted: mek });
+        const label = { full: 'Poori photo (bina crop)', circle: 'Poori photo (gol mein bhi)', blur: 'Blur background', white: 'White background', black: 'Black background', raw: 'Asal size' }[mode];
+        return conn.sendMessage(ctx.from, { text: vipui.box('DP UPDATED', [`✅ Profile photo badal gayi`, `🎨 Style ➜ ${label}`, '', `💡 ${p}ufpp · ${p}ufpp circle · ${p}ufpp blur · ${p}ufpp white · ${p}ufpp black`], { icon: '🖼️' }) }, { quoted: mek });
     } catch (e) {
         await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
         return reply('❌ Profile photo set nahi hui: ' + (e.message || e));

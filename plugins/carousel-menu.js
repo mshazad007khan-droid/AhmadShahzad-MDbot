@@ -37,7 +37,14 @@ function uptimeText() {
 }
 
 // Saari visible commands ko category ke hisaab se group karo
+let _gcCache = null;
 function groupCommands() {
+    if (_gcCache && _gcCache.n === commands.length && Date.now() - _gcCache.at < 20000) return _gcCache.v;
+    const v = _groupCommandsRaw();
+    _gcCache = { n: commands.length, at: Date.now(), v };
+    return v;
+}
+function _groupCommandsRaw() {
     const grouped = {};
     const seen = new Set();
     let total = 0;
@@ -216,7 +223,7 @@ async function sendLinkCard(conn, mek, from, body) {
     } catch (e) { console.error('link card error:', e && e.message); return false; }
 }
 
-function footerText(name) { return `✦━ Powered By ${name || botName()} ━✦`; }
+function footerText(name) { return `✦━━ ${name || botName()} · ᴠɪᴘ ᴇᴅɪᴛɪᴏɴ ━━✦`; }
 
 // Plain-text fallback (agar carousel na chale)
 function textMenu(page, pageCards, total, totalPages) {
@@ -264,40 +271,45 @@ async function getProfile(conn, mek, ctx) {
 
 function profileText(pr) {
     const [clock, date] = String(pr.time || '').split('·').map(x => x.trim());
-    return `✨ *${pr.bot}* ✨\n\n` +
-        `┏━━━━❖ 👤 ${boldText('PROFILE')} ❖━━━━┓\n` +
-        `┃ 🙋 ${smallCaps('name')}  ➜ ${pr.name}\n` +
-        `┃ ${pr.roleIcon} ${smallCaps('role')}  ➜ ${pr.role}\n` +
-        `┗━━━━━━━━━━━━━━━━━━┛\n\n` +
-        `┏━━━━❖ 🤖 ${boldText('BOT INFO')} ❖━━━━┓\n` +
+    return `✦━━━━━━━━━━━━━━━━━━━━━✦\n` +
+        `     💎 *${boldText(pr.bot)}* 💎\n` +
+        `     ✦ ${smallCaps('vip whatsapp bot')} ✦\n` +
+        `✦━━━━━━━━━━━━━━━━━━━━━✦\n\n` +
+        `╭━━❮ 👤 ${boldText('PROFILE')} ❯━━⬣\n` +
+        `┃ 🙋 ${smallCaps('name')} ➜ *${pr.name}*\n` +
+        `┃ ${pr.roleIcon} ${smallCaps('role')} ➜ *${pr.role}*\n` +
+        (pr.number ? `┃ 📱 ${smallCaps('number')} ➜ ${pr.number}\n` : '') +
+        `╰━━━━━━━━━━━━━━━⬣\n\n` +
+        `╭━━❮ 🤖 ${boldText('BOT INFO')} ❯━━⬣\n` +
         (pr.desc ? `┃ 📝 ${pr.desc}\n` : '') +
-        `┃ 🔐 ${smallCaps('mode')}  ➜ ${pr.mode}\n` +
-        `┃ ⚡ ${smallCaps('prefix')}  ➜ ${pr.prefix}\n` +
-        `┃ 📦 ${smallCaps('commands')}  ➜ ${pr.total}\n` +
-        `┃ 📁 ${smallCaps('categories')}  ➜ ${pr.categories}\n` +
-        `┃ ⏱️ ${smallCaps('uptime')}  ➜ ${pr.uptime}\n` +
-        `┃ 🕒 ${smallCaps('time')}  ➜ ${clock || '-'}\n` +
-        (date ? `┃ 📅 ${smallCaps('date')}  ➜ ${date}\n` : '') +
-        `┗━━━━━━━━━━━━━━━━━━┛\n\n`;
+        `┃ 🔐 ${smallCaps('mode')} ➜ ${pr.mode}\n` +
+        `┃ ⚡ ${smallCaps('prefix')} ➜ ${pr.prefix}\n` +
+        `┃ 📦 ${smallCaps('commands')} ➜ ${pr.total}\n` +
+        `┃ 📂 ${smallCaps('categories')} ➜ ${pr.categories}\n` +
+        `┃ ⏱️ ${smallCaps('uptime')} ➜ ${pr.uptime}\n` +
+        `┃ 🕒 ${smallCaps('time')} ➜ ${clock || '-'}\n` +
+        (date ? `┃ 📅 ${smallCaps('date')} ➜ ${date}\n` : '') +
+        `╰━━━━━━━━━━━━━━━⬣\n\n` +
+        `💡 ${smallCaps('tip')}: *${pr.prefix}menu <category>*  ·  *${pr.prefix}menu all*\n\n`;
 }
 
 // User ki WhatsApp DP -> uploaded imageMessage (3s timeout, 10 min cache). Na mile to null (caller bot pic use karega).
 const dpCache = new Map();
-async function getProfileMedia(conn, prepareWAMessageMedia, sender) {
+async function getProfileMedia(conn, prepareWAMessageMedia, sender, label) {
     try {
         if (!sender || typeof conn.profilePictureUrl !== 'function') return null;
         const hit = dpCache.get(sender);
-        if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.media;
-        const url = await withTimeout(conn.profilePictureUrl(sender, 'image'), 3000, 'dp url');
-        if (!url) return null;
+        if (hit && Date.now() - hit.at < (hit.media ? 10 * 60 * 1000 : 2 * 60 * 1000)) return hit.media;   // DP na mile to 2 min yaad rakho (har menu par dobara wait nahi)
+        const url = await withTimeout(conn.profilePictureUrl(sender, 'image'), 2500, 'dp url').catch(() => null);
+        if (!url) { dpCache.set(sender, { at: Date.now(), media: null }); return null; }
         // v11: DP gol (circle) crop + ring; na ban sake to seedha DP
         let image = { url };
         try {
             const pic = getBotPic(conn) || {};
-            const circ = await require('../lib/circledp').makeCircleCard(url, pic.url);
+            const circ = await require('../lib/circledp').makeCircleCard(url, pic.url, label || {});
             if (circ) image = circ;
         } catch (_) {}
-        const media = (await withTimeout(prepareWAMessageMedia({ image }, { upload: conn.waUploadToServer }), 8000, 'dp upload')).imageMessage;
+        const media = (await withTimeout(prepareWAMessageMedia({ image }, { upload: conn.waUploadToServer }), 6000, 'dp upload')).imageMessage;
         dpCache.set(sender, { at: Date.now(), media });
         if (dpCache.size > 50) dpCache.delete(dpCache.keys().next().value);
         return media;
@@ -361,7 +373,7 @@ const sortCmds = (list) => list.slice().sort((a, b) => {
 
 // Ek card ki body (image-2 jaisa): "➤ .COMMAND" ki lambi list, baaki ".menu <cat>" se
 function groupCardBody(g, grouped, p) {
-    const lines = [`┏━━━━❖ ${g.icon} ${boldText(g.title)} ❖━━━━┓`];
+    const lines = [`╭━━━〔 ${g.icon} ${boldText(g.title)} 〕━━━⬣`];
     let count = 0;
     const per = Math.max(4, Math.floor(LINES_PER_CARD / g.cats.length) - (g.cats.length > 1 ? 1 : 0));
     for (const cat of g.cats) {
@@ -369,10 +381,10 @@ function groupCardBody(g, grouped, p) {
         count += list.length;
         if (g.cats.length > 1) lines.push(`┣━ ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length}`);
         const shown = list.slice(0, per);
-        for (const x of shown) lines.push(`┃ ➜ ${p}${x}${hintOf(x)}`);
-        if (list.length > per) lines.push(`┃ ✨ +${list.length - per} ${smallCaps('more')} ➜ ${p}menu ${cat}`);
+        for (const x of shown) lines.push(`┃ ◈ ${p}${x}${hintOf(x)}`);
+        if (list.length > per) lines.push(`┃ ✦ +${list.length - per} ${smallCaps('more')} ➜ ${p}menu ${cat}`);
     }
-    lines.push(`┗━━ 📦 ${count} ${smallCaps('commands')} ━━┛`);
+    lines.push(`╰━━〔 📦 ${count} ${smallCaps('commands')} 〕━━⬣`);
     return lines.join('\n');
 }
 
@@ -382,11 +394,17 @@ async function buildCarousels(conn, baileys, mek, ctx) {
     const IM = proto.Message.InteractiveMessage;
     const p = PREFIX();
     const { grouped, cats } = groupCommands();
-    const pr = await getProfile(conn, mek, ctx);
-
-    let botMedia = null;
-    try { botMedia = await getHeaderMedia(conn, prepareWAMessageMedia); } catch (_) { /* image ke bina bhi chalega */ }
-    const dpMedia = await getProfileMedia(conn, prepareWAMessageMedia, pr.sender);
+    // v14: profile, bot photo aur user ki DP ab ek saath (pehle line se, isliye menu der se aata tha)
+    const senderGuess = (ctx && ctx.sender) || (mek && mek.key && (mek.key.participant || mek.key.remoteJid)) || '';
+    const [pr, botMedia, dpMedia] = await Promise.all([
+        getProfile(conn, mek, ctx),
+        getHeaderMedia(conn, prepareWAMessageMedia).catch(() => null),   // image ke bina bhi chalega
+        getProfileMedia(conn, prepareWAMessageMedia, senderGuess, {
+            name: String((ctx && ctx.pushname) || (mek && mek.pushName) || '').trim(),
+            role: (ctx && ctx.isOwner) ? 'Owner' : ((ctx && ctx.isGroup && ctx.isAdmins) ? 'Group Admin' : 'Member'),
+            bot: botName()
+        }).catch(() => null)
+    ]);
     const mkHeader = (media) => IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!media, ...(media ? { imageMessage: media } : {}) });
     const makeCard = (media, body, buttons) => ({
         header: mkHeader(media),
@@ -436,12 +454,12 @@ async function sendCategoryView(conn, mek, from, cat) {
 
     // lambi category kai pages mein; HAR page ke neeche 4 buttons (VIEW CHANNEL zaroor)
     const MAX = 2600;
-    const mk = (i, n) => `┏━━━━❖ ${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${i + 1}/${n}` : ''} ❖━━━━┓\n`;
-    const foot = (n) => `┗━━ 📦 ${list.length} ${smallCaps('commands')} ━━┛`;
+    const mk = (i, n) => `╭━━━〔 ${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${i + 1}/${n}` : ''} 〕━━━⬣\n`;
+    const foot = (n) => `╰━━〔 📦 ${list.length} ${smallCaps('commands')} 〕━━⬣`;
     const chunks = [];
     let cur = '';
     for (const c of list) {
-        const row = `┃ ➜ ${p}${c}${hintOf(c)}\n`;
+        const row = `┃ ◈ ${p}${c}${hintOf(c)}\n`;
         if ((mk(0, 9) + cur + row + foot()).length > MAX) { chunks.push(cur); cur = ''; }
         cur += row;
     }
@@ -533,7 +551,7 @@ const OWNER_LINKS = [
 // Body text mein links bhi hain (WhatsApp unhe khud tappable bana deta hai), buttons alag se
 function ownerCardText() {
     const link = ownerLink();
-    let t = `👑 *OWNER — ${config.OWNER_NAME || 'Owner'}*\n━━━━━━━━━━━━━━━━━━\n`;
+    let t = `╭━━〔 👑 ${boldText('OWNER')} 〕━━⬣\n┃ ✨ *${config.OWNER_NAME || 'Owner'}*\n╰━━━━━━━━━━━━⬣\n\n`;
     if (link) t += `💬 *WHATSAPP*\n+${ownerNumberIntl()}\n${link}\n\n`;
     t += OWNER_LINKS.map(l => `*${l.name}*\n${l.url}${l.note ? '\n' + l.note : ''}`).join('\n\n');
     t += `\n━━━━━━━━━━━━━━━━━━\n${footerText()}`;
@@ -650,7 +668,7 @@ async function sendProfileCard(conn, mek, from, ctx) {
             const baileys = require('@whiskeysockets/baileys');
             const { proto, prepareWAMessageMedia, generateWAMessageFromContent } = baileys;
             const IM = proto.Message.InteractiveMessage;
-            let media = await getProfileMedia(conn, prepareWAMessageMedia, pr.sender);
+            let media = await getProfileMedia(conn, prepareWAMessageMedia, pr.sender, { name: pr.name, role: pr.role, bot: pr.bot });
             if (!media) { try { media = await getHeaderMedia(conn, prepareWAMessageMedia); } catch (_) {} }
             const p = PREFIX();
             const buttons = [quickReply('🏠 ✦ 𝐌𝐄𝐍𝐔 ✦', p + 'menu'), quickReply('📜 ✦ 𝐀𝐋𝐋 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒 ✦', p + 'cmdlist')];
@@ -693,7 +711,7 @@ function fullListMessages(maxLen, nameOverride) {
     const p = PREFIX();
     const { grouped, cats, total } = groupCommands();
     const bn = nameOverride || botName();
-    const head = `╔═══════◥◣◆◢◤═══════╗\n   ༺ 💎 ${boldText(bn)} 💎 ༻\n╚═══════◢◤◆◥◣═══════╝\n\n` +
+    const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
         `┃ 👑 ${smallCaps('owner')} ➜ ${config.OWNER_NAME || '-'}\n` +
         `┃ ⚡ ${smallCaps('prefix')} ➜ ${p}\n` +
         `┃ 📦 ${total} ${smallCaps('commands')} · 📂 ${cats.length} ${smallCaps('categories')}\n` +
@@ -702,9 +720,9 @@ function fullListMessages(maxLen, nameOverride) {
     const blocks = [];
     for (const cat of cats) {
         const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
-        const top = `┏━━━━❖ ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length} ❖━━━━┓`;
-        const bottom = `┗━━━━━━━━━━━━━━━━━━┛`;
-        const rows = list.map(x => `┃ ➜ ${p}${x}${hintOf(x)}`);
+        const top = `╭━━━〔 ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length} 〕━━━⬣`;
+        const bottom = `╰━━━━━━━━━━━━━━━━⬣`;
+        const rows = list.map(x => `┃ ◈ ${p}${x}${hintOf(x)}`);
         // lambi category ko poore boxes mein todo
         let cur = [];
         const flush = () => { if (cur.length) blocks.push(top + '\n' + cur.join('\n') + '\n' + bottom); cur = []; };

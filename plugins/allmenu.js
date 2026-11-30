@@ -130,14 +130,17 @@ const getCategoryEmoji = (category) => {
 const DESIGN = {
     // {BOT} {OWNER} {PLATFORM} {PREFIX} {VERSION} {UPTIME} {COUNT} {MODE}
     HEADER: [
-        "╭━〔⚝ {BOT} ⚝〕━┈●",
-        "┃ *𝐎𝚆𝙽𝙴𝚁:* {OWNER}",
-        "┃ *𝐏𝚁𝙴𝙵𝙸𝚇:* {PREFIX}",
-        "┃ *𝐔𝙿𝚃𝙸𝙼𝙴:* {UPTIME}",
-        "┃ *𝐂𝙾𝙼𝙼𝙰𝙽𝙳𝚂:* {COUNT}",
-        "┃ *𝐌𝙾𝙳𝙴:* {MODE}",
-        "┃ *𝐕𝙴𝚁𝚂𝙸𝙾𝙽:* {VERSION}",
-        "╰━━━━━━━━━━━━━━━━┈●"
+        "✦━━━━━━━━━━━━━━━━━━━━━✦",
+        "     💎 *{BOT}* 💎",
+        "✦━━━━━━━━━━━━━━━━━━━━━✦",
+        "╭━━❮ 🤖 𝗕𝗢𝗧 𝗜𝗡𝗙𝗢 ❯━━⬣",
+        "┃ 👑 ᴏᴡɴᴇʀ ➜ {OWNER}",
+        "┃ ⚡ ᴘʀᴇꜰɪx ➜ {PREFIX}",
+        "┃ ⏱️ ᴜᴘᴛɪᴍᴇ ➜ {UPTIME}",
+        "┃ 📦 ᴄᴏᴍᴍᴀɴᴅꜱ ➜ {COUNT}",
+        "┃ 🔐 ᴍᴏᴅᴇ ➜ {MODE}",
+        "┃ 🏷️ ᴠᴇʀꜱɪᴏɴ ➜ {VERSION}",
+        "╰━━━━━━━━━━━━━━━⬣"
     ].join("\n"),
 
     ALL_TITLE: "> {TITLE}",                       // sari commands se pehle wali line
@@ -145,11 +148,11 @@ const DESIGN = {
 
     // har category ka dabba (naya design: ┏━═❲ TITLE / ┋╭┈⌖ cmd / ┋├┈⌖ cmd / ┋╰┈⌖ cmd / ┗───𒁍)
     CATEGORY_TOP:    "",                          // khali = is line ko skip karo
-    CATEGORY_TITLE:  "┏━═❲ {CAT}",
-    COMMAND_FIRST:   "┋╭┈⌖ {CMD}",
-    COMMAND:         "┋├┈⌖ {CMD}",
-    COMMAND_LAST:    "┋╰┈⌖ {CMD}",
-    CATEGORY_BOTTOM: "┗───────────────────𒁍",
+    CATEGORY_TITLE:  "╭━━❮ {EMOJI} {CAT} ❯━━⬣ ⟨{COUNT}⟩",
+    COMMAND_FIRST:   "┃ ➜ {PREFIX}{CMD}",
+    COMMAND:         "┃ ➜ {PREFIX}{CMD}",
+    COMMAND_LAST:    "┃ ➜ {PREFIX}{CMD}",
+    CATEGORY_BOTTOM: "╰━━━━━━━━━━━━━━━━⬣",
 
     // ".menu list" likhne par sirf categories ki list is design mein aati hai
     LIST_TOP:    "╭╍╍╍╍╍╍╍╍╍╍┈⊷",
@@ -299,28 +302,23 @@ cmd({
         // 🆕 ".menu <category>" — sirf us category ki commands, ek hi message mein
         const wanted = String(ctx.text || ctx.q || (ctx.args || []).join(" ") || "").trim().toLowerCase().replace(/^\S+/, w => CAT_ALIAS[w] || w);
         const catListText = () => {
-            // Pehla harf bold (𝐀), baqi small-caps (ᴅᴍɪɴ)  ->  .𝐀ᴅᴍɪɴ
+            // har category: emoji + naam + kitni commands  ->  👑 .𝐎ᴡɴᴇʀ ⟨12⟩
             const boldFirst = (ch) => /[a-z]/i.test(ch) ? String.fromCodePoint(0x1D400 + ch.toUpperCase().charCodeAt(0) - 65) : ch;
             const pretty = (c) => PREFIX + boldFirst(c[0]) + toSmallCaps(c.slice(1));
-            const SHOW_ORDER = ["aman", "general", "islamic", "group", "tools", "fun",
+            const SHOW_ORDER = ["aman", "owner", "general", "islamic", "group", "tools", "fun",
                 "download", "extra", "utility"];
             const ordered = [
                 ...SHOW_ORDER.filter(c => cats.includes(c)),
                 ...cats.filter(c => !SHOW_ORDER.includes(c))
             ];
-            const rowSizes = [2, 2, 3, 3, 3, 3]; // phir 3-3 har line mein
-            const rows = [];
-            for (let i = 0, r = 0; i < ordered.length; r++) {
-                const n = rowSizes[r] || 3;
-                rows.push("┃" + ordered.slice(i, i + n).map(pretty).join(" "));
-                i += n;
-            }
+            const rows = ordered.map(c => `┃ ${getCategoryEmoji(c)} ${pretty(c)} ⟨${grouped[c] ? grouped[c].length : 0}⟩`);
             return [
-                "╭╍═❲ 𝗖𝗔𝗧𝗘𝗚𝗢𝗥𝗜𝗘𝗦",
+                "╭━━❮ 📂 𝗖𝗔𝗧𝗘𝗚𝗢𝗥𝗜𝗘𝗦 ❯━━⬣",
                 ...rows,
-                "╰╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍┈⊷",
+                "╰━━━━━━━━━━━━━━━⬣",
                 "",
-                `> ${PREFIX}menu all ➜ sari commands`,
+                `💡 ${PREFIX}menu <category> ➜ us category ki commands`,
+                `💡 ${PREFIX}menu all ➜ sari commands`,
                 `> ${FOOTER}`
             ].join("\n");
         };
