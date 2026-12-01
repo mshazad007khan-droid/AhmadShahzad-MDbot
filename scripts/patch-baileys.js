@@ -1,56 +1,66 @@
-// scripts/patch-baileys.js
-// WhatsApp ne ~28 July 2026 se device-linking mein naya step "companion_reg_refresh" add kiya hai.
-// Baileys 7.0.0-rc14 isay ack karke phenk deta hai, isliye pair-success kabhi nahi aata aur phone par
-// "Couldn't link device / could not link device" aata hai (upstream: WhiskeySockets/Baileys #2737).
-// Upstream PRs #2765 + #2602 + #2749 ka fix ye script rc14 ki installed files mein laga deti hai.
-// Dobara chalane se kuch nahi bigarta (idempotent). Anchor na mile to error deti hai taake build chup-chap kharab na ho.
+// scripts/patch-baileys.js  (v18)
+// WhatsApp ne linking flow badla (Jul 2026) aur Baileys 7.0.0-rc14 us se match nahi karta. Upstream ne abhi tak release nahi nikali,
+// is liye ye script installed rc14 files mein upstream ke open PRs ka fix laga deti hai. Idempotent hai (dobara chalane se kuch nahi bigarta).
+//
+//   A) companion-refresh  (QR pairing)       upstream #2765 + #2749 + #2602   -> "Couldn't link device" (QR)
+//   B) pair-nonce         (PAIRING CODE)     upstream #2872                   -> code milta hai magar phone "could not link device" deta hai
+//
+// v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
+//              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
+//              (3) har fix alag/atomic hai — ek anchor na mile to baqi lagte hain aur build crash nahi hota (PATCH_STRICT=1 se crash karwa sakte ho).
 const fs = require('fs');
 const path = require('path');
 
-const root = path.dirname(require.resolve('@whiskeysockets/baileys/package.json'));
-const MARK = '/* ahmad-patch:companion_reg_refresh */';
+const OLD_MARK = '/* ahmad-patch:companion_reg_refresh */';   // v17 ka single marker (A ke teeno groups ke liye)
+const STRICT = process.env.PATCH_STRICT === '1';
 
-function patchFile(rel, edits) {
-    const file = path.join(root, rel);
-    let src = fs.readFileSync(file, 'utf8');
-    if (src.includes(MARK)) { console.log(`[patch-baileys] ${rel}: pehle se patched`); return; }
-    for (const [from, to, label] of edits) {
-        if (!src.includes(from)) throw new Error(`[patch-baileys] ${rel}: anchor nahi mila (${label}). Baileys version badli hui hai?`);
-        src = src.replace(from, to);
+function findRoot() {
+    const base = path.join(__dirname, '..');
+    try { return path.dirname(require.resolve('@whiskeysockets/baileys/package.json', { paths: [base] })); } catch (_) {}
+    try {
+        let d = path.dirname(require.resolve('@whiskeysockets/baileys', { paths: [base] }));
+        for (let i = 0; i < 6; i++, d = path.dirname(d)) {
+            const pj = path.join(d, 'package.json');
+            if (fs.existsSync(pj) && JSON.parse(fs.readFileSync(pj, 'utf8')).name === '@whiskeysockets/baileys') return d;
+        }
+    } catch (_) {}
+    for (const b of [process.cwd(), base]) {
+        const d = path.join(b, 'node_modules', '@whiskeysockets', 'baileys');
+        if (fs.existsSync(path.join(d, 'package.json'))) return d;
     }
-    fs.writeFileSync(file, MARK + '\n' + src);
-    console.log(`[patch-baileys] ${rel}: patched`);
+    return null;
 }
 
-// ---- messages-recv.js ----
-patchFile('lib/Socket/messages-recv.js', [
-    // #2749: login se pehle aane wale notification ko ack karte waqt TypeError (creds.me undefined) na aaye
-    ['buildAckStanza(node, errorCode, authState.creds.me.id)', 'buildAckStanza(node, errorCode, authState.creds.me?.id)', 'ack me?.id'],
-    // #2602: link_code_companion_reg ki wo shakal jis mein primary_identity_pub nahi hota => "Invalid buffer 400" crash
-    [
-        "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
-        "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');\n                if (!linkCodeCompanionReg || !getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')) { break; }",
-        'link_code guard'
-    ]
-]);
-
-// ---- socket.js ----
-patchFile('lib/Socket/socket.js', [
-    ['    let qrTimer;\n', '    let qrTimer;\n    let currentPairRef;\n    let pairQrCtx;\n', 'state vars'],
-    [
-        'const advB64 = creds.advSecretKey;',
-        'const advB64 = creds.advSecretKey;\n        pairQrCtx = { noiseKeyB64, identityKeyB64 };',
-        'qr ctx'
-    ],
-    [
-        'const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, advB64, browser);',
-        'currentPairRef = ref;\n            const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, creds.advSecretKey, browser);',
-        'qr uses live adv secret'
-    ],
-    [
-        '    // device paired for the first time\n',
-        `    // #2765: WhatsApp purana adv secret retire kar deta hai -> naya secret banao, usi ref ka QR dobara dikhao (ref kharch nahi hota)
-    ws.on('CB:notification,type:companion_reg_refresh', async () => {
+// Har group: ek file, edits = [[from, to]] ; from string ya RegExp. Pura group tabhi lagta hai jab SAARE anchors milen.
+const GROUPS = [
+    {
+        id: 'ack-me', file: 'lib/Socket/messages-recv.js', legacy: true,
+        // #2749: login se pehle aane wale notification ko ack karte waqt TypeError (creds.me undefined) na aaye
+        edits: [['buildAckStanza(node, errorCode, authState.creds.me.id)', 'buildAckStanza(node, errorCode, authState.creds.me?.id)']],
+        doneIf: s => s.includes('authState.creds.me?.id)')
+    },
+    {
+        id: 'linkcode-guard', file: 'lib/Socket/messages-recv.js', legacy: true,
+        // #2602/#2872: link_code_companion_reg ki wo shakal jis mein primary_identity_pub nahi (shuruaati notification, stage nahi) => "Invalid buffer 400"
+        edits: [[
+            "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
+            "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');\n                if (!linkCodeCompanionReg || !getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')) { break; }"
+        ]],
+        doneIf: s => s.includes("'primary_identity_pub')) { break; }")
+    },
+    {
+        id: 'companion-refresh', file: 'lib/Socket/socket.js', legacy: true,
+        // #2765: WhatsApp purana adv secret retire kar deta hai -> naya secret banao, usi ref ka QR dobara dikhao
+        edits: [
+            ['    let qrTimer;\n', '    let qrTimer;\n    let currentPairRef;\n    let pairQrCtx;\n'],
+            ['const advB64 = creds.advSecretKey;', 'const advB64 = creds.advSecretKey;\n        pairQrCtx = { noiseKeyB64, identityKeyB64 };'],
+            [
+                'const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, advB64, browser);',
+                'currentPairRef = ref;\n            const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, creds.advSecretKey, browser);'
+            ],
+            [
+                '    // device paired for the first time\n',
+                `    ws.on('CB:notification,type:companion_reg_refresh', async () => {
         try {
             if (creds.me || !currentPairRef || !pairQrCtx) return;   // pairing-code flow / already paired: secret na badlo
             creds.advSecretKey = randomBytes(32).toString('base64');
@@ -63,8 +73,73 @@ patchFile('lib/Socket/socket.js', [
         }
     });
     // device paired for the first time
-`,
-        'refresh handler'
-    ]
-]);
-console.log('[patch-baileys] done');
+`
+            ]
+        ],
+        doneIf: s => s.includes("CB:notification,type:companion_reg_refresh")
+    },
+    {
+        id: 'pair-nonce', file: 'lib/Socket/socket.js', legacy: false,
+        // #2872: requestPairingCode() link_code_pairing_nonce mein ASCII '0' (0x30) bhejta hai; server ko null byte (0x00) chahiye.
+        // Isi wajah se code dikhta hai magar phone par "Couldn't link device" aata hai. Band karna ho: env BAILEYS_NONCE_PATCH=0
+        edits: [[
+            /(tag:\s*['"]link_code_pairing_nonce['"]\s*,\s*attrs:\s*\{\s*\}\s*,\s*content:\s*)(['"]0['"])/,
+            '$1Buffer.alloc(1) /* ahmad-patch:pair-nonce */'
+        ]],
+        doneIf: s => /ahmad-patch:pair-nonce/.test(s) ||
+            /link_code_pairing_nonce['"]\s*,\s*attrs:\s*\{\s*\}\s*,\s*content:\s*(Buffer\.alloc\(1\)|new Uint8Array\(1\)|Buffer\.from\(\[\s*0\s*\]\))/.test(s),
+        skip: () => process.env.BAILEYS_NONCE_PATCH === '0'
+    }
+];
+
+function run(opts = {}) {
+    const log = opts.quiet ? () => {} : (...a) => console.log('[patch-baileys]', ...a);
+    const warn = (...a) => console.warn('[patch-baileys] ⚠️', ...a);
+    const result = { applied: [], already: [], failed: [], root: null };
+    const root = findRoot();
+    if (!root) {
+        warn('@whiskeysockets/baileys install nahi mila (npm install chala?). Patch skip.');
+        if (STRICT) throw new Error('baileys not found');
+        return result;
+    }
+    result.root = root;
+    let ver = '?'; try { ver = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version; } catch (_) {}
+    log(`Baileys ${ver} @ ${root}`);
+
+    const cache = {};
+    const dirty = new Set();
+    for (const g of GROUPS) {
+        if (g.skip && g.skip()) { log(`${g.id}: env se band`); continue; }
+        const file = path.join(root, g.file);
+        if (!fs.existsSync(file)) { warn(`${g.id}: ${g.file} nahi mili (Baileys ka structure badla?)`); result.failed.push(g.id); continue; }
+        if (cache[file] === undefined) cache[file] = fs.readFileSync(file, 'utf8');
+        let src = cache[file];
+        if ((g.legacy && src.includes(OLD_MARK)) || g.doneIf(src)) { log(`${g.id}: pehle se laga hua`); result.already.push(g.id); continue; }
+        const missing = g.edits.filter(([from]) => from instanceof RegExp ? !from.test(src) : !src.includes(from));
+        if (missing.length) {
+            warn(`${g.id}: anchor nahi mila (${missing.length}/${g.edits.length}) — ye Baileys version alag hai ya upstream ne khud fix kar diya. Is fix ko skip kiya.`);
+            result.failed.push(g.id);
+            continue;
+        }
+        for (const [from, to] of g.edits) src = src.replace(from, to);
+        cache[file] = `/* ahmad-patch:${g.id} */\n` + src;
+        dirty.add(file);
+        result.applied.push(g.id);
+        log(`${g.id}: patched`);
+    }
+    for (const file of dirty) {
+        try { fs.writeFileSync(file, cache[file]); }
+        catch (e) { warn(`${path.basename(file)} likh nahi saka (${e.message}) — node_modules read-only hai?`); result.failed.push(path.basename(file)); }
+    }
+    if (result.failed.length) {
+        warn(`kuch fix nahi lage: ${result.failed.join(', ')}  (PATCH_STRICT=1 se build fail karwa sakte ho)`);
+        if (STRICT) throw new Error('patch failed: ' + result.failed.join(', '));
+    }
+    log('done');
+    return result;
+}
+
+module.exports = { run };
+if (require.main === module) {
+    try { run(); } catch (e) { console.error(e.message); process.exit(1); }
+}
