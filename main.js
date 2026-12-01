@@ -530,22 +530,38 @@ function applySendThrottle(conn) {
     };
 }
 
-// 4) WhatsApp Web version is cached (it used to be downloaded on every single connect)
-let waVersionCache = { at: 0, version: null };
+// 4) WhatsApp Web version (v18). 1 Dec 2026 ~00:15 UTC se WhatsApp purani version ko 405 "client too old" se reject karta hai.
+//    Baileys ke helpers fail hone par THROW nahi karte, bundled (purani) version {isLatest:false} ke saath wapas dete hain — pehle wahi
+//    "kamyab" maan kar 6 ghante cache ho jati thi = bot dead. Ab: sirf asli live version (isLatest !== false) maani jati hai.
+const WA_VERSION_FALLBACK = [2, 3000, 1056633114];   // 1 Dec 2026 ko live sw.js se li hui (sirf aakhri sahara)
+let waVersionCache = { at: 0, version: null, src: '' };
+async function fetchWaVersionDirect() {
+    // Baileys helper jaisa hi: web.whatsapp.com/sw.js se client_revision
+    const axios = require('axios');
+    const r = await axios.get('https://web.whatsapp.com/sw.js', { timeout: 10000, responseType: 'text', transformResponse: x => x, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', 'Sec-Fetch-Mode': 'navigate' } });
+    const m = String(r.data || '').match(/\\?"client_revision\\?":\s*(\d+)/);
+    if (!m) throw new Error('client_revision nahi mila');
+    return [2, 3000, Number(m[1])];
+}
 async function getWaVersion() {
-    if (waVersionCache.version && Date.now() - waVersionCache.at < 6 * 3600 * 1000) return waVersionCache.version;
-    // 2026: purani WA version se WhatsApp linking reject karta hai (Baileys #2679) -> pehle live WA Web version lo
-    for (const fn of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+    if (waVersionCache.version && Date.now() - waVersionCache.at < 3 * 3600 * 1000) return waVersionCache.version;
+    const tries = [
+        ['fetchLatestWaWebVersion', async () => { if (typeof fetchLatestWaWebVersion !== 'function') throw new Error('not exported'); const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }); if (r && r.isLatest === false) throw new Error('stale/bundled: ' + (r.error && r.error.message || '')); return r && r.version; }],
+        ['sw.js direct', fetchWaVersionDirect],
+        ['fetchLatestBaileysVersion', async () => { const r = await fetchLatestBaileysVersion(); if (r && r.isLatest === false) throw new Error('stale'); return r && r.version; }],
+    ];
+    for (const [name, fn] of tries) {
         try {
-            if (typeof fn !== 'function') continue;
-            const r = await fn();
-            if (r && Array.isArray(r.version) && r.version.length === 3) {
-                waVersionCache = { at: Date.now(), version: r.version };
-                return r.version;
+            const v = await fn();
+            if (Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(Number(n)))) {
+                waVersionCache = { at: Date.now(), version: v, src: name };
+                ahmadLog(`WA Web version ${v.join('.')} (${name})`, 'info');
+                return v;
             }
-        } catch (_) {}
+        } catch (e) { ahmadLog(`WA version via ${name} failed: ${e.message}`, 'warning'); }
     }
-    return waVersionCache.version || [2, 3000, 1033105955];
+    ahmadLog(`WA version: live lookup fail — fallback ${WA_VERSION_FALLBACK.join('.')} (host web.whatsapp.com tak nahi pahunch pa raha?)`, 'warning');
+    return waVersionCache.version || WA_VERSION_FALLBACK;   // fallback cache nahi hota: agli baar phir live koshish
 }
 
 // 5) /code (pair website): same number can ask for a new code only every 20 s
@@ -869,7 +885,8 @@ async function ahmadPair(number, res = null) {
                 keys: makeCacheableSignalKeyStore(state.keys, logger),
             },
             printQRInTerminal: false,
-            logger: pino({ level: "silent" }),
+            // PAIR_DEBUG=1 (env) = sirf NAYE pairing ke dauran WhatsApp ke saath hone wali baat-cheet (xml send/recv) logs mein dikhao
+            logger: pino({ level: (process.env.PAIR_DEBUG === '1' && !isPairedCreds(state.creds)) ? 'trace' : 'silent' }),
             version: waVersion,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
