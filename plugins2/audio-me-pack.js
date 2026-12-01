@@ -83,9 +83,12 @@ const sendPtt = async (conn, ctx, mek, buf) => {
     if (meta.seconds) content.seconds = meta.seconds;
     if (meta.waveform) content.waveform = meta.waveform;
     try { return await conn.sendMessage(ctx.from, content, { quoted: mek, messageId: skipvoice.newId() }); }
-    catch (e) {   // v13.2: messageId / quoted ki wajah se fail ho to seedha simple send
+    catch (e) {   // v13.2: messageId / quoted ki wajah se fail ho to nayi id se dobara (phir bhi skipvoice
+        // mein register — warna retry wali voice ko bgmusic/voice-changer hook pakad kar delete kar dega),
+        // aakhir mein seedha simple send
         console.warn('[ME] ptt send retry:', e && e.message);
-        return conn.sendMessage(ctx.from, content);
+        try { return await conn.sendMessage(ctx.from, content, { quoted: mek, messageId: skipvoice.newId() }); }
+        catch (_) { return conn.sendMessage(ctx.from, content); }
     }
 };
 

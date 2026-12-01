@@ -20,7 +20,11 @@ async (conn, mek, m, { from, q, reply }) => {
             )
         }
 
-        const search = await yts(q)
+        // AREA-4 FIX: yt-search baghair timeout ke hang ho sakta tha.
+        const search = await Promise.race([
+            yts(q),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('SEARCH_TIMEOUT')), 15000))
+        ])
         const videos = search.videos.slice(0, 10) // top 10 results
 
         if (videos.length === 0) {
@@ -50,6 +54,7 @@ async (conn, mek, m, { from, q, reply }) => {
 
     } catch (e) {
         console.log("YTS ERROR:", e.message)
+        if (e.message === 'SEARCH_TIMEOUT') return reply("*❌ SEARCH ME ZYADA WAQT LAG GAYA 🥺 DOBARA TRY KARO*")
         reply("*❌ YOUTUBE SEARCH ME ERROR AYA 🥺*")
     }
 })

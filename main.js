@@ -789,10 +789,11 @@ function setupAutoRestart(socket, number) {
             return scheduleReconnect(sanitizedNumber, 90000, 'connection replaced');
         }
 
-        // 4) Banned / forbidden -> try again only rarely
+        // 4) Banned / forbidden -> aksar temporary (rate-limit) hota hai; 1 ghanta stall deta tha (3-4 ghante tak band).
+        // Ab 5 minute mein retry — session delete nahi hoti, sirf dobara connect ki koshish hoti hai.
         if (statusCode === 403) {
-            blockedUntil.set(sanitizedNumber, Date.now() + 3600000);
-            return scheduleReconnect(sanitizedNumber, 3600000, 'forbidden (403)');
+            blockedUntil.set(sanitizedNumber, Date.now() + 300000);
+            return scheduleReconnect(sanitizedNumber, 300000, 'forbidden (403)');
         }
 
         // 5) Everything else (timeouts, network, server restarts) is temporary -> keep trying forever
@@ -901,7 +902,7 @@ async function ahmadPair(number, res = null) {
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
-            browser: isPairedCreds(state.creds) ? Browsers.ubuntu('Chrome') : Browsers.macOS('Chrome'),   // naya pairing: macOS Chrome (canonical), purane linked sessions jaise the waise
+            browser: Browsers.ubuntu('Chrome'),   // v18.1: HAMESHA Ubuntu Chrome — pehle naya pairing macOS tha, reconnect Ubuntu: linked-device identity badalti thi aur WhatsApp session gira deta tha (3-4 ghante mein disconnect / dobara pair)
             getMessage: async (key) => {
                 const msg = await ahmadStore.loadMessage(key.remoteJid, key.id);
                 // unknown message -> undefined (a fake placeholder text here was re-sent to chats on every retry = spam)
@@ -1844,14 +1845,16 @@ router.get('/code', async (req, res) => {
     if (!mine.includes(num) && mine.length >= MAX_PER_IP) {
         return res.status(429).json({ error: 'limit', message: `Ek waqt mein sirf ${MAX_PER_IP} numbers connect ho sakte hain. Pehle koi number WhatsApp se unlink karo ya thori der baad try karo.` });
     }
-    // v8: pehle se saved par mara hua session (3 min se zyada disconnected) ho to saaf karke naya code do
+    // v8: pehle se saved par mara hua session (10 min se zyada disconnected) ho to saaf karke naya code do
+    // v18.1: 3 min -> 10 min — 3 min 403-retry (5 min) se chhota tha, is liye be-sabra dobara click par
+    // recoverable session delete ho jata tha aur user ko dobara pair karna parta tha.
     if (!isNumberAlreadyConnected(num)) {
         const idleMs = Date.now() - Math.max(lastOpenAt.get(num) || 0, bootAt);
         const blocked = (blockedUntil.get(num) || 0) > Date.now();
         const hasSession = reconnectTimers.has(num) || activeSockets.has(num) || fs.existsSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'));
         // v12.1: abhi-abhi paired / connect hote hue session ko reset NA karo (pehle impatient user ke dobara click se naya session delete ho jata tha)
         const connecting = (Date.now() - (socketCreationTime.get(num) || 0) < 180000) || reconnectTimers.has(num) || global['ahmad_lock_' + num];
-        if (hasSession && !blocked && !connecting && idleMs > 180000) await resetNumberSession(num);
+        if (hasSession && !blocked && !connecting && idleMs > 600000) await resetNumberSession(num);
     }
     const lastAsk = pairCodeCooldown.get(num) || 0;
     if (Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
@@ -2005,8 +2008,8 @@ async function sessionKeeperTick(label = 'watchdog') {
             if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down
             if (activeSockets.has(n)) {                                      // socket exists, still handshaking
                 const age = Date.now() - (socketCreationTime.get(n) || 0);
-                if (age < 180000) continue;
-                dropSocket(n);                                               // stuck for 3+ minutes -> restart it
+                if (age < 120000) continue;
+                dropSocket(n);                                               // stuck for 2+ minutes -> restart it
             }
             try {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
@@ -2023,7 +2026,7 @@ async function sessionKeeperTick(label = 'watchdog') {
 // First pass shortly after boot (sessions come back after every update/restart)…
 setTimeout(() => { sessionKeeperTick('boot'); }, 3000);
 // …then keep watching. Anything registered but offline is brought back.
-setInterval(() => { sessionKeeperTick('watchdog'); }, 90 * 1000);
+setInterval(() => { sessionKeeperTick('watchdog'); }, 60 * 1000);   // v18.1: 90s -> 60s (zombie jaldi pakda jaye)
 
 // 🔁 CHANNEL RE-FOLLOW: user admin-panel wale channel unfollow kar de to bot khud dobara follow kar leta hai.
 // Har REFOLLOW_MINUTES (default 10) mein har connected session ko ek ek karke check/follow karta hai.

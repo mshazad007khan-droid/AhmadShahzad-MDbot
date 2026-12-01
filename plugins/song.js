@@ -8,13 +8,38 @@ const yts = require('yt-search');
 const mediaDl = require('../lib/media-dl');
 
 const CONFIG = {
-    apiTimeout: 12000,
-    downloadTimeout: 60000,
+    apiTimeout: 8000,
+    downloadTimeout: 45000,
     maxAudioSize: 100 * 1024 * 1024,
+    // AREA-4 FIX: poori download koshish ka budget — is se zyada lage to user ko
+    // fail-fast jawab mile, ghanton hang nahi. (Neeche withTimeout dekho.)
+    downloadBudgetMs: 180000,
+    searchTimeout: 15000,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// AREA-4 FIX: yt-search ke paas apna timeout nahi hota — hang ho jaye to
+// command kabhi khatam nahi hoti thi. Har search ko time-box karo.
+function withTimeout(promise, ms, label) {
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label || 'TIMEOUT')), ms); });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// AREA-4 FIX: chhota search cache (10 min) — wahi gana dobara mange par
+// dobara YouTube search + download ki zaroorat nahi padti.
+const searchCache = new Map();
+function cachedSearch(key) {
+    const hit = searchCache.get(key);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.video;
+    return null;
+}
+function cacheSearch(key, video) {
+    searchCache.set(key, { at: Date.now(), video });
+    if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value);
+}
 
 function getCobaltConfig() {
     const configuredUrl = String(process.env.COBALT_API_URL || '').trim();
@@ -149,7 +174,7 @@ async function getAudioUrl(youtubeUrl) {
 //  LOADER.TO — secondary fetch for real URL
 // ═══════════════════════════════════════════
 async function resolveLoaderTo(id) {
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 6; i++) {
         try {
             await sleep(1000);
             const r = await axios.get(`https://loader.to/ajax/progress.php?id=${id}`, { timeout: 10000 });
@@ -171,7 +196,7 @@ function extractVideoId(url) {
 // ═══════════════════════════════════════════
 async function downloadAudioBuffer(audioUrl) {
     let lastError;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             const res = await axios.get(audioUrl, {
                 responseType: 'arraybuffer',
@@ -201,7 +226,7 @@ async function downloadAudioBuffer(audioUrl) {
         } catch (err) {
             lastError = err;
             console.error(`[AHMAD SHAHZAD MUSIC] Download attempt ${attempt} failed (${err.code || err.response?.status || 'request error'}).`);
-            if (attempt < 3) await sleep(1500);
+            if (attempt < 2) await sleep(1000);
         }
     }
     throw lastError || new Error('Download failed');
@@ -211,12 +236,22 @@ async function downloadAudioBuffer(audioUrl) {
 //  SEARCH
 // ═══════════════════════════════════════════
 async function searchSong(query) {
+    // AREA-4 FIX: YouTube link par yts() baghair timeout ke hang ho sakta tha.
+    // Pehle time-boxed search try karo (title/thumbnail ke liye); slow ho to
+    // URL se seedha kaam chalao, search ka wait na karo.
     if (/youtube\.com|youtu\.be/i.test(query)) {
-        const r = await yts(query);
-        return r?.videos?.[0] || { url: query, title: 'YouTube Audio', timestamp: 'Unknown', author: { name: 'Unknown' } };
+        try {
+            const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
+            if (r?.videos?.[0]) return r.videos[0];
+        } catch (_) { /* slow search — URL hi kaafi hai */ }
+        return { url: query, title: 'YouTube Audio', timestamp: 'Unknown', author: { name: 'Unknown' } };
     }
-    const r = await yts(query);
+    const key = query.toLowerCase();
+    const cached = cachedSearch(key);
+    if (cached) return cached;
+    const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
     if (!r?.videos?.length) throw new Error('NO_RESULT');
+    cacheSearch(key, r.videos[0]);
     return r.videos[0];
 }
 
@@ -265,29 +300,40 @@ cmd({
         }
 
         const baseName = (video.title || 'AHMAD SHAHZAD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'AHMAD SHAHZAD-Song';
-        let buffer = null;
-        let ext = 'mp3';
-        let finalTitle = baseName;
 
-        // 1) LOCAL (no API): yt-dlp / ytdl-core
-        try {
-            const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
-            buffer = local.buffer;
-            ext = local.ext || 'mp3';
-        } catch (localErr) {
-            localReason = (localErr.details || [localErr.message]).slice(-3).join('\n');
-            console.warn('[AHMAD SHAHZAD MUSIC] Local download failed, trying API fallbacks:', (localErr.details || [localErr.message]).join(' | '));
-        }
+        // AREA-4 FIX: poori download koshish (local yt-dlp/ytdl-core + API fallbacks)
+        // ek budget mein bandhi hai. Budget khatam ho to user ko foran jawab mile —
+        // pehle har fallback apna poora timeout kha kar minute-minute hang karta tha.
+        // (Background mein chalti koshish apne timeouts par khud ruk jati hai.)
+        const acquireAudio = (async () => {
+            let buf = null;
+            let e = 'mp3';
+            let title = baseName;
+            // 1) LOCAL (no API): yt-dlp / ytdl-core
+            try {
+                const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
+                buf = local.buffer;
+                e = local.ext || 'mp3';
+            } catch (localErr) {
+                localReason = (localErr.details || [localErr.message]).slice(-3).join('\n');
+                console.warn('[AHMAD SHAHZAD MUSIC] Local download failed, trying API fallbacks:', (localErr.details || [localErr.message]).join(' | '));
+            }
 
-        // 2) LAST RESORT: public APIs (only if local method failed)
-        if (!buffer) {
-            let audioData;
-            try { audioData = await getAudioUrl(video.url); }
-            catch (apiErr) { apiErr.localReason = localReason; throw apiErr; }
-            buffer = await downloadAudioBuffer(audioData.download);
-            ext = 'mp3';
-            if (audioData.title) finalTitle = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
-        }
+            // 2) LAST RESORT: public APIs (only if local method failed)
+            if (!buf) {
+                let audioData;
+                try { audioData = await getAudioUrl(video.url); }
+                catch (apiErr) { apiErr.localReason = localReason; throw apiErr; }
+                buf = await downloadAudioBuffer(audioData.download);
+                e = 'mp3';
+                if (audioData.title) title = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
+            }
+            return { buffer: buf, ext: e, finalTitle: title };
+        })();
+        const acquired = await withTimeout(acquireAudio, CONFIG.downloadBudgetMs, 'DOWNLOAD_TIMEOUT');
+        let buffer = acquired.buffer;
+        let ext = acquired.ext;
+        let finalTitle = acquired.finalTitle;
 
         if (buffer.length > mediaDl.MAX_BYTES) throw new Error('TOO_LARGE');
 
@@ -307,6 +353,8 @@ cmd({
 
         if (error.message === 'TOO_LARGE') return ctx.reply('❌ Audio bohat bari hai (100MB se zyada).');
         if (error.message === 'NO_RESULT') return ctx.reply('❌ Song nahi mila. Dusra naam try karo.');
+        if (error.message === 'SEARCH_TIMEOUT') return ctx.reply('❌ Search mein zyada waqt lag gaya. Dobara try karo.');
+        if (error.message === 'DOWNLOAD_TIMEOUT') return ctx.reply('❌ Download mein zyada waqt lag gaya (3 minute). Server slow hai ya YouTube block kar raha hai — thori der baad dobara try karo, ya `.nettest` chalao.');
         if (error.message === 'ALL_AUDIO_APIS_FAILED') {
             const why = String(error.localReason || localReason || '');
             let hint = '';

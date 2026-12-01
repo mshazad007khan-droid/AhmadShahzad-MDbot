@@ -1,0 +1,6 @@
+# Runtime state — kabhi commit nahi karna (ye Railway Volume / local disk par rehta hai, repo mein nahi)
+session/
+sessions/
+node_modules/
+.env
+data/db/

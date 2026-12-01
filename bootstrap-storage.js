@@ -3,11 +3,18 @@
 //
 // Railway volume lagao to khud RAILWAY_VOLUME_MOUNT_PATH set kar deta hai (koi bhi mount path ho — /data, /app/data, kuch bhi).
 // Hum usi se SESSION_DIR (WhatsApp login + keys) aur DATA_DIR (db, settings, channels...) set kar dete hain.
+// FALLBACK (v18.1): volume /data par mount ho to RAILWAY_VOLUME_MOUNT_PATH kabhi kabhi set nahi hota —
+// /data ka hona hi volume ka saboot hai (image mein /data hota hi nahi), is liye us surat mein /data use kar lo.
 // Agar aap ne Variables mein khud SESSION_DIR / DATA_DIR diya hai to wahi chalega.
 const fs = require('fs');
 const path = require('path');
 
-const vol = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+const envVol = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+let vol = envVol;
+let volFallback = false;
+if (!vol) {
+    try { if (fs.existsSync('/data') && fs.statSync('/data').isDirectory()) { vol = '/data'; volFallback = true; } } catch (_) {}
+}
 if (vol) {
     if (!process.env.DATA_DIR) process.env.DATA_DIR = path.join(vol, 'db');
     if (!process.env.SESSION_DIR) process.env.SESSION_DIR = path.join(vol, 'session');
@@ -31,7 +38,7 @@ if (vol) {
         };
         try { copyMissing(backup, appData); } catch (e) { console.log('data default copy failed:', e.message); }
     }
-    console.log(`💾 Volume mila: ${vol}  → DATA_DIR=${process.env.DATA_DIR}  SESSION_DIR=${process.env.SESSION_DIR}`);
+    console.log(`💾 Volume mila${volFallback ? ' (fallback /data — RAILWAY_VOLUME_MOUNT_PATH set nahi tha)' : ''}: ${vol}  → DATA_DIR=${process.env.DATA_DIR}  SESSION_DIR=${process.env.SESSION_DIR}`);
 } else {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }

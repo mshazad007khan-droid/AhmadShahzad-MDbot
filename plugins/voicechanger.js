@@ -18,6 +18,17 @@ async function getAudio(m, mek) {
         return Buffer.concat(chunks);
     };
     if (m.quoted && m.quoted.message) { const r = await tryMsg(m.quoted.message); if (r) return r; }
+    // FIX: m.quoted kabhi kabhi null hota hai (reply kisi aur type ke message se ho, ya sms() ka
+    // contextInfo na mile) — to seedha command message ke har hisse ka contextInfo bhi dekho,
+    // warna reply-to-voice chup-chaap "TAYYAR!" par gir jata tha aur convert hota hi nahi tha.
+    if (mek.message) {
+        for (const k of Object.keys(mek.message)) {
+            const v = mek.message[k];
+            if (v && typeof v === 'object' && v.contextInfo && v.contextInfo.quotedMessage) {
+                const r = await tryMsg(v.contextInfo.quotedMessage); if (r) return r;
+            }
+        }
+    }
     return tryMsg(mek.message);
 }
 
