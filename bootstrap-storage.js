@@ -21,6 +21,31 @@ if (vol) {
     try { fs.mkdirSync(process.env.DATA_DIR, { recursive: true }); } catch (_) {}
     try { fs.mkdirSync(process.env.SESSION_DIR, { recursive: true }); } catch (_) {}
 
+    // FREE VOLUME FIX: start par hi purani view-once cache saaf kar do — volume full ho to
+    // bot start hote hi jagah khali ho jaye. .vv sirf 6 ghante peeche dhoondta hai, is liye
+    // 6 ghante se purani, ya 30 files / 80 MB se zyada cache delete karna safe hai.
+    // Session (SESSION_DIR) ko haath nahi lagate — wo delete hui to dobara pair karna padega.
+    try {
+        const voDir = path.join(process.env.DATA_DIR, 'vo-cache');
+        if (fs.existsSync(voDir)) {
+            const now = Date.now(), maxAge = 6 * 60 * 60 * 1000, maxItems = 30, maxBytes = 80 * 1024 * 1024;
+            const files = fs.readdirSync(voDir).filter(f => f.endsWith('.json')).map(f => {
+                const base = f.replace('.json', ''); let t = 0, size = 0;
+                try { t = fs.statSync(path.join(voDir, f)).mtimeMs; } catch (_) {}
+                try { size = fs.statSync(path.join(voDir, base + '.bin')).size; } catch (_) {}
+                return { base, t, size };
+            }).sort((a, b) => a.t - b.t);
+            let total = files.reduce((s, x) => s + x.size, 0), freed = 0;
+            while (files.length) {
+                const x = files[0];
+                if (files.length <= maxItems && total <= maxBytes && now - x.t <= maxAge) break;
+                files.shift(); total -= x.size; freed += x.size;
+                for (const e of ['.json', '.bin']) { try { fs.rmSync(path.join(voDir, x.base + e)); } catch (_) {} }
+            }
+            if (freed > 0) console.log(`🧹 vo-cache saaf: ${Math.round(freed / 1024 / 1024 * 10) / 10} MB khali (Free volume 0.5 GB)`);
+        }
+    } catch (_) {}
+
     // Agar volume /app/data par laga hai to wo image ki data/ (banner, connect.mp4, menu-voice, bgmusic...) chhupa deta hai.
     // Dockerfile ne uski copy /app/data_default mein rakhi hai — jo file volume mein nahi hai wo wapas copy kar do (overwrite nahi).
     const appData = path.join(__dirname, 'data');

@@ -1,3 +1,13 @@
+# Volume full (Free plan 0.5 GB)
+Free plan mein volume max 0.5 GB ka hota hai. Pehle view-once cache (DATA_DIR/vo-cache) sirf
+count se kata tha (60 files, koi size limit nahi) — ek bara video hi 10-20 MB ka hota hai, to
+volume bhar jata tha. Ab cache max 30 files / 80 MB hai, 6 ghante se purani file delete hoti
+hai (`.vv` waise bhi sirf 6 ghante peeche dhoondta hai), aur har start par purani cache saaf
+hoti hai (bootstrap-storage.js + lib/extras-hooks.js). Session ko haath nahi lagta.
+Free mein naya volume banane se session khatam ho jata hai, is liye pehle wale volume ko hi
+rehne do — deploy ke baad logs mein "🧹 vo-cache saaf: ... MB khali" aayega. 0.5 GB se bara
+volume chahiye to Hobby plan ($5/month, 5 GB) lena hoga.
+
 # Railway fix (sessions redeploy par na udein)
 1. Railway > service > Volumes: ek volume lagao (mount path koi bhi, e.g. /data). Variable set karne ki zaroorat nahi.
 2. Deploy ke baad Logs mein "💾 Volume mila: ..." line aani chahiye. "Volume nahi laga" aaye to volume attach nahi hai.
