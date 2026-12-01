@@ -16,6 +16,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY . .
+# volume /app/data par laga ho to image ki assets wapas dene ke liye backup copy
+RUN cp -a /app/data /app/data_default
 RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm install --omit=dev --no-audit --no-fund --legacy-peer-deps
 
 EXPOSE 8000

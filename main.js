@@ -560,7 +560,7 @@ const connectedCount = () => Array.from(activeSockets.keys()).filter(isNumberAlr
 const LOGICAL_SERVERS = Math.min(50, Math.max(1, Number(process.env.LOGICAL_SERVERS || 10)));
 const LOGICAL_CAPACITY = Math.max(1, Number(process.env.LOGICAL_CAPACITY || 25));
 const shardOf = new Map();   // number -> '1'..'N'
-const shardFile = path.join(__dirname, 'data', 'shards.json');
+const shardFile = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'shards.json');
 try { for (const [n, sh] of Object.entries(JSON.parse(fs.readFileSync(shardFile, 'utf8')))) shardOf.set(n, String(sh)); } catch (_) {}
 function saveShardFile() { try { fs.writeFileSync(shardFile, JSON.stringify(Object.fromEntries(shardOf))); } catch (_) {} }
 function validShard(v) { const n = parseInt(v, 10); return n >= 1 && n <= LOGICAL_SERVERS ? String(n) : null; }
