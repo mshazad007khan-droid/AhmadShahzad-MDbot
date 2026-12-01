@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { cmd } = require('../ahmadcore');
 
-const FILE = path.join(__dirname, '..', 'data', 'autoreact.json');
+const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autoreact.json');
 const EMOJIS = ['❤️', '😍', '🔥', '👍', '😂', '🥰', '✨', '💯', '😎', '🤩', '🙏', '😊', '💖', '🎉'];
 const COOLDOWN_MS = 4000;      // ek chat mein do reactions ke beech kam az kam itna waqt
 
