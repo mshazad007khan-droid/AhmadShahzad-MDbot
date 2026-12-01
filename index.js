@@ -1,4 +1,6 @@
 require('./bootstrap-storage');
+// v18: Baileys ke pairing fixes har start par check/laga do (panel/Heroku/VPS par Dockerfile nahi chalta). Fail ho to bot phir bhi start hota hai.
+try { require('./scripts/patch-baileys').run(); } catch (e) { console.log('[patch-baileys] skipped:', e.message); }
 const express = require('express');
 const app = express();
 const port = process.env.PORT || 8000;
