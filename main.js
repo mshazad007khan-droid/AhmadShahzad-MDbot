@@ -13,6 +13,7 @@ const {
     downloadContentFromMessage,
     getContentType,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys');
 const { ahmadmd } = require('./lib/system');
 const config = require('./config');
@@ -533,13 +534,18 @@ function applySendThrottle(conn) {
 let waVersionCache = { at: 0, version: null };
 async function getWaVersion() {
     if (waVersionCache.version && Date.now() - waVersionCache.at < 6 * 3600 * 1000) return waVersionCache.version;
-    try {
-        const v = (await fetchLatestBaileysVersion()).version;
-        waVersionCache = { at: Date.now(), version: v };
-        return v;
-    } catch (_) {
-        return waVersionCache.version || [2, 3000, 1033105955];
+    // 2026: purani WA version se WhatsApp linking reject karta hai (Baileys #2679) -> pehle live WA Web version lo
+    for (const fn of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+        try {
+            if (typeof fn !== 'function') continue;
+            const r = await fn();
+            if (r && Array.isArray(r.version) && r.version.length === 3) {
+                waVersionCache = { at: Date.now(), version: r.version };
+                return r.version;
+            }
+        } catch (_) {}
     }
+    return waVersionCache.version || [2, 3000, 1033105955];
 }
 
 // 5) /code (pair website): same number can ask for a new code only every 20 s
@@ -734,6 +740,7 @@ function setupAutoRestart(socket, number) {
         const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
         const errorMessage = lastDisconnect && lastDisconnect.error && lastDisconnect.error.message;
         ahmadLog(`Connection closed for ${number}: ${statusCode} - ${errorMessage}`, 'warning');
+        try { if (!global.__closeLog) global.__closeLog = []; global.__closeLog.push({ t: new Date().toISOString(), n: maskNumber(number), code: statusCode, msg: String(errorMessage || '').slice(0, 80) }); if (global.__closeLog.length > 40) global.__closeLog.shift(); } catch (_) {}
 
         // v12.1: pairing ke foran baad (515 restart) creds ki save poori hone do, phir hi socket gira kar reconnect karo
         try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(8000)]); } catch (_) {}
@@ -789,6 +796,15 @@ async function ahmadPair(number, res = null) {
     try {
         const sessionPath = path.join(SESSION_ROOT, `session_${sanitizedNumber}`);
 
+        // Same number ne 100s ke andar dobara code manga aur pehla socket abhi zinda hai -> WAHI code wapas do.
+        // (Pehle har click purana socket tod ke naya code banata tha, to user purana code dalta tha = "could not link device".)
+        {
+            const pc = global.__pairCodes && global.__pairCodes[sanitizedNumber];
+            const sk = activeSockets.get(sanitizedNumber);
+            if (pc && sk && pc.conn === sk && !isNumberAlreadyConnected(sanitizedNumber) && Date.now() - pc.at < 100000 && res && !res.headersSent) {
+                return res.send({ code: pc.code, status: 'new_pairing' });
+            }
+        }
         if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
             dropSocket(sanitizedNumber);
         }
@@ -867,7 +883,7 @@ async function ahmadPair(number, res = null) {
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
-            browser: Browsers.ubuntu('Chrome'),
+            browser: isPairedCreds(state.creds) ? Browsers.ubuntu('Chrome') : Browsers.macOS('Chrome'),   // naya pairing: macOS Chrome (canonical), purane linked sessions jaise the waise
             getMessage: async (key) => {
                 const msg = await ahmadStore.loadMessage(key.remoteJid, key.id);
                 // unknown message -> undefined (a fake placeholder text here was re-sent to chats on every retry = spam)
@@ -966,6 +982,8 @@ async function ahmadPair(number, res = null) {
                 if (!code) throw lastErr || new Error('Pairing code not received');
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // AHMAD SHAHZAD-TECH format
                 ahmadLog(`Pairing Code: ${code}`, 'success');
+                if (!global.__pairCodes) global.__pairCodes = {};
+                global.__pairCodes[sanitizedNumber] = { code, at: Date.now(), conn };
                 if (res && !res.headersSent) {
                     res.send({ code, status: 'new_pairing' });
                 }
@@ -1400,6 +1418,17 @@ router.get('/api/health', (req, res) => {
     res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', timestamp: new Date().toISOString() });
 });
 
+router.get('/api/diag', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const mem = process.memoryUsage();
+    res.json({
+        uptimeSec: Math.floor(process.uptime()), rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
+        volume: process.env.RAILWAY_VOLUME_MOUNT_PATH || null, sessionDir: SESSION_ROOT, dataDir: process.env.DATA_DIR || null,
+        sockets: activeSockets.size, connected: connectedCount(), reconnectQueue: reconnectTimers.size,
+        savedSessions: localRegisteredNumbers().length, node: process.version,
+        recentCloses: (global.__closeLog || []).slice(-15)
+    });
+});
 router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     const mem = process.memoryUsage();
     const connected = Array.from(activeSockets.keys()).filter(isNumberAlreadyConnected);

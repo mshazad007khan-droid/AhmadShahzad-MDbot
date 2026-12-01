@@ -19,6 +19,8 @@ COPY . .
 # volume /app/data par laga ho to image ki assets wapas dene ke liye backup copy
 RUN cp -a /app/data /app/data_default
 RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm install --omit=dev --no-audit --no-fund --legacy-peer-deps
+# Baileys rc14 ka WhatsApp pairing fix (companion_reg_refresh) — na lage to build fail (taake chup-chap kharab na chale)
+RUN node scripts/patch-baileys.js
 
 EXPOSE 8000
 CMD ["node", "index.js"]
