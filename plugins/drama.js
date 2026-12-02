@@ -4,6 +4,7 @@ const { cmd } = require('../arslan');
 const yts = require('yt-search');
 const config = require('../config');
 const mediaDl = require('../lib/media-dl');
+const langMod = require('../lib/language');
 
 function cleanFileName(value) {
     return String(value || 'drama')
@@ -25,14 +26,17 @@ cmd({
     const reply = ctx.reply || (text => conn.sendMessage(ctx.from || mek.key.remoteJid, { text }, { quoted: mek }));
     const chat = ctx.from || mek.key?.remoteJid;
     const query = String(ctx.q || '').trim();
+    // User ki .botlanguage (default Urdu) — is command ki replies isi mein
+    const LANG = langMod.getLang(ctx.senderNumber);
+    const t = (k, vars) => langMod.t(k, LANG, vars);
 
     try {
-        if (!query) return reply('⚠️ Drama ka naam likho.\nExample: *.drama Ertugrul episode*');
+        if (!query) return reply(t('drama_no_name'));
         if (/youtube\.com\/|youtu\.be\//i.test(query)) {
-            return reply('❌ Link nahi, sirf drama ka naam likho.');
+            return reply(t('drama_no_link'));
         }
 
-        await reply('🔎 Drama search ho raha hai, please wait…');
+        await reply(t('drama_searching'));
         let video = null;
         for (const q of [`${query} full episode`, query, `${query} drama`]) {
             // searchYouTube: yt-search 15s timeout, fail ho to yt-dlp search (cookies ke saath).
@@ -41,7 +45,7 @@ cmd({
             video = vids.find(item => Number(item.seconds) >= 900) || vids.find(item => Number(item.seconds) >= 420);
             if (video) break;
         }
-        if (!video) return reply('❌ Is naam ka suitable drama nahi mila. Naam thoda badal kar likho (jaise: Ertugrul episode 1).');
+        if (!video) return reply(t('drama_not_found'));
 
         const caption = [
             '╭━━━〔 🎬 𝐃𝐑𝐀𝐌𝐀 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑 〕━━━╮',
@@ -50,7 +54,7 @@ cmd({
             `┃ 👁️ Views: ${Number(video.views || 0).toLocaleString()}`,
             `┃ 📺 Channel: ${video.author?.name || 'Unknown'}`,
             '┃',
-            '┃ ⏳ Download shuru hai... (3-10 min lag sakte hain)',
+            t('drama_downloading'),
             '╰━━━━━━━━━━━━━━━━━━━━╯',
             `\n${config.BOT_FOOTER || '© 𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`
         ].join('\n');
@@ -83,13 +87,13 @@ cmd({
         } catch (error) {
             console.error('[AHMAD SHAHZAD DRAMA] Failed:', (error.details && error.details.join(' | ')) || error.message);
             await conn.sendMessage(chat, { react: { text: '❌', key: mek.key } }).catch(() => {});
-            const why = mediaDl.explainError(error);
-            await reply('❌ Drama download/send nahi ho saki.' + (why ? '\n\n💡 ' + why : '\nThori der baad dobara try karo.'));
+            const why = mediaDl.explainError(error, LANG);
+            await reply(t('drama_failed') + (why ? '\n\n💡 ' + why : t('failed_retry')));
         } finally {
             if (dl && dl.cleanup) dl.cleanup();
         }
     } catch (error) {
         console.error('[AHMAD SHAHZAD DRAMA] Command failed:', error.message);
-        return reply('❌ Drama search mein error aaya. Thori dair baad dobara try karo.');
+        return reply(t('drama_search_error'));
     }
 });

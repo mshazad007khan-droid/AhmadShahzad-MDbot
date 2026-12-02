@@ -6,6 +6,7 @@ const config = require('../config');
 const axios = require('axios');
 const yts = require('yt-search');
 const mediaDl = require('../lib/media-dl');
+const langMod = require('../lib/language');
 
 const CONFIG = {
     apiTimeout: 8000,
@@ -273,8 +274,11 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const query = (ctx.q || '').trim();
+    // User ki .botlanguage (default Urdu) — is command ki replies isi mein
+    const LANG = langMod.getLang(ctx.senderNumber);
+    const t = (k, vars) => langMod.t(k, LANG, vars);
     if (!query) {
-        return ctx.reply(`🎵 *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'} MUSIC*\n\nUse: .play song name\nExample: .play a song title`);
+        return ctx.reply(t('song_usage', { bot: config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃' }));
     }
 
     await conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } });
@@ -356,25 +360,25 @@ cmd({
         console.error('[AHMAD SHAHZAD SONG ERROR]', error.code || error.response?.status || error.message || 'Unknown error');
         await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } });
 
-        if (error.message === 'TOO_LARGE') return ctx.reply('❌ Audio bohat bari hai (100MB se zyada).');
-        if (error.message === 'NO_RESULT') return ctx.reply('❌ Song nahi mila. Dusra naam try karo.');
-        if (error.message === 'SEARCH_TIMEOUT') return ctx.reply('❌ Search mein zyada waqt lag gaya. Dobara try karo.');
-        if (error.message === 'DOWNLOAD_TIMEOUT') return ctx.reply('❌ Download mein zyada waqt lag gaya (3 minute). Server slow hai ya YouTube block kar raha hai — thori der baad dobara try karo, ya `.nettest` chalao.');
+        if (error.message === 'TOO_LARGE') return ctx.reply(t('song_too_big'));
+        if (error.message === 'NO_RESULT') return ctx.reply(t('song_not_found'));
+        if (error.message === 'SEARCH_TIMEOUT') return ctx.reply(t('search_timeout'));
+        if (error.message === 'DOWNLOAD_TIMEOUT') return ctx.reply(t('song_download_timeout'));
         if (error.message === 'ALL_AUDIO_APIS_FAILED') {
             const why = String(error.localReason || localReason || '');
             let hint = '';
-            if (/sign in to confirm|not a bot|cookies/i.test(why)) hint = '🔒 YouTube ne server ka IP block kiya hai.\n👉 Railway Variables mein YTDLP_COOKIES_B64 set karein (browser se export ki hui cookies.txt ka base64).';
-            else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = '🌐 Server se YouTube/internet nahi khul raha (network block).';
-            else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = '⚙️ yt-dlp install nahi ho saka. YTDLP_PATH set karein ya GitHub access check karein.';
-            else if (/ffmpeg|ffprobe/i.test(why)) hint = '⚙️ ffmpeg missing hai.';
+            if (/sign in to confirm|not a bot|cookies/i.test(why)) hint = t('song_hint_ipblock');
+            else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = t('song_hint_network');
+            else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = t('song_hint_ytdlp');
+            else if (/ffmpeg|ffprobe/i.test(why)) hint = t('song_hint_ffmpeg');
             return ctx.reply(
-                '❌ *Audio download nahi ho saka.*\n\n' +
+                t('song_failed_title') + '\n\n' +
                 (hint ? hint + '\n\n' : '') +
-                (why ? '🧾 *Reason:*\n```' + why.slice(0, 350) + '```\n\n' : '') +
-                '💡 `.nettest` chala kar dekhein kya block hai.'
+                (why ? t('song_hint_reason') + '\n```' + why.slice(0, 350) + '```\n\n' : '') +
+                t('song_hint_nettest')
             );
         }
-        return ctx.reply('❌ Audio could not be downloaded right now. Please try again later.');
+        return ctx.reply(t('song_failed_generic'));
     }
 });
 

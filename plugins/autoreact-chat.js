@@ -36,12 +36,24 @@ const SKIP_TYPES = new Set(['reactionMessage', 'protocolMessage', 'senderKeyDist
 
 // main.js har aane wale message par ise bulata hai
 async function maybeAutoReact(conn, mek, info = {}) {
+    const from = (mek && mek.key && mek.key.remoteJid) || '';
     try {
         if (!isOn(conn)) return;
-        const from = mek.key.remoteJid || '';
         if (!from || from === 'status@broadcast' || from.endsWith('@newsletter') || from.endsWith('@broadcast')) return;
-        if (mek.key.fromMe || info.isCmd) return;                       // apne messages aur commands par nahi
-        const type = info.type || Object.keys(mek.message || {})[0];
+        if (info.isCmd) return;   // commands par react nahi
+        // fromMe par react NAHI rokte — yehi issue E ka root cause tha:
+        // self-bot hai (paired account owner ka apna WhatsApp hai), is liye
+        // owner ke apne phone se bheja gaya har message fromMe hota hai aur
+        // purana guard (`mek.key.fromMe` skip) us par kabhi react hi nahi
+        // hone deta tha — `.autoreact on` save ho jata tha, hook dusron ke
+        // messages par chalta tha, lekin owner ko kabhi kuch dikhta hi nahi
+        // tha. Bot ke apne bheje gaye messages waise bhi emitOwnEvents:false
+        // ki wajah se dobara upsert nahi hote, is liye react loop ka khatra nahi.
+        // type na mile to message keys se nikalo — pehli key messageContextInfo
+        // bhi ho sakti hai (real Baileys messages mein aksar pehle aati hai),
+        // is liye sirf content wali key dhoondho (getContentType jaisa),
+        // warna reactionMessage/protocolMessage wale skip kaam nahi karte.
+        const type = info.type || Object.keys(mek.message || {}).find(k => k === 'conversation' || k.includes('Message'));
         if (!type || SKIP_TYPES.has(type)) return;
 
         const now = Date.now();
@@ -51,10 +63,17 @@ async function maybeAutoReact(conn, mek, info = {}) {
 
         await sleep(400 + Math.floor(Math.random() * 1100));
         const emoji = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
-        await conn.sendMessage(from, { react: { text: emoji, key: mek.key } });
+        // React bhejte waqt transient Baileys error aaye to ek dafa dobara —
+        // pehle pehli fail par sirf console.warn hota tha aur react chup-chaap gum ho jata tha.
+        try {
+            await conn.sendMessage(from, { react: { text: emoji, key: mek.key } });
+        } catch (e1) {
+            await sleep(1500);
+            await conn.sendMessage(from, { react: { text: emoji, key: mek.key } });
+        }
         try { (global.ahmadLog || console.log)(`[AUTOREACT] ${emoji} -> ${from}`, 'info'); } catch (_) {}
     } catch (e) {
-        console.warn('[AUTOREACT]', e && e.message);
+        console.warn('[AUTOREACT] react fail', from, e && e.message);
     }
 }
 

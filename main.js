@@ -1380,7 +1380,17 @@ async function ahmadPair(number, res = null) {
                     // v15: view-once keyword (nice / wow / ⚡ / 💜 ... — .vvkeywords) bhi apne phone se chalna chahiye
                     let isVvKeyword = false;
                     try { isVvKeyword = !isOwnerCmd && !isStatusSaveWord && typeof global.__vvIsKeyword === 'function' && Boolean(selfBody) && Boolean(extractCtxInfo(mek.message)) && global.__vvIsKeyword(conn, selfBody); } catch (_) {}
-                    if (!isOwnerCmd && !isStatusSaveWord && !isVvKeyword) return;
+                    if (!isOwnerCmd && !isStatusSaveWord && !isVvKeyword) {
+                        // AUTOREACT (issue E): owner ke apne phone se bheja gaya message
+                        // (fromMe) yahan return ho jata tha — hook (neeche ~line 1502) tak
+                        // kabhi pahunchta hi nahi tha, is liye self-bot par owner ko
+                        // autoreact kabhi chalta hi nahi dikhta tha. Return se pehle
+                        // hook chala do (command nahi hai, is liye isCmd:false; type
+                        // hook khud mek.message se nikal leta hai). Baaki behaviour
+                        // bilkul waisa hi — sirf autoreact ab fromMe par bhi chalta hai.
+                        try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd: false }); } catch (_) {}
+                        return;
+                    }
                 }
 
                 // Auto status view + like (react) ab default ON. Purane saved config ko ek baar ON kar deta hai;

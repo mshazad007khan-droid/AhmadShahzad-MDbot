@@ -3,6 +3,7 @@
 const { cmd } = require('../ahmadcore');
 const mediaDl = require('../lib/media-dl');
 const vh = require('../lib/vidhelper');
+const langMod = require('../lib/language');
 
 function make({ pattern, alias, icon, title, desc, category = 'video', defaults, withName, min, max, long, react }) {
     cmd({
@@ -11,13 +12,16 @@ function make({ pattern, alias, icon, title, desc, category = 'video', defaults,
         const chat = ctx.from || mek.key.remoteJid;
         const reply = ctx.reply;
         const name = String(ctx.q || '').trim();
+        // User ki .botlanguage (default Urdu) — is command ki replies isi mein
+        const LANG = langMod.getLang(ctx.senderNumber);
+        const t = (k, vars) => langMod.t(k, LANG, vars);
         try {
             const queries = name ? withName(name) : vh.shuffle(defaults).slice(0, 3);
-            await reply(`${icon} *${title}* dhoond raha hoon…`);
+            await reply(t('pack_searching', { icon, title }));
             const v = await vh.findVideo(queries, { minSec: min, maxSec: max, random: !name });
-            if (!v) return reply('❌ Is naam ki koi suitable video nahi mili. Dusra naam try karo.');
+            if (!v) return reply(t('pack_not_found'));
             const caption = vh.infoCaption(icon, title, v);
-            await conn.sendMessage(chat, { image: { url: v.thumbnail }, caption: caption + (long ? '\n⏳ Download ho rahi hai (kuch minute lag sakte hain)…' : '\n⚡ Video bhej raha hoon…') }, { quoted: mek }).catch(() => {});
+            await conn.sendMessage(chat, { image: { url: v.thumbnail }, caption: caption + (long ? '\n' + t('pack_downloading_long') : '\n' + t('video_sending')) }, { quoted: mek }).catch(() => {});
             conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
             if (long) await vh.sendLong(conn, chat, mek, v, caption);
             else await vh.sendShort(conn, chat, mek, v, caption);
@@ -25,8 +29,8 @@ function make({ pattern, alias, icon, title, desc, category = 'video', defaults,
         } catch (e) {
             console.error(`[${pattern.toUpperCase()}]`, (e.details && e.details.join(' | ')) || e.message);
             conn.sendMessage(chat, { react: { text: '❌', key: mek.key } }).catch(() => {});
-            const why = mediaDl.explainError(e);
-            reply(`❌ ${title} download nahi ho saki.` + (why ? '\n\n💡 ' + why : '\nThori der baad dobara try karo.'));
+            const why = mediaDl.explainError(e, LANG);
+            reply(t('pack_failed', { title }) + (why ? '\n\n💡 ' + why : t('failed_retry')));
         }
     });
 }

@@ -1,5 +1,6 @@
 const { cmd } = require('../ahmadcore')
 const mediaDl = require('../lib/media-dl')
+const langMod = require('../lib/language')
 
 cmd({
     pattern: "yts",
@@ -10,14 +11,13 @@ cmd({
     use: ".yts <video name>",
     filename: __filename
 },
-async (conn, mek, m, { from, q, reply }) => {
+async (conn, mek, m, { from, q, reply, senderNumber }) => {
+    // User ki .botlanguage (default Urdu) — is command ki replies isi mein
+    const LANG = langMod.getLang(senderNumber);
+    const t = (k, vars) => langMod.t(k, LANG, vars);
     try {
         if (!q) {
-            return reply(
-                "*🔍 AP NE YOUTUBE KI VIDEOS SEARCH KARNI HAI 🥺*\n\n" +
-                "*Use:*\n.yts Video name\n\n" +
-                "*Example:*\n.yts Tajdar e Haram"
-            )
+            return reply(t('yts_usage'))
         }
 
         // FIX: pehle bare yts() (scraping) use hota tha — Railway IP par YouTube
@@ -27,10 +27,10 @@ async (conn, mek, m, { from, q, reply }) => {
         const videos = (await mediaDl.searchYouTube(q)).slice(0, 10) // top 10 results
 
         if (videos.length === 0) {
-            return reply("*❌ KOI VIDEO NAHI MILI 🥺*")
+            return reply(t('yts_no_result'))
         }
 
-        let text = "*📺 YOUTUBE SEARCH RESULTS 📺*\n\n"
+        let text = t('yts_results_title') + "\n\n"
 
         for (let i = 0; i < videos.length; i++) {
             const v = videos[i]
@@ -54,6 +54,6 @@ ${views}🔗 ${v.url}
 
     } catch (e) {
         console.log("YTS ERROR:", e.message)
-        reply("*❌ YOUTUBE SEARCH ME ERROR AYA 🥺*")
+        reply(t('yts_error'))
     }
 })

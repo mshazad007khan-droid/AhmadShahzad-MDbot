@@ -4,6 +4,7 @@ const { cmd } = require('../ahmadcore');
 const { fakevCard } = require('../lib/fakevCard');
 const mediaDl = require('../lib/media-dl');
 const vh = require('../lib/vidhelper');
+const langMod = require('../lib/language');
 
 // AREA-4 FIX: yt-search ke paas apna timeout nahi hota aur poori download
 // chain (API-first + yt-dlp client ladder + ytdl-core) pehle minute-minute
@@ -57,20 +58,23 @@ cmd({
     react: '🎬',
     use: '.video <name or youtube link>',
     filename: __filename
-}, async (conn, mek, m, { from, reply, text }) => {
+}, async (conn, mek, m, { from, reply, text, senderNumber }) => {
+    // User ki .botlanguage (default Urdu) — is command ki replies isi mein
+    const LANG = langMod.getLang(senderNumber);
+    const t = (k, vars) => langMod.t(k, LANG, vars);
     try {
         const query = String(text || '').trim();
-        if (!query) return reply('❌ Example:\n.video pasoori');
+        if (!query) return reply(t('video_usage'));
 
         const vid = await findVideo(query);
-        if (!vid) return reply('❌ No video found');
+        if (!vid) return reply(t('video_not_found'));
 
         // keep long videos away from the server (WhatsApp/limits)
         if (vid.seconds && vid.seconds > 20 * 60) {
-            return reply('❌ Video 20 minute se lambi hai. Chhoti video try karo.');
+            return reply(t('video_too_long'));
         }
 
-        const caption = vh.infoCaption('🎬', 'VIDEO FOUND', vid, ['⚡ Video bhej raha hoon…']);
+        const caption = vh.infoCaption('🎬', 'VIDEO FOUND', vid, [t('video_sending')]);
 
         if (vid.thumbnail) {
             await conn.sendMessage(from, { image: { url: vid.thumbnail }, caption }, { quoted: mek }).catch(() => reply(caption));
@@ -81,7 +85,7 @@ cmd({
         // Video height pehle se 720p par capped hai (media-dl format ladder);
         // yahan sirf overall budget lagaya hai taake hang na ho.
         const { buffer } = await withTimeout(mediaDl.downloadVideo(vid.url, 720), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
-        if (buffer.length > mediaDl.MAX_BYTES) return reply('❌ Video bohat bari hai (100MB+).');
+        if (buffer.length > mediaDl.MAX_BYTES) return reply(t('video_too_big'));
 
         await conn.sendMessage(from, {
             video: buffer,
@@ -90,9 +94,9 @@ cmd({
         }, { quoted: mek });
     } catch (err) {
         console.error('[VIDEO]', (err.details && err.details.join(' | ')) || err.message);
-        if (err.message === 'SEARCH_TIMEOUT') return reply('❌ Search mein zyada waqt lag gaya. Dobara try karo.');
-        if (err.message === 'DOWNLOAD_TIMEOUT') return reply('❌ Video download mein zyada waqt lag gaya (3 minute). Server slow hai ya YouTube block kar raha hai — thori der baad dobara try karo, ya `.nettest` chalao.');
-        const why = mediaDl.explainError(err);
-        reply('❌ Video download nahi ho saki.' + (why ? '\n\n💡 ' + why : '\nThori der baad try karo.'));
+        if (err.message === 'SEARCH_TIMEOUT') return reply(t('search_timeout'));
+        if (err.message === 'DOWNLOAD_TIMEOUT') return reply(t('video_download_timeout'));
+        const why = mediaDl.explainError(err, LANG);
+        reply(t('video_failed') + (why ? '\n\n💡 ' + why : t('failed_retry')));
     }
 });

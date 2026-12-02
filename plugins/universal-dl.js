@@ -51,7 +51,7 @@ const URL_RE = /https?:\/\/[^\s]+/i;
 // deta hai lekin URL_RE (https?:// lazmi) usay pakarta hi nahi tha, to
 // autodl chup-chaap skip kar deta tha. Pehchani hui download sites ka
 // bare-domain link bhi pakdo aur https:// laga do.
-const BARE_URL_RE = /\b(?:www\.)?(?:vt\.tiktok\.com|vm\.tiktok\.com|terabox\.com|1024terabox\.com|terabox\.app|1024tera\.com|mirrobox\.com|nephobox\.com|freemibox\.com|4funbox\.com|teraboxapp\.com|mediafire\.com|youtu\.be|music\.youtube\.com|youtube\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|fb\.com|twitter\.com|x\.com|pinterest\.com|pin\.it)\/[^\s]*/i;
+const BARE_URL_RE = /\b(?:www\.)?(?:vt\.tiktok\.com|vm\.tiktok\.com|terabox\.com|1024terabox\.com|terabox\.app|1024tera\.com|mirrobox\.com|nephobox\.com|freemibox\.com|4funbox\.com|teraboxapp\.com|dubox\.com|terasharelink\.com|mediafire\.com|youtu\.be|music\.youtube\.com|youtube\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|fb\.com|twitter\.com|x\.com|pinterest\.com|pin\.it)\/[^\s]*/i;
 const stripUrlTail = (u) => String(u || '').trim().replace(/[),.]+$/, '');
 function extractUrl(raw) {
     const s = String(raw || '');
@@ -128,7 +128,7 @@ function failMsg(e, label, sender) {
     const lang = langMod.getLang(sender);
     const msg = String((e && e.message) || '') + JSON.stringify((e && e.details) || []);
     if (/TOO_BIG|max-filesize/i.test(msg)) return langMod.t('dl_too_big', lang);
-    const why = mediaDl.explainError ? mediaDl.explainError(e) : '';
+    const why = mediaDl.explainError ? mediaDl.explainError(e, lang) : '';
     return langMod.t('dl_failed', lang) + (why ? `\n\n💡 ${why}` : '');
 }
 
@@ -137,7 +137,7 @@ function register(pattern, aliases, desc, use, run) {
         const { from, reply } = ctx;
         try {
             const url = pickUrl(ctx.q, m);
-            if (!url) return reply(`❌ Link do.\n${use}\n\nYa kisi link wale message par reply karke ye command likho.`);
+            if (!url) return reply(langMod.t('dl_link_needed', langMod.getLang(ctx.senderNumber), { use }));
             await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
             const r = await run(url, ctx);
             await sendDownload(conn, from, mek, r);
@@ -169,7 +169,7 @@ cmd({
 }, async (conn, mek, m, { from, q, reply, senderNumber }) => {
     try {
         const name = (q || pickUrl(q, m) || '').trim();
-        if (!name) return reply('❌ Film ka naam ya MovieBox link do.\n.moviebox <naam>\nMisal: .moviebox Pathaan');
+        if (!name) return reply(langMod.t('moviebox_no_name', langMod.getLang(senderNumber)));
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
         await reply(langMod.t('dl_downloading', langMod.getLang(senderNumber)));
         const r = await uni.downloadMovieBox(name);
@@ -193,18 +193,20 @@ cmd({
     pattern: 'autodl', alias: ['autodownload'],
     desc: 'Is chat mein link aate hi auto download on/off', category: 'download',
     use: '.autodl on | off', react: '⬇️', filename: __filename
-}, async (conn, mek, m, { from, args, isCreator, reply }) => {
-    if (!isCreator) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*');
+}, async (conn, mek, m, { from, args, isCreator, reply, senderNumber }) => {
+    const LANG = langMod.getLang(senderNumber);
+    const t = (k, vars) => langMod.t(k, LANG, vars);
+    if (!isCreator) return reply(t('owner_only'));
     const a0 = String(args[0] || '').toLowerCase();
     if (a0 === 'on' || a0 === 'true') {
         if (!setOnFor(from, true)) return reply(saveFailReply(mek.key.participant || from));
-        return reply('✅ *AutoDL ON*\nAb is chat mein jaisi hi koi download wali link aayegi (YouTube, TikTok, Instagram, Facebook, MediaFire, Terabox, MovieBox, ya direct video/file), bot khud download karke bhej dega.\nBand karne ke liye: .autodl off');
+        return reply(t('autodl_on'));
     }
     if (a0 === 'off' || a0 === 'false') {
         if (!setOnFor(from, false)) return reply(saveFailReply(mek.key.participant || from));
-        return reply('❌ *AutoDL OFF*');
+        return reply(t('autodl_off'));
     }
-    return reply(`⬇️ *AutoDL:* ${isOnFor(from) ? '✅ ON' : '❌ OFF'}\n\nChalu karne ke liye: .autodl on\nBand karne ke liye: .autodl off`);
+    return reply(t('autodl_status', { state: t(isOnFor(from) ? 'autodl_on_state' : 'autodl_off_state') }));
 });
 
 // ---------- autodl hook (main.js har message par bulata hai) ----------
