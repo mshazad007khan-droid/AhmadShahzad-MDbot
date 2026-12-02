@@ -80,6 +80,10 @@ const toBold = (text) => String(text || "").replace(/[A-Za-z]/g, ch => {
     return String.fromCodePoint(c <= 90 ? 0x1D400 + (c - 65) : 0x1D41A + (c - 97));
 });
 
+// Bold digits (𝟎-𝟗) aur 2-hinde wale number (01, 02...) — tarteeb ke liye
+const toBoldDigits = (t) => String(t == null ? "" : t).replace(/[0-9]/g, d => String.fromCodePoint(0x1D7CE + (d.charCodeAt(0) - 48)));
+const num2 = (n) => String(n).padStart(2, "0");
+
 // "<name>" jaise arguments .use se nikalta hai (sirf jab command ke .use mein likhe hon)
 const argHint = (c) => {
     const use = String(c.use || "");
@@ -140,7 +144,7 @@ const DESIGN = {
         "┃ 📦 ᴄᴏᴍᴍᴀɴᴅꜱ ➜ {COUNT}",
         "┃ 🔐 ᴍᴏᴅᴇ ➜ {MODE}",
         "┃ 🏷️ ᴠᴇʀꜱɪᴏɴ ➜ {VERSION}",
-        "╰━━━━━━━━━━━━━━━⬣"
+        "╰━━━━━━━━━━━━━━━━━━⬣"
     ].join("\n"),
 
     ALL_TITLE: "> {TITLE}",                       // sari commands se pehle wali line
@@ -149,10 +153,10 @@ const DESIGN = {
     // har category ka dabba (naya design: ┏━═❲ TITLE / ┋╭┈⌖ cmd / ┋├┈⌖ cmd / ┋╰┈⌖ cmd / ┗───𒁍)
     CATEGORY_TOP:    "",                          // khali = is line ko skip karo
     CATEGORY_TITLE:  "╭━━❮ {EMOJI} {CAT} ❯━━⬣ ⟨{COUNT}⟩",
-    COMMAND_FIRST:   "┃ ➜ {PREFIX}{CMD}",
-    COMMAND:         "┃ ➜ {PREFIX}{CMD}",
-    COMMAND_LAST:    "┃ ➜ {PREFIX}{CMD}",
-    CATEGORY_BOTTOM: "╰━━━━━━━━━━━━━━━━⬣",
+    COMMAND_FIRST:   "┃ ◈ {PREFIX}{CMD}{HINT}{DESC}",
+    COMMAND:         "┃ ◈ {PREFIX}{CMD}{HINT}{DESC}",
+    COMMAND_LAST:    "┃ ◈ {PREFIX}{CMD}{HINT}{DESC}",
+    CATEGORY_BOTTOM: "╰━━━━━━━━━━━━━━━━━━⬣",
 
     // ".menu list" likhne par sirf categories ki list is design mein aati hai
     LIST_TOP:    "╭╍╍╍╍╍╍╍╍╍╍┈⊷",
@@ -178,10 +182,11 @@ const styleName = (name) => { const t = String(name || ""); return t ? toMonoCap
 
 const formatCategory = (category, items, prefix) => {
     if (!items.length) return "";
-    const title = fill(DESIGN.CATEGORY_TITLE, { EMOJI: getCategoryEmoji(category), CAT: toBold(category.toUpperCase()), COUNT: items.length });
+    const title = fill(DESIGN.CATEGORY_TITLE, { EMOJI: getCategoryEmoji(category), CAT: toBold(category.toUpperCase()), COUNT: toBoldDigits(items.length) });
     const last = items.length - 1;
+    // Command names plain ASCII hi rehte hain (copy karke chal sake) — style sirf box/font mein hai
     const body = items.map((it, i) => fill(i === 0 ? DESIGN.COMMAND_FIRST : (i === last ? DESIGN.COMMAND_LAST : DESIGN.COMMAND),
-        { PREFIX: prefix, CMD: styleName(it.name) + (it.hint || "") })).join("\n");
+        { PREFIX: prefix, CMD: it.name, HINT: it.hint || "", DESC: it.desc ? " — " + it.desc : "" })).join("\n");
     return [DESIGN.CATEGORY_TOP, title, body, DESIGN.CATEGORY_BOTTOM].filter(Boolean).join("\n");
 };
 
@@ -244,6 +249,7 @@ cmd({
         const grouped = {};
         let totalCommands = 0;
         const seen = new Set();
+        const LANG = require("../lib/language").getLang(ctx.senderNumber);
         for (const c of commands) {
             if (!c.pattern) continue;
             if (c.dontAddCommandList && !DESIGN.SHOW_HIDDEN) continue;
@@ -253,7 +259,7 @@ cmd({
             if (seen.has(key)) continue;
             seen.add(key);
             totalCommands++;
-            (grouped[cat] = grouped[cat] || []).push({ name: c.pattern, hint: argHint(c) });
+            (grouped[cat] = grouped[cat] || []).push({ name: c.pattern, hint: argHint(c), desc: require("../lib/language").descFor(c.pattern, LANG) });
         }
 
         const PREFIX = config.PREFIX || ".";
@@ -302,20 +308,18 @@ cmd({
         // 🆕 ".menu <category>" — sirf us category ki commands, ek hi message mein
         const wanted = String(ctx.text || ctx.q || (ctx.args || []).join(" ") || "").trim().toLowerCase().replace(/^\S+/, w => CAT_ALIAS[w] || w);
         const catListText = () => {
-            // har category: emoji + naam + kitni commands  ->  👑 .𝐎ᴡɴᴇʀ ⟨12⟩
-            const boldFirst = (ch) => /[a-z]/i.test(ch) ? String.fromCodePoint(0x1D400 + ch.toUpperCase().charCodeAt(0) - 65) : ch;
-            const pretty = (c) => PREFIX + boldFirst(c[0]) + toSmallCaps(c.slice(1));
+            // har category: number + emoji + ".menu <cat>" (plain, copy ho sake) + kitni commands
             const SHOW_ORDER = ["aman", "owner", "general", "islamic", "group", "tools", "fun",
                 "download", "extra", "utility"];
             const ordered = [
                 ...SHOW_ORDER.filter(c => cats.includes(c)),
                 ...cats.filter(c => !SHOW_ORDER.includes(c))
             ];
-            const rows = ordered.map(c => `┃ ${getCategoryEmoji(c)} ${pretty(c)} ⟨${grouped[c] ? grouped[c].length : 0}⟩`);
+            const rows = ordered.map((c, i) => `┃ ${toBoldDigits(num2(i + 1))} · ${getCategoryEmoji(c)} ${PREFIX}menu ${c} ⟨${toBoldDigits(grouped[c] ? grouped[c].length : 0)}⟩`);
             return [
                 "╭━━❮ 📂 𝗖𝗔𝗧𝗘𝗚𝗢𝗥𝗜𝗘𝗦 ❯━━⬣",
                 ...rows,
-                "╰━━━━━━━━━━━━━━━⬣",
+                "╰━━━━━━━━━━━━━━━━━━⬣",
                 "",
                 `💡 ${PREFIX}menu <category> ➜ us category ki commands`,
                 `💡 ${PREFIX}menu all ➜ sari commands`,

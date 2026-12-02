@@ -250,6 +250,17 @@ const SC = { a: "ᴀ", b: "ʙ", c: "ᴄ", d: "ᴅ", e: "ᴇ", f: "ғ", g: "ɢ", 
 const smallCaps = (t) => String(t || '').split('').map(ch => SC[ch.toLowerCase()] || ch).join('');
 const boldText = (t) => String(t || '').replace(/[A-Za-z]/g, ch => { const c = ch.charCodeAt(0); return String.fromCodePoint(c <= 90 ? 0x1D400 + (c - 65) : 0x1D41A + (c - 97)); });
 
+// ---------- VIP DESIGN SYSTEM (menu / cmdlist / category view) ----------
+// WhatsApp-safe Unicode: bold sans (𝐀-𝐳), bold digits (𝟎-𝟗), small caps, box drawing.
+// Urdu/Arabic text ke glyphs nahi badle jate (unke stylish font nahi hote) —
+// unhe borders, emoji aur spacing se sajaya jata hai. Command names plain
+// ASCII hi rehte hain taake user copy karke chala sake.
+const DIVIDER = '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄';
+const boxTop = (title) => `╭━━❮ ${title} ❯━━⬣`;
+const boxBot = () => `╰━━━━━━━━━━━━━━━━━━⬣`;
+const num2 = (n) => String(n).padStart(2, '0');
+const boldDigits = (t) => String(t == null ? '' : t).replace(/[0-9]/g, d => String.fromCodePoint(0x1D7CE + (d.charCodeAt(0) - 48)));
+
 // ---------- PROFILE (requesting user) ----------
 const tz = () => config.TIME_ZONE || 'Asia/Karachi';
 const timeText = () => { try { return new Date().toLocaleTimeString('en-US', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hour12: true }) + ' · ' + new Date().toLocaleDateString('en-GB', { timeZone: tz() }); } catch (_) { return new Date().toLocaleTimeString(); } };
@@ -273,6 +284,7 @@ async function getProfile(conn, mek, ctx) {
     const { total, cats } = groupCommands();
     return {
         sender, number, name, role, roleIcon,
+        lang: langMod.getLang(number),
         bot: await resolveBotName(conn),
         mode: String(config.WORK_TYPE || 'public'),
         desc: (() => { try { return require('../lib/userbrand').peek(conn).desc || ''; } catch (_) { return ''; } })(),
@@ -282,26 +294,29 @@ async function getProfile(conn, mek, ctx) {
 
 function profileText(pr) {
     const [clock, date] = String(pr.time || '').split('·').map(x => x.trim());
+    const lang = pr.lang || 'ur';
+    const langName = (langMod.LANGS[lang] && langMod.LANGS[lang].native) || 'اردو';
     return `✦━━━━━━━━━━━━━━━━━━━━━✦\n` +
         `     💎 *${boldText(pr.bot)}* 💎\n` +
         `     ✦ ${smallCaps('vip whatsapp bot')} ✦\n` +
         `✦━━━━━━━━━━━━━━━━━━━━━✦\n\n` +
-        `╭━━❮ 👤 ${boldText('PROFILE')} ❯━━⬣\n` +
+        `${boxTop(`👤 ${boldText('PROFILE')}`)}\n` +
         `┃ 🙋 ${smallCaps('name')} ➜ *${pr.name}*\n` +
         `┃ ${pr.roleIcon} ${smallCaps('role')} ➜ *${pr.role}*\n` +
         (pr.number ? `┃ 📱 ${smallCaps('number')} ➜ ${pr.number}\n` : '') +
-        `╰━━━━━━━━━━━━━━━⬣\n\n` +
-        `╭━━❮ 🤖 ${boldText('BOT INFO')} ❯━━⬣\n` +
+        `┃ 🌐 ${smallCaps('language')} ➜ ${langName}\n` +
+        `${boxBot()}\n\n` +
+        `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
         (pr.desc ? `┃ 📝 ${pr.desc}\n` : '') +
         `┃ 🔐 ${smallCaps('mode')} ➜ ${pr.mode}\n` +
         `┃ ⚡ ${smallCaps('prefix')} ➜ ${pr.prefix}\n` +
-        `┃ 📦 ${smallCaps('commands')} ➜ ${pr.total}\n` +
-        `┃ 📂 ${smallCaps('categories')} ➜ ${pr.categories}\n` +
+        `┃ 📦 ${smallCaps('commands')} ➜ ${boldDigits(pr.total)}\n` +
+        `┃ 📂 ${smallCaps('categories')} ➜ ${boldDigits(pr.categories)}\n` +
         `┃ ⏱️ ${smallCaps('uptime')} ➜ ${pr.uptime}\n` +
         `┃ 🕒 ${smallCaps('time')} ➜ ${clock || '-'}\n` +
         (date ? `┃ 📅 ${smallCaps('date')} ➜ ${date}\n` : '') +
-        `╰━━━━━━━━━━━━━━━⬣\n\n` +
-        `💡 ${smallCaps('tip')}: *${pr.prefix}menu <category>*  ·  *${pr.prefix}menu all*\n\n`;
+        `${boxBot()}\n\n` +
+        `💡 ${langMod.t('menu_tip', lang, { p: pr.prefix })}\n\n`;
 }
 
 // User ki WhatsApp DP -> uploaded imageMessage (3s timeout, 10 min cache). Na mile to null (caller bot pic use karega).
@@ -384,18 +399,19 @@ const sortCmds = (list) => list.slice().sort((a, b) => {
 
 // Ek card ki body (image-2 jaisa): "➤ .COMMAND" ki lambi list, baaki ".menu <cat>" se
 function groupCardBody(g, grouped, p) {
-    const lines = [`╭━━━〔 ${g.icon} ${boldText(g.title)} 〕━━━⬣`];
+    const lines = [boxTop(`${g.icon} ${boldText(g.title)}`)];
     let count = 0;
     const per = Math.max(4, Math.floor(LINES_PER_CARD / g.cats.length) - (g.cats.length > 1 ? 1 : 0));
     for (const cat of g.cats) {
         const list = sortCmds(grouped[cat]);
         count += list.length;
-        if (g.cats.length > 1) lines.push(`┣━ ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length}`);
+        if (g.cats.length > 1) lines.push(`┃ ✦ ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${boldDigits(list.length)}`);
         const shown = list.slice(0, per);
         for (const x of shown) lines.push(`┃ ◈ ${p}${x}${hintOf(x)}`);
         if (list.length > per) lines.push(`┃ ✦ +${list.length - per} ${smallCaps('more')} ➜ ${p}menu ${cat}`);
     }
-    lines.push(`╰━━〔 📦 ${count} ${smallCaps('commands')} 〕━━⬣`);
+    lines.push(`┃ 📦 ${boldDigits(count)} ${smallCaps('commands')}`);
+    lines.push(boxBot());
     return lines.join('\n');
 }
 
@@ -466,8 +482,8 @@ async function sendCategoryView(conn, mek, from, cat, lang) {
 
     // lambi category kai pages mein; HAR page ke neeche 4 buttons (VIEW CHANNEL zaroor)
     const MAX = 2600;
-    const mk = (i, n) => `╭━━━〔 ${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${i + 1}/${n}` : ''} 〕━━━⬣\n`;
-    const foot = (n) => `╰━━〔 📦 ${list.length} ${langLabel('commands', 'menu_commands', lang)} 〕━━⬣`;
+    const mk = (i, n) => `${boxTop(`${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${boldDigits(i + 1)}/${boldDigits(n)}` : ''} · ${boldDigits(list.length)}`)}\n`;
+    const foot = () => boxBot();
     const chunks = [];
     let cur = '';
     for (const c of list) {
@@ -482,7 +498,7 @@ async function sendCategoryView(conn, mek, from, cat, lang) {
     try { media = await getHeaderMedia(conn, prepareWAMessageMedia); } catch (_) { /* image ke bina bhi chalega */ }
     for (let i = 0; i < chunks.length; i++) {
         const header = IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!(media && i === 0), ...(media && i === 0 ? { imageMessage: media } : {}) });
-        const body = mk(i, chunks.length) + chunks[i] + foot() + (i < chunks.length - 1 ? `\n➡️ ${smallCaps('next page below')}` : '');
+        const body = mk(i, chunks.length) + chunks[i] + foot() + (i < chunks.length - 1 ? `\n➡️ ${smallCaps('next page below')}` : `\n💡 ${langMod.t('menu_back_hint', lang, { p })}`);
         const interactive = IM.create({
             header,
             body: IM.Body.create({ text: body }),
@@ -549,9 +565,9 @@ async function buildTextMenu(conn, mek, ctx, lang) {
     lang = lang || langOf(ctx, mek);
     const { grouped, cats } = groupCommands();
     const pr = await getProfile(conn, mek, ctx);
-    let t = profileText(pr) + `\n\n📂 *${boldText(lang === 'ur' ? 'CATEGORIES' : langMod.t('menu_categories', lang))}*\n`;
-    t += cats.map(c => `${CATEGORY_ICONS[c] || '📌'} ${p}menu ${c} ➜ ${grouped[c].length}`).join('\n');
-    t += `\n\n📋 ${p}cmdlist ➜ ${langLabel('all commands', 'menu_all_cmds', lang)}\n${langMod.t('menu_lang_hint', lang)}\n${footerText(pr.bot)}`;
+    let t = profileText(pr) + `${boxTop(`📂 ${boldText((lang === 'ur' ? 'CATEGORIES' : langMod.t('menu_categories', lang)).toUpperCase())}`)}\n`;
+    t += cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} · ${CATEGORY_ICONS[c] || '📌'} ${p}menu ${c} ⟨${boldDigits(grouped[c].length)}⟩`).join('\n');
+    t += `\n${boxBot()}\n\n📋 ${p}cmdlist ➜ ${langLabel('all commands', 'menu_all_cmds', lang)}\n${langMod.t('menu_lang_hint', lang)}\n${DIVIDER}\n${footerText(pr.bot)}`;
     return t;
 }
 
@@ -726,18 +742,22 @@ function fullListMessages(maxLen, nameOverride, lang) {
     lang = lang || 'ur';
     const { grouped, cats, total } = groupCommands();
     const bn = nameOverride || botName();
-    const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
+    const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n` +
+        `     ✦ ${smallCaps('vip whatsapp bot')} ✦\n` +
+        `✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
+        `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
         `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
         `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
-        `┃ 📦 ${total} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${cats.length} ${langLabel('categories', 'menu_categories', lang)}\n` +
+        `┃ 📦 ${boldDigits(total)} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${boldDigits(cats.length)} ${langLabel('categories', 'menu_categories', lang)}\n` +
         `┃ 🔰 ${p}menu ➜ ${langLabel('swipe cards', 'menu_swipe', lang)}  ·  ${p}profile\n` +
-        `┃ 🌐 ${langMod.t('menu_lang_hint', lang)}\n`;
-    const foot = `\n\n${config.BOT_FOOTER || footerText(bn)}`;
+        `${boxBot()}\n\n` +
+        `${langMod.t('menu_lang_hint', lang)}\n`;
+    const foot = `\n\n${DIVIDER}\n💡 ${langMod.t('menu_tip', lang, { p })}\n${config.BOT_FOOTER || footerText(bn)}`;
     const blocks = [];
-    for (const cat of cats) {
+    cats.forEach((cat, idx) => {
         const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
-        const top = `╭━━━〔 ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length} 〕━━━⬣`;
-        const bottom = `╰━━━━━━━━━━━━━━━━⬣`;
+        const top = boxTop(`${num2(idx + 1)} · ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${boldDigits(list.length)}`);
+        const bottom = boxBot();
         const rows = list.map(x => {
             const d = langMod.descFor(x, lang);
             return `┃ ◈ ${p}${x}${hintOf(x)}${d ? ' — ' + d : ''}`;
@@ -751,7 +771,7 @@ function fullListMessages(maxLen, nameOverride, lang) {
             cur.push(r); size += r.length + 1;
         }
         flush();
-    }
+    });
     const out = [];
     let cur = head;
     for (const b of blocks) {
