@@ -1,0 +1,177 @@
+// plugins/universal-dl.js — download commands + autodl
+//   .mediafire <link>   .terabox <link>   .moviebox <naam/link>
+//   .dl <kisi bhi link>   .autodl on | off   (owner, per-chat)
+// Har site ka engine lib/universal-dl.js mein hai. Menu khud ban jata hai
+// (carousel-menu registry se category 'download' uthata hai).
+// .mediafire yahan is liye hai ke ported wala (sirf ek dead API) override
+// ho jaye — loader pehle se registered naam skip karta hai.
+const fs = require('fs');
+const path = require('path');
+const { cmd } = require('../ahmadcore');
+const uni = require('../lib/universal-dl');
+const mediaDl = require('../lib/media-dl');
+
+const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autodl.json');
+function loadAll() { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) { return {}; } }
+function saveAll(all) {
+    try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(all, null, 2)); return true; }
+    catch (e) { console.error('[AUTODL] save failed:', e.message); return false; }
+}
+const isOnFor = (chat) => loadAll()[String(chat)] === true;
+function setOnFor(chat, value) { const all = loadAll(); all[String(chat)] = !!value; return saveAll(all); }
+
+const URL_RE = /https?:\/\/[^\s]+/i;
+const pickUrl = (q, m) => {
+    const raw = String(q || (m && m.quoted && (m.quoted.text || m.quoted.body)) || '');
+    const hit = raw.match(URL_RE);
+    return hit ? hit[0].trim().replace(/[),.]+$/, '') : '';
+};
+const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
+
+async function sendDownload(conn, from, mek, r, label) {
+    const cap = `⬇️ *${label || r.label || 'DOWNLOAD'}*${r.title ? `\n🎬 ${String(r.title).slice(0, 100)}` : ''}${r.size ? `\n📦 ${mb(r.size)}` : (r.buffer ? `\n📦 ${mb(r.buffer.length)}` : '')}\n⚡ 𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐝𝐳𝐚𝐝-𝐌𝐃`;
+    try {
+        if (r.filePath) {
+            // Badi file (movie/drama) — document ke tor par bhejo, phir temp saaf karo
+            try { await conn.sendMessage(from, { document: { url: r.filePath }, mimetype: r.mimetype || 'video/mp4', fileName: r.filename || 'video.mp4', caption: cap }, { quoted: mek }); }
+            catch (_) { await conn.sendMessage(from, { video: { url: r.filePath }, mimetype: 'video/mp4', caption: cap }, { quoted: mek }); }
+            return;
+        }
+        if (r.kind === 'images' && r.urls) {
+            for (let i = 0; i < r.urls.length; i++) {
+                await conn.sendMessage(from, { image: { url: r.urls[i] }, caption: i === 0 ? cap : '' }, { quoted: mek });
+            }
+            return;
+        }
+        if (!r.buffer) throw new Error('NO_DATA');
+        if (r.buffer.length > uni.MAX_BYTES) throw new Error('TOO_BIG');
+        if (r.kind === 'video') await conn.sendMessage(from, { video: r.buffer, mimetype: 'video/mp4', caption: cap }, { quoted: mek });
+        else if (r.kind === 'image') await conn.sendMessage(from, { image: r.buffer, mimetype: r.mimetype || 'image/jpeg', caption: cap }, { quoted: mek });
+        else if (r.kind === 'audio') await conn.sendMessage(from, { audio: r.buffer, mimetype: r.mimetype || 'audio/mpeg', fileName: r.filename || 'audio.mp3' }, { quoted: mek });
+        else await conn.sendMessage(from, { document: r.buffer, mimetype: r.mimetype || 'application/octet-stream', fileName: r.filename || 'file', caption: cap }, { quoted: mek });
+    } finally {
+        try { if (r.cleanup) r.cleanup(); } catch (_) {}
+    }
+}
+
+function failMsg(e, label) {
+    const msg = String((e && e.message) || '') + JSON.stringify((e && e.details) || []);
+    if (/TOO_BIG|max-filesize/i.test(msg)) return '❌ File bohat bari hai, WhatsApp par nahi bheji ja sakti (100 MB se zyada).';
+    const why = mediaDl.explainError ? mediaDl.explainError(e) : '';
+    return `❌ ${label} download nahi ho saka.\nLink public hona chahiye. Thori der baad dobara try karo.` + (why ? `\n\n💡 ${why}` : '');
+}
+
+function register(pattern, aliases, desc, use, run) {
+    cmd({ pattern, alias: aliases, desc, category: 'download', use, react: '⬇️', filename: __filename }, async (conn, mek, m, ctx) => {
+        const { from, reply } = ctx;
+        try {
+            const url = pickUrl(ctx.q, m);
+            if (!url) return reply(`❌ Link do.\n${use}\n\nYa kisi link wale message par reply karke ye command likho.`);
+            await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+            const r = await run(url, ctx);
+            await sendDownload(conn, from, mek, r);
+            await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
+        } catch (e) {
+            console.warn(`[${pattern.toUpperCase()}]`, e.message, e.details || '');
+            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
+            await reply(failMsg(e, desc.split(' ')[0]));
+        }
+    });
+}
+
+register('mediafire', ['mf', 'mfdl'], 'MediaFire se file download karo', '.mediafire <MediaFire link>', async (url) => {
+    if (!/mediafire\.com\//i.test(url)) throw new Error('NOT_MEDIAFIRE');
+    const r = await uni.downloadMediaFire(url);
+    r.title = r.filename;
+    return r;
+});
+
+register('terabox', ['tb', 'tbdl', 'teraboxdl'], 'Terabox se video/file download karo', '.terabox <Terabox link>', async (url) => {
+    if (!uni.detect(url).kind || uni.detect(url).kind !== 'terabox') throw new Error('NOT_TERABOX');
+    return uni.downloadTerabox(url);
+});
+
+cmd({
+    pattern: 'moviebox', alias: ['mb', 'movieboxdl'],
+    desc: 'MovieBox film download karo (naam ya link)', category: 'download',
+    use: '.moviebox <film ka naam ya MovieBox link>', react: '🎬', filename: __filename
+}, async (conn, mek, m, { from, q, reply }) => {
+    try {
+        const name = (q || pickUrl(q, m) || '').trim();
+        if (!name) return reply('❌ Film ka naam ya MovieBox link do.\n.moviebox <naam>\nMisal: .moviebox Pathaan');
+        await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+        await reply('🎬 Film dhoond raha hu, thora waqt lagega…');
+        const r = await uni.downloadMovieBox(name);
+        await sendDownload(conn, from, mek, r, 'MOVIEBOX');
+        await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
+    } catch (e) {
+        console.warn('[MOVIEBOX]', e.message, e.details || '');
+        await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
+        await reply(failMsg(e, 'MovieBox'));
+    }
+});
+
+register('dl', ['download'], 'Kisi bhi link se download karo (YouTube, TikTok, IG, FB, MediaFire, Terabox…)', '.dl <link>', async (url) => {
+    return uni.downloadUniversal(url);
+});
+
+// ---------- .autodl ----------
+cmd({
+    pattern: 'autodl', alias: ['autodownload'],
+    desc: 'Is chat mein link aate hi auto download on/off', category: 'download',
+    use: '.autodl on | off', react: '⬇️', filename: __filename
+}, async (conn, mek, m, { from, args, isCreator, reply }) => {
+    if (!isCreator) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*');
+    const a0 = String(args[0] || '').toLowerCase();
+    if (a0 === 'on' || a0 === 'true') {
+        if (!setOnFor(from, true)) return reply('❌ Setting save nahi hui.');
+        return reply('✅ *AutoDL ON*\nAb is chat mein jaisi hi koi download wali link aayegi (YouTube, TikTok, Instagram, Facebook, MediaFire, Terabox, MovieBox, ya direct video/file), bot khud download karke bhej dega.\nBand karne ke liye: .autodl off');
+    }
+    if (a0 === 'off' || a0 === 'false') {
+        if (!setOnFor(from, false)) return reply('❌ Setting save nahi hui.');
+        return reply('❌ *AutoDL OFF*');
+    }
+    return reply(`⬇️ *AutoDL:* ${isOnFor(from) ? '✅ ON' : '❌ OFF'}\n\nChalu karne ke liye: .autodl on\nBand karne ke liye: .autodl off`);
+});
+
+// ---------- autodl hook (main.js har message par bulata hai) ----------
+const SKIP_HOSTS = /whatsapp\.com|wa\.me|chat\.whatsapp\.com/i;
+const lastDl = new Map();       // chat -> { at, url }
+const COOLDOWN_MS = 15000;
+async function maybeAutoDownload(conn, mek, info = {}) {
+    try {
+        const from = mek.key.remoteJid || '';
+        if (!from || from === 'status@broadcast' || from.endsWith('@newsletter') || from.endsWith('@broadcast')) return;
+        if (mek.key.fromMe || info.isCmd) return;
+        if (!isOnFor(from)) return;
+        const body = String(info.body || '');
+        const hit = body.match(URL_RE);
+        if (!hit) return;
+        const url = hit[0].trim().replace(/[),.]+$/, '');
+        if (SKIP_HOSTS.test(url)) return;
+        const { kind } = uni.detect(url);
+        // Random web links par autodl nahi (slow + spam) — sirf pehchani
+        // hui download sites aur direct media files.
+        if (kind === 'generic') return;
+        const now = Date.now();
+        const prev = lastDl.get(from);
+        if (prev && now - prev.at < COOLDOWN_MS) return;
+        if (prev && prev.url === url && now - prev.at < 5 * 60 * 1000) return;
+        lastDl.set(from, { at: now, url });
+        if (lastDl.size > 500) lastDl.delete(lastDl.keys().next().value);
+        await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+        try {
+            const r = await uni.downloadUniversal(url);
+            await sendDownload(conn, from, mek, r, `AUTODL • ${r.label || ''}`);
+            await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
+        } catch (e) {
+            console.warn('[AUTODL]', e.message, e.details || '');
+            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
+            await conn.sendMessage(from, { text: failMsg(e, 'AutoDL') }, { quoted: mek }).catch(() => {});
+        }
+    } catch (e) {
+        console.warn('[AUTODL]', e && e.message);
+    }
+}
+
+module.exports = { maybeAutoDownload, isOnFor };
