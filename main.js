@@ -52,7 +52,8 @@ function flushCredsToDb(n) {
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
-const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff
+const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status
+const { isSocketConnected, shouldDropSocket } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
 const HB = require('./lib/instance-heartbeat');   // PAIR4-B/P3: cross-instance heartbeat (doosra bot process pakdo)
@@ -417,8 +418,14 @@ const getGroupAdmins = (participants) => {
 };
 
 function isNumberAlreadyConnected(number) {
-    const s = activeSockets.get(number.replace(/[^0-9]/g, ''));
-    return !!(s && s.user);
+    const n = number.replace(/[^0-9]/g, '');
+    const s = activeSockets.get(n);
+    // PAIR6: sirf `s.user` kaafi nahi — Baileys requestPairingCode creds.me set
+    // kar deta hai jis se pairing socket ka user bhi bhar jata hai, lekin wo abhi
+    // LINKED nahi hoti. "Connected" = user + paired creds (registered ya account)
+    // ya kabhi 'open' hua ho (lastOpenAt). Sirf pairing-phase socket false hoti
+    // hai; live connected sessions (user + paired creds / openAt) true rehti hain.
+    return isSocketConnected(s, isPairedCreds, lastOpenAt.has(n));
 }
 
 // PAIR4-D: dropSocket se girayi gayi ws (number -> { ws, at }) — nayi LOGIN
@@ -427,8 +434,13 @@ function isNumberAlreadyConnected(number) {
 // (socket object nahi); 60s se purani entries saaf ho jati hain.
 const lastDroppedWs = new Map();
 
-function dropSocket(n) {
+function dropSocket(n, expected) {
     const s = activeSockets.get(n);
+    // PAIR6: conn-identity guard — caller ne kisi KHAAS socket ko girane ko kaha
+    // ho (close handler apni socket) aur activeSockets mein koi NAYI socket ho to
+    // purani wali ka drop nayi socket ko na maare: na ws.close, na map delete.
+    // (expected na diya ho to purana behavior — jo bhi hai wahi girega.)
+    if (expected && !shouldDropSocket(s, expected)) return false;
     if (s) {
         // PAIR4-D: band ki ja rahi ws ko yaad rakho (scheduleReconnect neeche
         // isi par wait karega). close() fire-and-forget hai — band hone ka
@@ -449,6 +461,7 @@ function dropSocket(n) {
     flushCredsToDb(n);   // v12.1: pending creds MongoDB mein likh do
     // v12: is number ka group-metadata cache bhi saaf (disconnect ke baad RAM mein na bachay)
     try { const pre = n + '|'; for (const k of groupMetaCache.keys()) if (k.startsWith(pre)) groupMetaCache.delete(k); } catch (_) {}
+    return true;   // PAIR6: guard se ruka ho to upar false mila tha
 }
 
 // PAIR4-D: dropSocket + purani ws ke band hone ka intezar (close event /
@@ -756,6 +769,12 @@ for (const dir of pluginDirs) {
 pluginFiles.sort((a, b) => a.name.localeCompare(b.name));
 ahmadLog(`Loading ${pluginFiles.length} plugins...`, 'info');
 ahmadLog(`🆔 Instance: ${INSTANCE_ID} (pid ${process.pid}, server ${SERVER_ID})`, 'info');
+// PAIR6 (diagnostic, behavior nahi badalta): PAIR_CODE_FIXED=1 ho to har user ko
+// ek hi fixed code (AHMADXMD) milta hai — WhatsApp ek code sirf ek dafa accept
+// karta hai, is liye multi-user pairing 401 degi. Railway logs mein wajah nazar
+// aaye, is liye boot par saaf warning. Band karne ke liye Railway vars se
+// PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.
+if (String(process.env.PAIR_CODE_FIXED || '') === '1') ahmadLog('⚠️ PAIR_CODE_FIXED=1 — har user ko ek hi fixed pairing code (AHMADXMD) milega; WhatsApp ek code sirf ek dafa accept karta hai, is liye multi-user pairing 401 degi. Railway vars se PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.', 'warning');
 for (const file of pluginFiles) {
     try { require(file.full); }
     catch (e) { ahmadLog(`Failed to load plugin ${file.name}: ${e.message}`, 'error'); }
@@ -917,6 +936,13 @@ function setupAutoRestart(socket, number) {
         // v12.1: pairing ke foran baad (515 restart) creds ki save poori hone do, phir hi socket gira kar reconnect karo
         try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(8000)]); } catch (_) {}
 
+        // PAIR6: 8s wait ke doran nayi socket ban chuki ho (keeper/retry ne ahmadPair
+        // se nayi socket activeSockets mein daal di ho) to ye handler PURANI socket
+        // ka hai — na uska drop nayi socket ko maare, na dobara scheduleReconnect
+        // ho. activeSockets mein is socket ke siwa kuch bhi ho (nayi socket ya
+        // kuch nahi — socket pehle hi gira di gayi) to handler yahin ruk jaye.
+        if (activeSockets.get(sanitizedNumber) !== socket) return;
+
         // 1) The user logged this device out from the phone -> the session is really gone
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
             // PAIR-401 FIX: socket abhi link hi nahi hua (creds registered nahi, kabhi
@@ -942,7 +968,7 @@ function setupAutoRestart(socket, number) {
                 { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
                 blockedUntil.delete(sanitizedNumber);
                 { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); knownPaired.delete(sanitizedNumber); }
-                dropSocket(sanitizedNumber);
+                dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
                 restartCounts.delete(sanitizedNumber);
                 if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];   // mara hua code dobara kabhi na mile
                 pairCodeCooldown.delete(sanitizedNumber);   // dobara code mangne par 20s 429 na aaye
@@ -977,7 +1003,7 @@ function setupAutoRestart(socket, number) {
             // (Branch 1 ka baaki hissa — asli logout — sirf conflict NA hone
             // par chalta hai.)
             if (isConflictClose(statusCode, errorMessage, lastDisconnect && lastDisconnect.error && lastDisconnect.error.data)) {
-                dropSocket(sanitizedNumber);
+                dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
                 const cC = (count440.get(sanitizedNumber) || 0) + 1;
                 count440.set(sanitizedNumber, cC);
                 const waitC = conflictBackoffMs(cC);
@@ -999,7 +1025,7 @@ function setupAutoRestart(socket, number) {
             blockedUntil.delete(sanitizedNumber);
             lastOpenAt.delete(sanitizedNumber);   // PAIR-401: logout ke baad purana 'open' record na bache, warna dobara pairing par aaya 401 ghalat tareeqe se logout samjha jayega
             { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); knownPaired.delete(sanitizedNumber); }
-            dropSocket(sanitizedNumber);
+            dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
             restartCounts.delete(sanitizedNumber);
             // PAIR4: Mongo Session row DELETE NAHI — sirf ActiveNumber hatao
             // (keeper dobara auto-connect na kare). Creds row rehti hai; dobara
@@ -1090,11 +1116,11 @@ function setupAutoRestart(socket, number) {
             // hai jabke code pehle hi mar chuka hota hai.
             if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];
             pairCodeCooldown.delete(sanitizedNumber);
-            dropSocket(sanitizedNumber);
+            dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
             return;
         }
 
-        dropSocket(sanitizedNumber);
+        dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
 
         // 3) Same session opened somewhere else (old deployment still running) -> back off, then retry
         if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
@@ -2637,8 +2663,10 @@ router.get('/code', async (req, res) => {
         const waitSec = Math.ceil((20000 - (Date.now() - lastAsk)) / 1000);
         return res.status(429).json({ error: 'Too many requests', message: `Thora ruk jayein, ${waitSec} second baad naya code mangein.` });
     }
-    // PAIR3-C: lagatar 2 pairing failures (401/428/405) ke baad 60s ka gap —
+    // PAIR3-C: lagatar 2 pairing failures (401/428/405) ke baad gap —
     // tez retries WhatsApp antispam ko bhadkate hain; pehli retry foran allowed hai.
+    // PAIR6: gap streak ke saath badhta hai (60s, 120s, 180s, 240s, 300s cap) —
+    // flat 60s par user har minute retry kar ke streak 5 tak le gaya tha.
     const failBackoffMs = pairFailureBackoffMs(num);
     if (failBackoffMs > 0) {
         const waitSec = Math.ceil(failBackoffMs / 1000);
@@ -2678,6 +2706,25 @@ router.get('/code', async (req, res) => {
         pairCodeCooldown.set(num, pc.at);
         if (pairCodeCooldown.size > 2000) pairCodeCooldown.clear();
     }
+});
+// PAIR6: site ko dikhaye gaye code ki zindagi batayo — code mar jaye to user foran
+// jaan le (phone mein dead code dalne se pehle). Settle sirf code dene se pehle
+// socket dekhta hai; server socket ko us ke BAAD bhi maar sakta hai (401 phir 428),
+// is liye site har 3s ye poll karti hai. Code kabhi wapas nahi bhejte — sirf
+// status (live/dead/none/connected) + bacha hua waqt. /code jaisa public hai
+// (number dena hi parta hai) aur is se kam info leak hoti hai (code nahi milta).
+router.get('/code-status', async (req, res) => {
+    const n = String(req.query.number || '').replace(/[^0-9]/g, '');
+    if (!n) return res.status(400).json({ error: 'Number required' });
+    const pc = global.__pairCodes && global.__pairCodes[n];
+    const st = getPairCodeStatus(n, {
+        connected: isNumberAlreadyConnected(n),
+        codeAt: pc ? pc.at : 0,
+        socketAlive: !!(pc && activeSockets.get(n) === pc.conn),
+        close: (global.__pairCloses && global.__pairCloses[n]) || null,
+        now: Date.now(),
+    });
+    res.json(st);
 });
 router.get('/status', async (req, res) => {
     const { number } = req.query;
