@@ -12,7 +12,6 @@ const {
     jidDecode,
     downloadContentFromMessage,
     getContentType,
-    fetchLatestBaileysVersion,
     fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys');
 const { ahmadmd } = require('./lib/system');
@@ -53,6 +52,7 @@ function flushCredsToDb(n) {
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
+const { requestPairingCodeWithDeadline, recordPairClose, takePairClose } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj)
 const { sms } = require('./lib/msg');
 const {
     connectdb,
@@ -554,23 +554,47 @@ async function fetchWaVersionDirect() {
 }
 async function getWaVersion() {
     if (waVersionCache.version && Date.now() - waVersionCache.at < 3 * 3600 * 1000) return waVersionCache.version;
-    const tries = [
-        ['fetchLatestWaWebVersion', async () => { if (typeof fetchLatestWaWebVersion !== 'function') throw new Error('not exported'); const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }); if (r && r.isLatest === false) throw new Error('stale/bundled: ' + (r.error && r.error.message || '')); return r && r.version; }],
-        ['sw.js direct', fetchWaVersionDirect],
-        ['fetchLatestBaileysVersion', async () => { const p = fetchLatestBaileysVersion(); p.catch(() => {}); const r = await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('fetchLatestBaileysVersion timeout (10s)')), 10000))]); if (r && r.isLatest === false) throw new Error('stale'); return r && r.version; }],
-    ];
-    for (const [name, fn] of tries) {
-        try {
-            const v = await fn();
-            if (Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(Number(n)))) {
-                waVersionCache = { at: Date.now(), version: v, src: name };
-                ahmadLog(`WA Web version ${v.join('.')} (${name})`, 'info');
-                return v;
-            }
-        } catch (e) { ahmadLog(`WA version via ${name} failed: ${e.message}`, 'warning'); }
+    // PAIR2 FIX: dono asli sources ek hi host (web.whatsapp.com/sw.js) se version
+    // lete hain — ek ke baad ek 10s timeout khane se /code request 30s tak atak
+    // jati thi (.pair ka axios timeout 45s hai). Dono ek saath chalao.
+    // fetchLatestBaileysVersion yahan NAHI: wo GitHub se Baileys ki BUNDLED
+    // version [2,3000,1043857760] lata hai — isLatest:true ke saath! — jo WA Web
+    // version nahi hai; sw.js unreachable hone par wahi purani version 3 ghante
+    // cache ho kar har pairing socket ko 405 deti thi.
+    const names = ['fetchLatestWaWebVersion', 'sw.js direct'];
+    // Dono ek saath chalao, pehli kamyab wali jeetti hai (Promise.any) — koi
+    // source dusre ka intezar nahi karta: pehli source kamyab ho to jawab usi
+    // waqt mil jata hai (allSettled sab ka intezar karta tha, is liye pehli
+    // source kamyab hone par bhi dusri ke fail hone tak rukna parta tha).
+    const attempts = [
+        (async () => { if (typeof fetchLatestWaWebVersion !== 'function') throw new Error('not exported'); const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }); if (r && r.isLatest === false) throw new Error('stale/bundled: ' + (r.error && r.error.message || '')); return r && r.version; })(),
+        fetchWaVersionDirect(),
+    ].map((p, i) => p.then((v) => {
+        if (Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(Number(n)))) return { name: names[i], v };
+        throw new Error('invalid version');
+    }).catch((e) => { throw new Error(`WA version via ${names[i]} failed: ${e && e.message || e}`); }));
+    try {
+        const { name, v } = await Promise.any(attempts);
+        waVersionCache = { at: Date.now(), version: v, src: name };
+        ahmadLog(`WA Web version ${v.join('.')} (${name})`, 'info');
+        return v;
+    } catch (agg) {
+        for (const e of (agg && agg.errors) || []) ahmadLog(e.message, 'warning');
     }
+    // Live lookup fail: purana cached version ki umar ki koi had nahi thi (at
+    // update nahi hota tha) — dinon purana cache fallback se purana ho kar har
+    // pairing ko 405 deta rehta. Dono mein se NAYA lo, aur src sach likho taake
+    // log mein purani src ke saath fallback version na dikhe.
+    const cached = waVersionCache.version;
+    const newer = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+    if (cached && newer(cached, WA_VERSION_FALLBACK) > 0) {
+        waVersionCache = { at: waVersionCache.at, version: cached, src: 'cached-stale' };
+        ahmadLog(`WA version: live lookup fail — purana cached ${cached.join('.')} (host web.whatsapp.com tak nahi pahunch pa raha?)`, 'warning');
+        return cached;
+    }
+    waVersionCache = { at: 0, version: null, src: 'fallback' };
     ahmadLog(`WA version: live lookup fail — fallback ${WA_VERSION_FALLBACK.join('.')} (host web.whatsapp.com tak nahi pahunch pa raha?)`, 'warning');
-    return waVersionCache.version || WA_VERSION_FALLBACK;   // fallback cache nahi hota: agli baar phir live koshish
+    return WA_VERSION_FALLBACK;   // fallback cache nahi hota: agli baar phir live koshish
 }
 
 // 5) /code (pair website): same number can ask for a new code only every 20 s
@@ -750,7 +774,15 @@ function ipActive(ip) {
     const m = ipNumbers.get(ip); if (!m) return [];
     const now = Date.now(), out = [];
     for (const [num, ts] of m) {
-        if (isNumberAlreadyConnected(num) || now - ts < 10 * 60000) out.push(num); else m.delete(num);
+        // IP-LIMIT FIX (R1): connected number pairing slot nahi khata — limit sirf
+        // ek waqt mein chal rahi pairing KOSHISHON (10 min ke andar mangi gayi, abhi
+        // link nahi hui) par hai, jaisa comment kehta hai ("ek waqt mein").
+        // Pehle connected numbers hamesha ginay jate the: website ke saare users
+        // Vercel ke shared egress IP se aate hain (proxy x-forwarded-for forward
+        // nahi karta), to 3 numbers link hote hi har naye website user ko hamesha
+        // ke liye 429 'limit' milta tha. CGNAT peeche wale mobile users ke saath
+        // bhi yahi hota tha.
+        if (!isNumberAlreadyConnected(num) && now - ts < 10 * 60000) out.push(num); else m.delete(num);
     }
     if (!m.size) ipNumbers.delete(ip);
     return out;
@@ -787,11 +819,21 @@ function takePairFailureWarning(number) {
     try {
         const n = String(number || '').replace(/[^0-9]/g, '');
         const f = global.__pairFailures && global.__pairFailures[n];
-        if (!f) return null;
-        delete global.__pairFailures[n];   // ek baar dikhao
-        if (Date.now() - f.at > 10 * 60 * 1000) return null;
-        const L = require('./lib/language');
-        return L.t('pair_401_retry', L.getLang(n));
+        if (f) {
+            delete global.__pairFailures[n];   // ek baar dikhao
+            if (Date.now() - f.at <= 10 * 60 * 1000) {
+                const L = require('./lib/language');
+                return L.t('pair_401_retry', L.getLang(n));
+            }
+        }
+        // PAIR2: 401 ke ilawa band hua socket (515/440/403/network) bhi code maar
+        // deta hai — record setupAutoRestart karta hai (lib/pairing-timeout).
+        const c = takePairClose(n);
+        if (c) {
+            const L = require('./lib/language');
+            return L.t('pair_socket_retry', L.getLang(n), { code: c.code === undefined || c.code === null ? '?' : String(c.code) });
+        }
+        return null;
     } catch (_) { return null; }
 }
 
@@ -825,7 +867,14 @@ function setupAutoRestart(socket, number) {
             // Sirf pairing state saaf karo (purana code cache, /code cooldown) aur
             // failure record karo taake agle code ke saath user ko wajah batayi ja sake;
             // session files rehne do taake retry wahi creds se ho sake.
-            const wasPaired = isPairedCreds(socket.authState && socket.authState.creds) || lastOpenAt.has(sanitizedNumber);
+            // PAIR2 FIX: wasPaired sirf tab jab session waqai link hua ho —
+            // registered===true ya kabhi 'open' hua ho. Sirf `account` (pair-success
+            // dekha, registered abhi false, kabhi open nahi hua) logout NAHI hai:
+            // server ne is identity ko 401 se giraya hai, is liye isay "paired"
+            // maan kar dobara login karna har baar 401 dega. Neeche account-only
+            // state ko quarantine + Mongo se saaf karo taake agla /code fresh ho.
+            const _pc = socket.authState && socket.authState.creds;
+            const wasPaired = (_pc && _pc.registered === true) || lastOpenAt.has(sanitizedNumber);
             if (!wasPaired) {
                 { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
                 blockedUntil.delete(sanitizedNumber);
@@ -841,6 +890,18 @@ function setupAutoRestart(socket, number) {
                     for (const k of Object.keys(global.__pairFailures)) if (global.__pairFailures[k].at < cutoff) delete global.__pairFailures[k];
                 }
                 ahmadLog(`Pairing 401 for ${sanitizedNumber}: WhatsApp ne pairing ke doran socket band kiya — code bhi mar gaya (user ne logout NAHI kiya, session delete NAHI hui). Dobara fresh code lo.`, 'error');
+                // PAIR2 FIX: account-only (pair-success mila, registered false,
+                // kabhi open nahi hua) + server 401 = ye identity server par
+                // poori nahi hui. Mongo mein ye record `account` ki wajah se
+                // "paired" mana jata aur har retry dobara LOGIN bhej kar 401
+                // khata; local dir bhi quarantine se bach jata (wahi `account`
+                // check). Is liye Mongo record hatao aur local dir side par
+                // rakho (rename, delete nahi) — agla /code fresh pairing karega.
+                if (_pc && _pc.account && !_pc.registered) {
+                    await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+                    const q401 = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
+                    if (q401.quarantined) ahmadLog(`Session ${sanitizedNumber}: 401 wali adhoori (account-only) auth state side par rakhi (${path.basename(q401.dest)}) — agla code fresh pairing se aayega`, 'warning');
+                }
                 return;
             }
             { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
@@ -893,8 +954,18 @@ function setupAutoRestart(socket, number) {
             // chup-chaap ban jata aur user ko pata na chalta); user dobara code mangega.
             if (statusCode === 405) {
                 waVersionCache = { at: 0, version: null, src: '' };
+                // PAIR2 FIX: 405 par mara hua code + 20s cooldown bhi saaf karo
+                // (401 branch ye karta hai, 405 nahi karta tha) — warna user
+                // cache-clear ke baad bhi 20s tak 429 khata aur mara hua code
+                // dobara mangne par confusion hoti.
+                if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];
+                pairCodeCooldown.delete(sanitizedNumber);
                 ahmadLog(`Session ${sanitizedNumber}: 405 (client too old) pairing ke doran — WA version cache saaf, agla code request live version lega`, 'error');
             }
+            // PAIR2: band hone ki wajah record karo (code + message) — warna
+            // ahmadPair ka retry loop mara hua socket par andha dhund koshish karta
+            // rehta hai aur user ko sirf "Connection Closed" milta hai.
+            recordPairClose(sanitizedNumber, statusCode, errorMessage);
             dropSocket(sanitizedNumber);
             return;
         }
@@ -997,6 +1068,7 @@ async function ahmadPair(number, res = null) {
                 const cachedResp = { code: pc.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc.at) / 1000)) };
                 const cachedWarn = takePairFailureWarning(sanitizedNumber);
                 if (cachedWarn) cachedResp.warning = cachedWarn;
+                pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
                 return res.send(cachedResp);
             }
         }
@@ -1029,6 +1101,7 @@ async function ahmadPair(number, res = null) {
                         const waitedResp = { code: pc2.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc2.at) / 1000)) };
                         const waitedWarn = takePairFailureWarning(sanitizedNumber);
                         if (waitedWarn) waitedResp.warning = waitedWarn;
+                        pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
                         return res.send(waitedResp);
                     }
                     if (!global[connectionLockKey]) break;   // pehli koshish khatam, code nahi bana
@@ -1188,6 +1261,14 @@ async function ahmadPair(number, res = null) {
         const credsFile = path.join(sessionPath, 'creds.json');
         conn.ev.on('creds.update', () => {
             const run = async () => {
+                // PAIR2 FIX: dropSocket sirf listeners hatata hai, pehle se queue
+                // (credsChain) mein pada run phir bhi chalta hai. Agar is beech
+                // isi number ka NAYA socket ban gaya ho to purani socket ka run
+                // uski creds.json par apni purani creds NA likhe — warna fresh
+                // pairing ki file dobara stale ho jati hai. (Koi socket active
+                // na ho to likhne do — agla ahmadPair use quarantine kar lega.)
+                const live = activeSockets.get(sanitizedNumber);
+                if (live && live !== conn) return;
                 let diskOk = true;
                 try { await saveCreds(); } catch (e) {
                     diskOk = false;
@@ -1199,13 +1280,18 @@ async function ahmadPair(number, res = null) {
                 if (!diskOk) return;
                 try {
                     const creds = JSON.parse(await fs.readFile(credsFile, 'utf8'));
+                    // PAIR2 FIX: .bak sirf PAIRED creds ka bane. Pehle copy
+                    // paired-gate se PEHLE hoti thi — har pairing attempt
+                    // (requestPairingCode: me set, registered false) achha paired
+                    // .bak mit kar apni adhoori creds likh deta tha, is liye
+                    // tryRestoreBackup(.bak) kabhi kaam nahi karta tha.
+                    if (!isPairedCreds(creds)) return;
                     // SESSION FIX: har kamyab save ke baad creds.json ka backup
                     // rakho — Baileys seedha writeFile karta hai (atomic nahi),
                     // disk full / crash par file aadhi reh sakti hai. Agli boot
                     // par corrupt file mile to backup se session wapas aata hai.
                     // FIX 4: atomic backup (.tmp likh kar rename) + fail par warning
                     try { await fs.copyFile(credsFile, credsFile + '.bak.tmp'); await fs.rename(credsFile + '.bak.tmp', credsFile + '.bak'); } catch (e) { ahmadLog(`creds backup ${sanitizedNumber} failed: ${e.message}`, 'warning'); }
-                    if (!isPairedCreds(creds)) return;
                     credsLatest.set(sanitizedNumber, creds);
                     if (!knownPaired.has(sanitizedNumber)) {
                         knownPaired.add(sanitizedNumber);
@@ -1302,24 +1388,22 @@ async function ahmadPair(number, res = null) {
         if (!isPairedCreds(conn.authState.creds)) {
             ahmadLog(`🔐 Starting NEW pairing for ${sanitizedNumber}`, 'info');
             try {
-                let code = null, lastErr = null;
-                // v12.1: pehle websocket ke open hone ka intezar (jaldi code maangne par "Connection Closed" aata tha)
-                const wsOpen = () => { const w = conn.ws; return !!(w && (w.isOpen === true || w.readyState === 1 || (w.socket && w.socket.readyState === 1))); };
-                for (let i = 0; i < 50 && !wsOpen(); i++) await delay(200);
-                for (let attempt = 1; attempt <= 5 && !code; attempt++) {
-                    try {
-                        await delay(attempt === 1 ? 800 : 2000);
-                        code = await conn.requestPairingCode(sanitizedNumber, buildCustomPairCode());
-                    } catch (e) {
-                        lastErr = e;
-                        ahmadLog(`Pairing code attempt ${attempt}/5 failed: ${e.message}`, 'warning');
-                    }
-                }
-                if (!code) throw lastErr || new Error('Pairing code not received');
+                // PAIR2: purana loop (khamosh ws poll 10s + 5 attempts, har attempt
+                // BINA timeout — Baileys sendRawMessage 60s tak atak sakta hai = ~5 min
+                // ki poori khamoshi, jabke website 45s, Vercel proxy 40s aur .pair
+                // 45s mein haar chuke hote hain). Ab: poori koshish ki deadline
+                // (default 40s), har attempt ka timeout, aur mara hua socket dekh kar
+                // foran haar — fail par saaf Urdu error, kabhi hang nahi.
+                const got = await requestPairingCodeWithDeadline(conn, sanitizedNumber, {
+                    log: ahmadLog, activeSockets, customCode: buildCustomPairCode,
+                });
+                let code = got.code;
+                ahmadLog(`Pairing code ${got.attempts} attempt(s) mein mila (${got.ms}ms)`, 'info');
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // AHMAD SHAHZAD-TECH format
                 ahmadLog(`Pairing Code: ${code}`, 'success');
                 if (!global.__pairCodes) global.__pairCodes = {};
                 global.__pairCodes[sanitizedNumber] = { code, at: Date.now(), conn };
+                pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
                 if (res && !res.headersSent) {
                     // PAIR FIX: website/.pair ko batao code ~60s mein expire hoga (pehle
                     // website "kuch minute" kehti thi aur user aaram se code dalta tha).
@@ -1429,7 +1513,7 @@ async function ahmadPair(number, res = null) {
                 if (reason === DisconnectReason.loggedOut) {
                     // PAIR-401: pairing socket par 401 aaye to "Session logged out." gumrah karta hai —
                     // user ne logout nahi kiya, pairing socket reject hua (asal wajah setupAutoRestart log karta hai).
-                    const wasPaired = isPairedCreds(conn.authState && conn.authState.creds) || lastOpenAt.has(sanitizedNumber);
+                    const wasPaired = (conn.authState && conn.authState.creds && conn.authState.creds.registered === true) || lastOpenAt.has(sanitizedNumber);
                     ahmadLog(wasPaired ? `Session logged out.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, 'error');
                 }
             }
@@ -1629,6 +1713,49 @@ async function ahmadPair(number, res = null) {
                         groupAdmins = getGroupAdmins(participants);
                         isBotAdmins = groupAdmins.some(jid => sameParticipant(jid, botNumber2) || sameParticipant(jid, conn.user.id) || sameParticipant(jid, conn.user.lid));
                         isAdmins = isOwner || groupAdmins.some(jid => sameParticipant(jid, sender) || sameParticipant(jid, senderAlt) || sameParticipant(jid, mek.key.participantPn));
+                        // LID GATE FIX: LID groups mein sender/admin ki id ek form
+                        // (LID) mein aur doosri form (phone) mein ho sakti hai —
+                        // senderAlt missing ho to direct match fail hota hai aur
+                        // asli admin block ho jata hai (⛔ "Group commands are for
+                        // group admins"). Pehle persistent alias map
+                        // (lib/language.js, har message se seekha hua), phir
+                        // Baileys ka apna lidMapping — sirf tab jab direct match
+                        // fail ho (extra I/O se bachne ke liye).
+                        if (!isAdmins || !isBotAdmins) {
+                            try {
+                                const _lang = require('./lib/language');
+                                const _altOf = (v) => { try { return _lang.altJidFor(v) || ''; } catch (_) { return ''; } };
+                                if (!isAdmins) {
+                                    const _alts = [sender, senderAlt, mek.key.participantPn].map(_altOf).filter(Boolean);
+                                    if (_alts.length) isAdmins = isOwner || groupAdmins.some(jid => _alts.some(a => sameParticipant(jid, a)));
+                                }
+                                if (!isBotAdmins) {
+                                    const _alts = [botNumber2, conn.user.id, conn.user.lid].map(_altOf).filter(Boolean);
+                                    if (_alts.length) isBotAdmins = groupAdmins.some(jid => _alts.some(a => sameParticipant(jid, a)));
+                                }
+                            } catch (_) {}
+                            try {
+                                const _lm = conn.signalRepository && conn.signalRepository.lidMapping;
+                                if (_lm && (!isAdmins || !isBotAdmins)) {
+                                    if (!isAdmins) {
+                                        const _alts = [];
+                                        for (const _f of [sender, senderAlt]) {
+                                            if (!_f) continue;
+                                            try { const _r = String(_f).includes('@lid') ? await _lm.getPNForLID(_f) : await _lm.getLIDForPN(_f); if (_r) _alts.push(_r); } catch (_) {}
+                                        }
+                                        if (_alts.length) isAdmins = isOwner || groupAdmins.some(jid => _alts.some(a => sameParticipant(jid, a)));
+                                    }
+                                    if (!isBotAdmins) {
+                                        const _alts = [];
+                                        for (const _f of [botNumber2, conn.user.id]) {
+                                            if (!_f) continue;
+                                            try { const _r = await _lm.getLIDForPN(_f); if (_r) _alts.push(_r); } catch (_) {}
+                                        }
+                                        if (_alts.length) isBotAdmins = groupAdmins.some(jid => _alts.some(a => sameParticipant(jid, a)));
+                                    }
+                                }
+                            } catch (_) {}
+                        }
                     } catch (_) {}
                 }
 
@@ -2254,7 +2381,15 @@ router.get('/code', async (req, res) => {
         const hasSession = reconnectTimers.has(num) || activeSockets.has(num) || fs.existsSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'));
         // v12.1: abhi-abhi paired / connect hote hue session ko reset NA karo (pehle impatient user ke dobara click se naya session delete ho jata tha)
         const connecting = (Date.now() - (socketCreationTime.get(num) || 0) < 180000) || reconnectTimers.has(num) || global['ahmad_lock_' + num];
-        if (hasSession && !blocked && !connecting && idleMs > 600000) await resetNumberSession(num);
+        if (hasSession && !blocked && !connecting && idleMs > 600000) {
+            // PAIR2 FIX: reset sirf adhoori/mari hui session ke liye hai — PAIRED
+            // lekin 10 min se offline session ko /code click par delete mat karo
+            // (pehle linked session mit jati thi aur user ko dobara pair karna
+            // parta tha). Paired ho to ahmadPair khud reconnect karega.
+            let pairedLocal = false;
+            try { pairedLocal = isPairedCreds(JSON.parse(fs.readFileSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'), 'utf8'))); } catch (_) {}
+            if (!pairedLocal) await resetNumberSession(num);
+        }
     }
     const lastAsk = pairCodeCooldown.get(num) || 0;
     if (Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
@@ -2270,8 +2405,6 @@ router.get('/code', async (req, res) => {
         return res.status(503).json({ error: 'server_full', message: 'Sab servers full hain.' });
     }
     if (wanted && !isNumberAlreadyConnected(num)) assignShard(num, wanted);
-    pairCodeCooldown.set(num, Date.now());
-    if (pairCodeCooldown.size > 2000) pairCodeCooldown.clear();
     // SHARED FIX: loopback (.pair) numbers ko per-IP list mein likho hi mat,
     // warna wo public-IP limit mein gin kar doosre users ko rokte hain.
     if (!loopback) {
@@ -2279,7 +2412,24 @@ router.get('/code', async (req, res) => {
         ipNumbers.get(ip).set(num, Date.now());
         if (ipNumbers.size > 3000) ipNumbers.clear();
     }
-    await ahmadPair(num, res);
+    // COOLDOWN FIX (R3): cooldown sirf tab lagao jab code asal mein jaari hua ho.
+    // Pehle cooldown ahmadPair se PEHLE lag jata tha — code banna fail ho ya
+    // request proxy timeout mein mare to user ki foran retry 429 'Too many
+    // requests' khati thi, jabke cached-code reuse usay code de sakta tha.
+    const codeAtBefore = (global.__pairCodes && global.__pairCodes[num] && global.__pairCodes[num].at) || 0;
+    try {
+        await ahmadPair(num, res);
+    } catch (e) {
+        // ahmadPair khud 500 bhejta hai; yahan sirf tab jawab do jab kuch bheja
+        // hi na gaya ho (Express 4 async throw ko khud nahi pakadta).
+        if (res && !res.headersSent) return res.status(500).json({ error: 'Failed to get pairing code', message: 'Pairing code nahi mila. Thori der baad dobara try karo.' });
+        return;
+    }
+    const pc = global.__pairCodes && global.__pairCodes[num];
+    if (pc && pc.at > codeAtBefore) {
+        pairCodeCooldown.set(num, pc.at);
+        if (pairCodeCooldown.size > 2000) pairCodeCooldown.clear();
+    }
 });
 router.get('/status', async (req, res) => {
     const { number } = req.query;
@@ -2412,7 +2562,20 @@ async function sessionKeeperTick(label = 'watchdog') {
         activeSockets.forEach((sock, n) => {
             try {
                 const dead = sock && sock.ws && (sock.ws.isClosed === true || sock.ws.readyState === 3);
-                if (dead && !reconnectTimers.has(n)) { dropSocket(n); scheduleReconnect(n, 2000, 'dead socket'); return; }
+                if (dead && !reconnectTimers.has(n)) {
+                    // PAIR-SOCKET FIX (R4): pairing socket (creds abhi registered
+                    // nahi) keeper ka kaam nahi — keeper REGISTERED sessions wapas
+                    // lata hai. Mari hui pairing par scheduleReconnect chhup-chaap
+                    // naya socket + naya code bana deta tha jo user ko kabhi nahi
+                    // milta tha aur user ki agli /code koshish se race karta tha.
+                    // Mari hui pairing ka faisla close handler kar chuka hota hai
+                    // (401 par dobara pair nahi hota) — sirf socket girao.
+                    const pairingSocket = !(sock.authState && isPairedCreds(sock.authState.creds));
+                    dropSocket(n);
+                    if (!pairingSocket) scheduleReconnect(n, 2000, 'dead socket');
+                    else ahmadLog(`keeper: ${n} ki pairing socket mari hui — dobara pair nahi kar raha (user dobara code mangega)`, 'warning');
+                    return;
+                }
                 // FIX 16: socket 5 min se open ho aur selfheal status na ho / kabhi ping
                 // na hua ho (attach fail ya probe atka) to bina ping ke chalta hai aur
                 // keeper use nahi pakadta — girake dobara connect karo.

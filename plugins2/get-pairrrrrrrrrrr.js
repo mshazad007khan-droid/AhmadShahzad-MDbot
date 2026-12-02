@@ -70,6 +70,11 @@ cmd({
         }
 
         const response = await fetchPairCode(phoneNumber);
+        // PAIR2: code abhi ban raha hai (doosri koshish chal rahi hai) — ye fail nahi
+        // hai; user ko "code nahi mila" keh kar gumrah mat karo.
+        if (response.data && response.data.status === 'connection_in_progress') {
+            return await reply("⏳ Pairing code ban raha hai — 10 second ruk kar dobara *.pair* karo.");
+        }
         if (!response.data || !response.data.code) {
             return await reply("❌ Pairing code nahi mila. Thori der baad dobara try karo.");
         }
@@ -119,6 +124,10 @@ cmd({
         }
 
         const response = await fetchPairCode(phoneNumber);
+        // PAIR2: code abhi ban raha hai — fail nahi hai.
+        if (response.data && response.data.status === 'connection_in_progress') {
+            return await reply("⏳ Pairing code ban raha hai — 10 second ruk kar dobara *.pair2* karo.");
+        }
         if (!response.data || !response.data.code) {
             return await reply("❌ Pairing code nahi mila. Thori der baad dobara try karo.");
         }
