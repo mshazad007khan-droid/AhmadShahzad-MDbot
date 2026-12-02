@@ -61,6 +61,7 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
     <div id="srvBox" style="display:none;margin-top:12px"><label for="srv">🖥️ Server</label><select id="srv"></select></div>
     <button id="go">Get Pair Code</button>
     <div id="msg"></div>
+    <div id="warn" style="display:none;color:#ff7a8a;text-align:center;margin-top:10px;font-size:14px"></div>
     <div id="out">
       <div class="hint">Aapka pairing code</div>
       <div id="code">----</div>
@@ -74,7 +75,8 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       <li>Upar number likh kar <b>Get Pair Code</b> dabayein.</li>
       <li>WhatsApp kholein ➜ <b>Settings ➜ Linked Devices</b>.</li>
       <li><b>Link a Device</b> ➜ <b>Link with phone number instead</b>.</li>
-      <li>Code <b>foran</b> daalein — pairing code sirf <b>~60 second</b> mein expire hota hai. Bot connect ho jayega aur aapko inbox mein message milega.</li>
+      <li>Code <b>foran</b> daalein — pairing code sirf <b>~60 second</b> mein expire hota hai. Code sirf <b>usi number wale phone</b> par dalna hai jis number ke liye code manga hai. Bot connect ho jayega aur aapko inbox mein message milega.</li>
+      <li>Agar WhatsApp kahe <b>"number ya code galat hai"</b> to purana code mar chuka hai — dobara <b>Get Pair Code</b> se FRESH code lo, purana code dobara mat dalo.</li>
       <li>Phir <b>.menu</b> likh kar saari commands dekhein. 🎉</li>
     </ol>
   </div>
@@ -125,10 +127,13 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
   go.onclick=function(){
     var n=$('num').value.replace(/\D/g,'');
     if(n.length<8||n.length>15){say('❌ Sahi number likhein (country code ke saath).','err');return}
-    go.disabled=true;$('out').style.display='none';say('⏳ Code ban raha hai…');
+    go.disabled=true;$('out').style.display='none';$('warn').style.display='none';$('warn').textContent='';say('⏳ Code ban raha hai…');
     var url='/code?number='+encodeURIComponent(n), sv=$('srv').value; if(sv) url+='&server='+encodeURIComponent(sv);
     fetch(url).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})}).then(function(x){
       var j=x.j||{};
+      // PAIR-401: pichli koshish 401 se mari ho to server warning bhejta hai (pichla code
+      // kyun mara) — alag #warn mein dikhao, countdown #msg ko har second badalta hai.
+      if(j.warning){$('warn').textContent=j.warning;$('warn').style.display='block'}
       if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60)}
       else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. WhatsApp par .menu likhein.','ok')}
       else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}

@@ -1,4 +1,5 @@
 const { cmd, commands } = require('../arslan');
+const langMod = require('../lib/language');
 const axios = require('axios');
 
 // Pairing code apne hi server (/code route) se aata hai. Purani Heroku API band thi.
@@ -25,6 +26,11 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, { from, quoted, body, isCmd, command, args, q, isGroup, senderNumber, reply }) => {
     try {
+        // LID FIX: group mein senderNumber LID digits bhi ho sakta hai — bina number
+        // ke .pair us LID ke liye code mangta aur phone "number galat" kehta.
+        if (isGroup && !q) {
+            return await reply("❌ Group mein number likhna zaroori hai — *.pair 92323xxxxxxx*");
+        }
         // Extract phone number from command
         const phoneNumber = q ? q.trim().replace(/[^0-9]/g, '') : senderNumber.replace(/[^0-9]/g, '');
 
@@ -41,10 +47,19 @@ cmd({
         }
 
         const pairingCode = response.data.code;
+        // /code se bacha hua asal waqt (cached code par 60 nahi hota).
+        const expiresInSec = Number(response.data.expiresInSec) || 60;
         const doneMessage = "> *PAIRING CODE*";
 
+        // PAIR-401: pichli koshish 401 se mari ho to /code ke saath warning aata hai
+        // (pichla code kyun mara) — code se pehle dikhao; neeche guide: code sirf usi
+        // number wale phone par, 60s ke andar (warna "number ya code galat" aata hai).
+        const pairLang = langMod.getLang(senderNumber);
+        const pairGuide = langMod.t('pair_code_guide', pairLang);
+        const pairWarn = response.data.warning ? response.data.warning + '\n\n' : '';
+
         // Send initial message with formatting
-        await reply(`${doneMessage}\n\n*Your pairing code is:* ${pairingCode}`);
+        await reply(`${pairWarn}${doneMessage}\n\n*Your pairing code is:* ${pairingCode}\n\n⏳ *Code sirf ${expiresInSec} second mein expire hota hai — foran WhatsApp mein daalo!* (Pehle WhatsApp mein Linked Devices khol lo.)\n\n${pairGuide}`);
 
         // Optional 2-second delay
         await new Promise(resolve => setTimeout(resolve, 2000));
@@ -92,7 +107,8 @@ cmd({
         }
 
         const pairingCode = response.data.code;
-        
+        const expiresInSec = Number(response.data.expiresInSec) || 60;
+
         // Send image with caption
         const sentMessage = await conn.sendMessage(from, {
             image: { url: require('path').join(__dirname, '../data/assets/banner.jpg') },
@@ -100,7 +116,10 @@ cmd({
         }, { quoted: m });
 
         // Send clean code separately
-        await reply(pairingCode);
+        // PAIR-401: warning (pichla code 401 se mara) + guide — code ke saath hi rahe.
+        const pair2Lang = langMod.getLang(senderNumber);
+        const pair2Warn = response.data.warning ? response.data.warning + '\n\n' : '';
+        await reply(`${pair2Warn}${pairingCode}\n\n⏳ Code sirf ${expiresInSec} second mein expire hota hai — foran WhatsApp mein daalo!\n\n${langMod.t('pair_code_guide', pair2Lang)}`);
         
         // Add ✅ reaction to the clean code message
         await conn.sendMessage(from, { react: { text: "✅", key: mek.key } });

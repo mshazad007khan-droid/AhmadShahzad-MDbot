@@ -1,6 +1,7 @@
 const { cmd, commands } = require('../ahmadcore');
 const { sendCopy } = require('../lib/copybtn');
 const vipui = require('../lib/vipui');
+const langMod = require('../lib/language');
 const axios = require('axios');
 
 // Pairing code apne hi server (/code route) se aata hai. Purani Heroku API band thi.
@@ -18,14 +19,17 @@ async function fetchPairCode(number) {
 }
 
 // v14: VIP design — number, bada code, steps, aur copy ke liye code-block
-function pairText(number, code) {
+// expiresInSec: /code se bacha hua asal waqt (cached code par 60 nahi hota).
+function pairText(number, code, expiresInSec) {
     const shown = vipui.bold(String(code));
+    const validSec = Number(expiresInSec) || 60;
     return vipui.box('PAIRING CODE', [
         `📱 ${vipui.smallCaps('number')} ➜ +${number}`,
         '',
         `      ✦ ⟦ ${shown} ⟧ ✦`,
         '',
-        `⏳ ${vipui.smallCaps('valid')} ➜ thori der — jaldi daalo`
+        `⏳ ${vipui.smallCaps('valid')} ➜ sirf ${validSec} second — foran daalo`,
+        `📲 ${vipui.smallCaps('pehle')} WhatsApp mein Linked Devices khol lo, phir code daalo`
     ], { icon: '🔐' }) +
         `\n\n📲 *${vipui.smallCaps('how to link')}*\n` +
         `1️⃣ WhatsApp ➜ ⋮ ➜ *Linked Devices*\n` +
@@ -47,8 +51,14 @@ cmd({
     category: "download",
     use: ".pair 92323***",
     filename: __filename
-}, async (conn, mek, m, { from, q, senderNumber, reply }) => {
+}, async (conn, mek, m, { from, q, isGroup, senderNumber, reply }) => {
     try {
+        // LID FIX: group mein senderNumber LID (Linked Identity) digits bhi ho
+        // sakta hai — bina number ke .pair us LID ke liye code mangta aur phone
+        // "number galat" kehta. Group mein hamesha saaf number likhwana zaroori hai.
+        if (isGroup && !q) {
+            return await reply("❌ Group mein number likhna zaroori hai — *.pair 92323xxxxxxx*");
+        }
         const phoneNumber = checkNumber(q ? q : senderNumber);
         if (!phoneNumber) {
             return await reply(vipui.box('PAIR · NUMBER', [
@@ -65,9 +75,17 @@ cmd({
         }
 
         const pairingCode = response.data.code;
+        const expiresInSec = Number(response.data.expiresInSec) || 60;
+        // PAIR-401: pichli koshish 401 se mari ho to /code ke saath warning aata hai
+        // (pichla code kyun mara) — code se pehle dikhao; neeche guide: code sirf usi
+        // number wale phone par, 60s ke andar (warna "number ya code galat" aata hai).
+        const pairLang = langMod.getLang(senderNumber);
+        let pairMsg = pairText(phoneNumber, pairingCode, expiresInSec);
+        if (response.data.warning) pairMsg = response.data.warning + '\n\n' + pairMsg;
+        pairMsg += '\n\n' + langMod.t('pair_code_guide', pairLang);
         // ek hi message, neeche 📋 Copy Code button (na dikhe to code-block mein aata hai)
         await sendCopy(conn, from, {
-            text: pairText(phoneNumber, pairingCode),
+            text: pairMsg,
             copies: [{ label: '📋 Copy Code', value: String(pairingCode).replace(/-/g, '') }],
             quoted: mek
         });
@@ -105,20 +123,26 @@ cmd({
             return await reply("❌ Pairing code nahi mila. Thori der baad dobara try karo.");
         }
         const pairingCode = response.data.code;
+        const expiresInSec = Number(response.data.expiresInSec) || 60;
 
         // banner ke saath VIP caption
         try {
             await conn.sendMessage(from, {
                 image: { url: require('path').join(__dirname, '../data/assets/banner.jpg') },
-                caption: pairText(phoneNumber, pairingCode)
+                caption: pairText(phoneNumber, pairingCode, expiresInSec)
             }, { quoted: mek });
         } catch (_) {
-            await reply(pairText(phoneNumber, pairingCode));
+            await reply(pairText(phoneNumber, pairingCode, expiresInSec));
         }
 
         // code alag message mein, 📋 Copy Code button ke saath
+        // PAIR-401: warning (pichla code 401 se mara) + guide yahan — caption lambi na ho.
+        const pair2Lang = langMod.getLang(senderNumber);
+        let pair2Msg = `🔢 *${vipui.smallCaps('pairing code')}*\n\n\`\`\`${pairingCode}\`\`\``;
+        if (response.data.warning) pair2Msg = response.data.warning + '\n\n' + pair2Msg;
+        pair2Msg += '\n\n' + langMod.t('pair_code_guide', pair2Lang);
         await sendCopy(conn, from, {
-            text: `🔢 *${vipui.smallCaps('pairing code')}*\n\n\`\`\`${pairingCode}\`\`\``,
+            text: pair2Msg,
             copies: [{ label: '📋 Copy Code', value: String(pairingCode).replace(/-/g, '') }],
             quoted: mek
         });
