@@ -11,10 +11,30 @@ const { getBotPic } = require('../lib/botpic');
 const langMod = require('../lib/language');
 
 // User ki language (per-user .botlanguage setting) — ctx/mek se sender nikalo
+// FIX (.chelp Urdu — 662d2edc ke render tests ne fullListMessages ko seedha
+//   lang dekar check kiya tha; live handler yahan se lang nikalta hai):
+//   Purana code sirf mek.key.participant || mek.key.remoteJid dekhta tha —
+//   LID user ke liye ye sirf LID hota hai, phone number sirf alt fields
+//   (participantAlt / participantPn / remoteJidAlt / senderPn) ya ctx ke
+//   senderNumber / senderAlt mein hota hai. LID se phone sirf lid-alias.json
+//   se milta tha — file gum / save fail / restart ke baad cold cache ho to
+//   lookup miss -> chup-chaap default Urdu (koi warning nahi).
+//   Ab ctx + mek.key ke saare identifiers ek object mein getLang() ko do —
+//   lib/language keyOf() us mein se phone chunta hai (alias file ki zaroorat
+//   nahi) aur LID<->phone joda bhi seekh leta hai. Sirf tabhi alias par
+//   bharosa rehta hai jab message mein phone kahin bhi na ho.
 function langOf(ctx, mek) {
     try {
-        const s = (ctx && (ctx.senderNumber || ctx.sender)) || (mek && mek.key && (mek.key.participant || mek.key.remoteJid)) || '';
-        return langMod.getLang(s);
+        const key = (mek && mek.key) || null;
+        const alt = (ctx && ctx.senderAlt)
+            || (key && (key.participantAlt || key.participantPn || key.remoteJidAlt || key.senderPn))
+            || '';
+        const who = {
+            senderNumber: (ctx && ctx.senderNumber) || '',
+            senderAlt: alt,
+            sender: (ctx && ctx.sender) || (key && (key.participant || key.remoteJid)) || '',
+        };
+        return langMod.getLang(who);
     } catch (_) { return 'ur'; }
 }
 // Urdu mein pehle jaisa styled label, doosri language mein translated text

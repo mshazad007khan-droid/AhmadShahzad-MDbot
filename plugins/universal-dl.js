@@ -128,6 +128,22 @@ function failMsg(e, label, sender) {
     const lang = langMod.getLang(sender);
     const msg = String((e && e.message) || '') + JSON.stringify((e && e.details) || []);
     if (/TOO_BIG|max-filesize/i.test(msg)) return langMod.t('dl_too_big', lang);
+    // Issue C: Terabox ghalat file / invalid share — saaf wajah, user ki
+    // language mein (generic "download nahi ho saka" nahi). Naam 60 chars
+    // tak chhote rakho taake reply lambi na ho.
+    if (/TERABOX_MISMATCH/.test(msg)) {
+        const short = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        const expected = short(e && e.expected), got = short(e && e.got);
+        const names = (expected && got) ? { expected, got } : null;
+        if (lang === 'en') return '❌ Could not verify the Terabox file' + (names ? ` — the share contains “${names.expected}”, but the download service returned “${names.got}”.` : '.') + '\nThe download was stopped instead of sending the wrong file. Send the correct link again, or re-share the link.';
+        if (lang === 'ar') return '❌ تعذّر التحقق من ملف Terabox' + (names ? ` — تحتوي المشاركة على “${names.expected}”، لكن خدمة التنزيل أعادت “${names.got}”.` : '.') + '\nتم إيقاف التنزيل بدلًا من إرسال الملف الخطأ. أرسل الرابط الصحيح مرة أخرى أو أعد مشاركته.';
+        return '❌ Terabox link ki file verify nahi hui' + (names ? ` — share mein “${names.expected}” hai, lekin download service ne “${names.got}” di.` : '.') + '\nGhalat file bhejne ki bajaye download rok diya gaya. Sahi link dobara bhejo, ya link dobara share karo.';
+    }
+    if (/TERABOX_SHARE_INVALID|TERABOX_NO_SURL/.test(msg)) {
+        if (lang === 'en') return '❌ This Terabox link could not be opened — the share does not exist, has expired, or is private.\nPlease re-share it and send the correct public link.';
+        if (lang === 'ar') return '❌ تعذّر فتح رابط Terabox هذا — المشاركة غير موجودة أو منتهية أو خاصة.\nأعد مشاركته وأرسل الرابط العام الصحيح.';
+        return '❌ Ye Terabox link khul nahi raha — share maujood nahi, expire ho gaya, ya private hai.\nLink dobara share karke sahi public link bhejo.';
+    }
     const why = mediaDl.explainError ? mediaDl.explainError(e, lang) : '';
     return langMod.t('dl_failed', lang) + (why ? `\n\n💡 ${why}` : '');
 }
@@ -225,7 +241,11 @@ async function maybeAutoDownload(conn, mek, info = {}) {
     try {
         const from = mek.key.remoteJid || '';
         if (!from || from === 'status@broadcast' || from.endsWith('@newsletter') || from.endsWith('@broadcast')) return;
-        if (mek.key.fromMe || info.isCmd) return;
+        if (info.isCmd) return;   // commands par autodl nahi (command khud handle karta hai)
+        // fromMe par autodl NAHI rokte — issue E ka root cause (autoreact-chat.js
+        // mein same fix ho chuka): self-bot hai, owner ke apne phone se bheja gaya
+        // har link-message fromMe hota hai. Loop ka khatra nahi: emitOwnEvents:false
+        // (main.js) aur sendDownload caption / fail reply mein koi URL hota hi nahi.
         if (!isOnFor(from)) return;
         const body = String(info.body || '');
         const url = extractUrl(body) || extractUrl(quotedTextOf(mek));
@@ -264,4 +284,4 @@ async function maybeAutoDownload(conn, mek, info = {}) {
     }
 }
 
-module.exports = { maybeAutoDownload, isOnFor };
+module.exports = { maybeAutoDownload, isOnFor, failMsg };

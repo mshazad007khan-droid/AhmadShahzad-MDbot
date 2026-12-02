@@ -405,7 +405,10 @@ cmd({
 }, async (conn, mek, m, ctx) => {
     try {
         const cm = require("./carousel-menu");
-        await cm.sendCommandHelp(conn, ctx.from || m.chat, mek);
+        // FIX (.chelp Urdu): lang seedha ctx se lo — main.js ctx.senderNumber
+        // hamesha phone hota hai (mile to), jabke mek.key mein LID user ka
+        // sirf LID hota hai. sendCommandHelp ka langOf fallback ab bhi hai.
+        await cm.sendCommandHelp(conn, ctx.from || m.chat, mek, require("../lib/language").getLang(ctx.senderNumber));
     } catch (e) {
         console.error("Chelp Error:", e);
         try { await ctx.reply("❌ Commands help error: " + e.message); } catch (_) {}

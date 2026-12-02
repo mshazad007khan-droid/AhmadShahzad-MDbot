@@ -11,12 +11,16 @@
 // Source 2: YouTube par free full movie (yt-dlp) — agar archive.org par na mile
 // Server bachane ke liye: ek waqt mein MOVIE_CONCURRENCY (default 2) movies, baqi qatar mein; ek banda ek waqt mein ek movie.
 const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
 const yts = require('yt-search');
 const { cmd } = require('../ahmadcore');
 const config = require('../config');
 const mediaDl = require('../lib/media-dl');
 const vh = require('../lib/vidhelper');
 const movieDl = require('../lib/movie-dl');
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 const UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36';
 const BOT = () => config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃';
@@ -130,7 +134,7 @@ cmd({
     // FIX: dono searches ek saath (pehle ek ke baad ek — slow network par
     // minutes lagte the) aur Archive search 60s mein bandhi hai.
     const archP = mediaDl.withTimeout(movieDl.searchArchive(name, 8), 60000, 'ARCHIVE_TIMEOUT').catch(() => []);
-    const ytP = mediaDl.searchYouTube(`${name} full movie`).catch(() => []);
+    const ytP = mediaDl.withTimeout(mediaDl.searchYouTube(`${name} full movie`), 60000, 'YT_SEARCH_TIMEOUT').catch(() => []);
     const [list, ytAll] = await Promise.all([archP, ytP]);
     let yt = ytAll.filter(v => v.seconds >= 40 * 60).slice(0, 4);
     if (!list.length && !yt.length) return ctx.reply(`❌ *${name}* naam ki koi free movie nahi mili. Spelling check karo ya doosra naam try karo.`);
@@ -175,14 +179,20 @@ cmd({
             .catch(e => { archiveErr = e; console.warn('[MOVIE] archive search failed:', e && e.message); return null; });
         const ytP = mediaDl.withTimeout(
             vh.findVideo([`${name} full movie`, `${name} full movie hd`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false, budgetMs: 90000 }),
-            100000, 'YT_SEARCH_TIMEOUT').catch(() => null);
+            150000, 'YT_SEARCH_TIMEOUT').catch(() => null);
 
-        found = await archiveP;
+        // FIX: pehle archive ke 150s ka intezar hota tha jabke YouTube 20s mein mil gaya
+        // hota tha; aur YT search 100s mein mar jati thi jabke archive abhi chal raha hota
+        // tha — dono taraf se "movie nahi mili". Ab archive ko 60s ka head-start, phir
+        // YouTube se aage badho; dono na milen to archive ka poora result bhi dekh lo.
+        found = await Promise.race([archiveP, sleep(60000).then(() => null)]);
         let tooBig = !!(found && found.tooBig);
         if (found && found.tooBig) found = null;
 
         let yt = null;
         if (!found) yt = await ytP;
+        if (!found && !yt) found = await archiveP;   // aakhri mauqa: archive ka final result
+        if (found && found.tooBig) { tooBig = true; found = null; }
         const info = await infoP;
 
         if (!found && !yt) {
@@ -225,8 +235,8 @@ cmd({
         let size = 0, filePath = null, fileExt = 'mp4';
         if (found) {
             try {
-                dl = await movieDl.downloadFile(found.url, { expectedSize: found.size, onProgress });
-                size = dl.size; filePath = dl.path;
+                dl = await movieDl.downloadFile(found.url, { expectedSize: found.size, ext: found.ext || '.mp4', onProgress });
+                size = dl.size; filePath = dl.path; fileExt = String(found.ext || '.mp4').replace(/^\./, '') || 'mp4';
             } catch (e) {
                 console.warn('[MOVIE] archive download failed:', e && e.message);
                 if (/DISK_FULL|ENOSPC/.test(String(e && e.message))) throw e;
@@ -236,16 +246,31 @@ cmd({
             }
         }
         if (!dl && yt) {
-            // FIX: lambi download par 15 min overall timeout
-            const y = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+            // FIX: 360p pehle (480p se ~aadhi file — slow network par 15 min mein poori hone
+            // ka chance zyada) + har height 8 min mein bandhi. Pehle ek 480p koshish 20 min
+            // tak chal kar poora budget kha jati thi, chhoti quality ki baari hi nahi aati thi.
+            const y = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES, heights: [360, 480, 240, 144], timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
             dl = y; size = y.size; filePath = y.path;
+            fileExt = (path.extname(filePath || '').replace(/^\./, '') || 'mp4');
         }
         if (!dl) throw new Error('NO_FILE');
+
+        // FIX: archive ki file mp4 na ho (mkv/avi/...) to WhatsApp-mp4 mein badlo (h264 ho to
+        // sirf remux — fast); na ban sake to asli extension ke saath hi document mein bhejo.
+        if (fileExt !== 'mp4') {
+            try {
+                const wa = await mediaDl.makeWhatsAppMp4(filePath);
+                if (wa && wa !== filePath) {
+                    filePath = wa; fileExt = 'mp4';
+                    try { size = fs.statSync(wa).size; } catch (_) {}
+                }
+            } catch (_) {}
+        }
 
         if (statusKey) conn.sendMessage(chat, { text: `⬆️ *Upload ho rahi hai:* ${title}\n▰▰▰▰▰▰▰▰▰▰ 100%  (${mb(size)} MB)`, edit: statusKey }).catch(() => {});
         const fileName = `${safeName(title)}${year ? ` (${year})` : ''}.${fileExt}`;
         const caption = `🎬 *${title}*${year ? ` (${year})` : ''}\n📦 ${mb(size)} MB\n⚡ ${BOT()}`;
-        await conn.sendMessage(chat, { document: { url: filePath }, mimetype: 'video/mp4', fileName, caption }, { quoted: mek });
+        await conn.sendMessage(chat, { document: { url: filePath }, mimetype: vh.mimeForExt(fileExt), fileName, caption }, { quoted: mek });
         if (statusKey) conn.sendMessage(chat, { text: `✅ *${title}* — bhej di gayi!`, edit: statusKey }).catch(() => {});
         react('✅');
     } catch (e) {

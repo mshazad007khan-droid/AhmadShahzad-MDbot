@@ -2,8 +2,10 @@
 // .drama <name> — search + seedha download aur send (reply ki zaroorat nahi)
 const { cmd } = require('../arslan');
 const yts = require('yt-search');
+const path = require('path');
 const config = require('../config');
 const mediaDl = require('../lib/media-dl');
+const vh = require('../lib/vidhelper');
 const langMod = require('../lib/language');
 
 function cleanFileName(value) {
@@ -41,7 +43,9 @@ cmd({
         for (const q of [`${query} full episode`, query, `${query} drama`]) {
             // searchYouTube: yt-search 15s timeout, fail ho to yt-dlp search (cookies ke saath).
             // Pehle bare yts() hang ho kar command rok deta tha.
-            const vids = await mediaDl.searchYouTube(q);
+            // FIX: har query 60s mein bandhi (cookies-first yt-dlp search 2 koshishon mein
+            // 60s+ le sakti hai — 3 queries pehle 3 minute tak latak sakte the).
+            const vids = await mediaDl.withTimeout(mediaDl.searchYouTube(q), 60000, 'SEARCH_TIMEOUT').catch(() => []);
             video = vids.find(item => Number(item.seconds) >= 900) || vids.find(item => Number(item.seconds) >= 420);
             if (video) break;
         }
@@ -65,27 +69,35 @@ cmd({
         }, { quoted: mek }).catch(() => reply(caption));
 
         // Seedha download aur send — koi reply ki zaroorat nahi
+        // movie jaisa loading: download ke doran status message, phir upload/done par edit
+        const statusKey = await vh.sendStatus(conn, chat, mek, `⬇️ *Downloading:* ${video.title}`);
         let dl = null;
         try {
             await conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
 
             // Apne server par yt-dlp se download (koi third-party API nahi)
-            // FIX: lambi download par 15 min overall timeout (warna command ghanton latki rehti thi)
-            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+            // FIX: lambi download par 15 min overall timeout + har height 8 min mein bandhi
+            // (pehle ek 480p koshish 20 min tak chal kar poora budget kha jati thi).
+            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024, timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
 
             const title = cleanFileName(video.title);
             const mb = (dl.size / 1048576).toFixed(0);
             const cap = `╭━━━〔 🎬 𝐃𝐑𝐀𝐌𝐀 〕━━━╮\n┃ ${video.title}\n┃ 📦 ${mb} MB · ${dl.height}p\n╰━━━━━━━━━━━━━━━━━━━━╯`;
+            const ext = (path.extname(dl.path || '').replace(/^\./, '') || 'mp4');
+            vh.editStatus(conn, chat, statusKey, `⬆️ *Upload ho rahi hai:* ${video.title}`);
+            // FIX: drama DOCUMENT (MP4 file) mein — pehle video bhejti thi, document sirf
+            // fail hone par. User ne movies ki tarah dramas bhi document mein mange hain.
             try {
-                await conn.sendMessage(chat, { video: { url: dl.path }, mimetype: 'video/mp4', caption: cap }, { quoted: mek });
+                await conn.sendMessage(chat, { document: { url: dl.path }, mimetype: vh.mimeForExt(ext), fileName: `${title}.${ext}`, caption: cap }, { quoted: mek });
             } catch (e) {
-                // video send fail ho to document ke tor par bhej do
-                console.warn('[AHMAD SHAHZAD DRAMA] video send failed, trying document:', e.message);
-                await conn.sendMessage(chat, { document: { url: dl.path }, mimetype: 'video/mp4', fileName: `${title}.mp4`, caption: cap }, { quoted: mek });
+                console.warn('[AHMAD SHAHZAD DRAMA] document send failed, trying video:', e.message);
+                await conn.sendMessage(chat, { video: { url: dl.path }, mimetype: 'video/mp4', caption: cap }, { quoted: mek });
             }
+            vh.editStatus(conn, chat, statusKey, `✅ *${video.title}* — bhej di gayi!`);
             await conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (error) {
             console.error('[AHMAD SHAHZAD DRAMA] Failed:', (error.details && error.details.join(' | ')) || error.message);
+            vh.editStatus(conn, chat, statusKey, t('drama_failed'));
             await conn.sendMessage(chat, { react: { text: '❌', key: mek.key } }).catch(() => {});
             const why = mediaDl.explainError(error, LANG);
             await reply(t('drama_failed') + (why ? '\n\n💡 ' + why : t('failed_retry')));

@@ -1390,6 +1390,7 @@ async function ahmadPair(number, res = null) {
                     // Greeting user ki .botlanguage setting mein (default Urdu)
                     const greetLang = require('./lib/language').getLang(sanitizedNumber);
                     const greetText = `\n╭────────────────◇\n│✦ *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'} ${require('./lib/language').t('greet_connected', greetLang)}* 🔥\n│✦ ${require('./lib/language').t('greet_type_menu', greetLang, { p: prefix })}\n│✦ Prefix 『 ${prefix} 』  Mode 〔${mode}〕\n╰────────────────○\n${config.BOT_FOOTER || `©𝐏𝐨𝐰𝐞𝐫𝐝 𝐁𝐲 ${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`}`;
+                    let greeted = false;   // A-FIX: `greeted` kabhi declare hi nahi hua tha — `!greeted` par ReferenceError aata tha, greeting kabhi send hi nahi hoti thi (aur number pehle hi __greetedNumbers mein mark ho chuka hota tha, is liye dobara bhi nahi chalti thi)
                     for (let attempt = 1; attempt <= 3 && !greeted; attempt++) {
                         try {
                             // 📂 CONNECTED message ke andar hi tappable categories (ek hi message). Fail ho to purana image message.
@@ -1509,6 +1510,11 @@ async function ahmadPair(number, res = null) {
                         // hook khud mek.message se nikal leta hai). Baaki behaviour
                         // bilkul waisa hi — sirf autoreact ab fromMe par bhi chalta hai.
                         try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd: false }); } catch (_) {}
+                        // AUTODL (issue E): fromMe link-messages yahan return ho jate the —
+                        // hook (~line 1634) tak kabhi pahunchte hi nahi the. Autoreact ki
+                        // tarah hook return se pehle chala do. body abhi compute nahi hui —
+                        // selfBody hi body hai.
+                        try { require('./plugins/universal-dl').maybeAutoDownload(conn, mek, { isCmd: false, body: selfBody }); } catch (_) {}
                         return;
                     }
                 }
