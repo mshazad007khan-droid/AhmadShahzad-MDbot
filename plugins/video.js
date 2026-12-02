@@ -36,9 +36,14 @@ async function findVideo(query) {
     }
     const cached = cachedSearch(query.toLowerCase());
     if (cached) return cached;
-    const search = await withTimeout(yts(query), SEARCH_TIMEOUT_MS, 'SEARCH_TIMEOUT');
-    if (!search.videos.length) return null;
-    const vid = search.videos[0];
+    // yt-search fail ho to yt-dlp search try karo — scraping band hone par bhi aksar chalta hai.
+    let vid = null;
+    try {
+        const search = await withTimeout(yts(query), SEARCH_TIMEOUT_MS, 'SEARCH_TIMEOUT');
+        vid = search.videos && search.videos[0];
+    } catch (_) { /* neeche yt-dlp search */ }
+    if (!vid) vid = await mediaDl.searchViaYtDlp(query);
+    if (!vid) throw new Error('SEARCH_TIMEOUT');
     searchCache.set(query.toLowerCase(), { at: Date.now(), video: vid });
     if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value);
     return vid;

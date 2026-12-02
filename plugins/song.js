@@ -249,10 +249,15 @@ async function searchSong(query) {
     const key = query.toLowerCase();
     const cached = cachedSearch(key);
     if (cached) return cached;
-    const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
-    if (!r?.videos?.length) throw new Error('NO_RESULT');
-    cacheSearch(key, r.videos[0]);
-    return r.videos[0];
+    // yt-search fail ho to yt-dlp search try karo — scraping band hone par bhi aksar chalta hai.
+    // Dono fail hon to hi SEARCH_TIMEOUT.
+    try {
+        const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
+        if (r?.videos?.length) { cacheSearch(key, r.videos[0]); return r.videos[0]; }
+    } catch (_) { /* neeche yt-dlp search */ }
+    const viaDl = await mediaDl.searchViaYtDlp(query);
+    if (viaDl) { cacheSearch(key, viaDl); return viaDl; }
+    throw new Error('SEARCH_TIMEOUT');
 }
 
 // ═══════════════════════════════════════════

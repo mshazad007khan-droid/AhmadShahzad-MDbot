@@ -78,14 +78,28 @@ async function makeSticker(input, dir, secs, fit) {
     const tries = [{ fps: 15, size: 512, q: 45 }, { fps: 12, size: 512, q: 32 }, { fps: 10, size: 400, q: 24 }, { fps: 8, size: 320, q: 18 }];
     let last = null;
     for (const t of tries) {
-        // v15: default = FULL SIZE (video poora canvas bhar deta hai, beech se barabar katta hai). `.as fit` = poori video chhoti dikhe (pehle jaisa)
-        const vf = fit
-            ? `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${t.size}:${t.size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`
-            : `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=increase:flags=lanczos,crop=${t.size}:${t.size},format=yuva420p`;
-        await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(secs), '-i', input, '-vf', vf, '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(t.q), '-compression_level', '4', '-loop', '0', '-preset', 'default', '-vsync', '0', out], 120000);
-        last = fs.readFileSync(out);
-        if (last.length <= MAX_STICKER) break;
+        // FIX: pehle agar ffmpeg fail hota to out file banti hi nahi thi aur
+        // readFileSync ENOENT par poora loop toot jata tha — agli (halki)
+        // koshish kabhi chalti hi nahi thi, .as seedha fail ho jata tha.
+        // Ab fail wali koshish chhodo, agli try karo; sab fail hon to saaf error.
+        try {
+            const vf = fit
+                ? `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${t.size}:${t.size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`
+                : `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=increase:flags=lanczos,crop=${t.size}:${t.size},format=yuva420p`;
+            await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(secs), '-i', input, '-vf', vf, '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(t.q), '-compression_level', '4', '-loop', '0', '-preset', 'default', '-vsync', '0', out], 120000);
+            if (!fs.existsSync(out)) continue;
+            last = fs.readFileSync(out);
+            if (last.length <= MAX_STICKER) break;
+        } catch (e) { console.warn('[AUDIOSTICKER] sticker try failed:', e && e.message); continue; }
     }
+    if (!last) {
+        // Aakhri koshish: bilkul sada conversion (bina crop/pad ke) — kabhi kabhi filter hi fail hota hai.
+        try {
+            await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(secs), '-i', input, '-vf', 'fps=10,scale=512:512,format=yuva420p', '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', '30', '-loop', '0', out], 120000);
+            if (fs.existsSync(out)) last = fs.readFileSync(out);
+        } catch (e) { console.warn('[AUDIOSTICKER] sticker plain try failed:', e && e.message); }
+    }
+    if (!last) throw new Error('Sticker ban nahi saka (ffmpeg fail). Video chhoti karke dobara try karo.');
     return addExif(last);
 }
 
