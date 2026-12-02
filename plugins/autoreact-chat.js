@@ -52,9 +52,10 @@ async function maybeAutoReact(conn, mek, info = {}) {
         lastReact.set(from, now);
         if (lastReact.size > 500) lastReact.delete(lastReact.keys().next().value);
 
-        await sleep(700 + Math.floor(Math.random() * 1800));
+        await sleep(400 + Math.floor(Math.random() * 1100));
         const emoji = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
         await conn.sendMessage(from, { react: { text: emoji, key: mek.key } });
+        try { (global.ahmadLog || console.log)(`[AUTOREACT] ${emoji} -> ${from}`, 'info'); } catch (_) {}
     } catch (e) {
         console.warn('[AUTOREACT]', e && e.message);
     }
@@ -72,7 +73,10 @@ cmd({
     const a0 = String(args[0] || '').toLowerCase();
 
     if (a0 === 'on' || a0 === 'true') {
-        return setOn(conn, true) ? reply('✅ *AutoReact ON*\nAb har message par random emoji react hoga.') : reply('❌ Setting save nahi hui.');
+        if (!setOn(conn, true)) return reply('❌ Setting save nahi hui.');
+        // Foran ek test react taake owner ko dikhe ke autoreact chal raha hai.
+        try { await conn.sendMessage(mek.key.remoteJid, { react: { text: '❤️', key: mek.key } }); } catch (_) {}
+        return reply('✅ *AutoReact ON*\nAb har message par random emoji react hoga.');
     }
     if (a0 === 'off' || a0 === 'false') {
         return setOn(conn, false) ? reply('✅ *AutoReact OFF*') : reply('❌ Setting save nahi hui.');
