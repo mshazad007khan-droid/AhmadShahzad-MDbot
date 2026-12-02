@@ -1666,6 +1666,17 @@ router.get('/api/health', (req, res) => {
     res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, timestamp: new Date().toISOString() });
 });
 
+// /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
+// Site Vercel proxy se /api/commands aur direct fallback se /commands dono par aati hai.
+const commandsInfo = (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        res.json({ ok: true, commands: events.commands.length, patterns: events.commandMap.size, aliases: events.aliasMap.size, timestamp: new Date().toISOString() });
+    } catch (e) { res.status(500).json({ ok: false, error: 'commands unavailable' }); }
+};
+router.get('/api/commands', commandsInfo);
+router.get('/commands', commandsInfo);
+
 router.get('/api/diag', (req, res) => {
     res.set('Cache-Control', 'no-store');
     const mem = process.memoryUsage();
