@@ -35,11 +35,10 @@ cmd({
         await reply('🔎 Drama search ho raha hai, please wait…');
         let video = null;
         for (const q of [`${query} full episode`, query, `${query} drama`]) {
-            try {
-                const search = await yts(q);
-                const vids = search.videos || [];
-                video = vids.find(item => Number(item.seconds) >= 900) || vids.find(item => Number(item.seconds) >= 420);
-            } catch (_) { /* agla query */ }
+            // searchYouTube: yt-search 15s timeout, fail ho to yt-dlp search (cookies ke saath).
+            // Pehle bare yts() hang ho kar command rok deta tha.
+            const vids = await mediaDl.searchYouTube(q);
+            video = vids.find(item => Number(item.seconds) >= 900) || vids.find(item => Number(item.seconds) >= 420);
             if (video) break;
         }
         if (!video) return reply('❌ Is naam ka suitable drama nahi mila. Naam thoda badal kar likho (jaise: Ertugrul episode 1).');

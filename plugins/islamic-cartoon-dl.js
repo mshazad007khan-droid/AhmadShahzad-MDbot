@@ -67,18 +67,20 @@ cmd({
     }
 
     try {
-        const yts = require('yt-search');
         const searchQuery = query.startsWith('http') ? query : `${query} Islamic cartoon full episode`;
         let candidates = [];
         if (query.startsWith('http')) {
             // For supplied links, find metadata through YouTube search when possible.
             const idMatch = query.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/))([a-zA-Z0-9_-]{11})/);
             if (!idMatch) return ctx.reply('❌ YouTube link sahi nahi lag raha. Cartoon ka naam likh kar try karo.');
-            const result = await yts({ videoId: idMatch[1] });
-            if (result && result.videoId) candidates = [result];
+            // videoId lookup bhi timeout ke saath — pehle bare yts() hang ho jata tha.
+            try {
+                const yts = require('yt-search');
+                const result = await Promise.race([yts({ videoId: idMatch[1] }), new Promise((_, rej) => setTimeout(() => rej(new Error('SEARCH_TIMEOUT')), 15000))]);
+                if (result && result.videoId) candidates = [result];
+            } catch (_) {}
         } else {
-            const result = await yts(searchQuery);
-            candidates = result?.videos || [];
+            candidates = await mediaDl.searchYouTube(searchQuery);
         }
         const durationSeconds = (v) => {
             if (typeof v.seconds === 'number') return v.seconds;
@@ -187,8 +189,7 @@ cmd({
         if (query.startsWith('http')) {
             videoUrl = query;
         } else {
-            const yts = require('yt-search');
-            const { videos } = await yts(`${query} naat`);
+            const videos = await mediaDl.searchYouTube(`${query} naat`);
             if (!videos?.length) return ctx.reply('❌ Naat nahi mili!');
             videoUrl = videos[0].url;
             videoTitle = videos[0].title;
@@ -253,8 +254,7 @@ cmd({
         if (query.startsWith('http')) {
             videoUrl = query;
         } else {
-            const yts = require('yt-search');
-            const { videos } = await yts(`${query} islamic`);
+            const videos = await mediaDl.searchYouTube(`${query} islamic`);
             if (!videos?.length) return ctx.reply('❌ Koi video nahi mili!');
             videoUrl = videos[0].url;
             videoTitle = videos[0].title;
@@ -300,8 +300,7 @@ cmd({
 }, async (conn, mek, m, ctx) => {
     const query = (ctx.q || '').trim() || 'Prophet Muhammad';
     try {
-        const yts = require('yt-search');
-        const { videos } = await yts(`${query} prophet story islamic cartoon`);
+        const videos = await mediaDl.searchYouTube(`${query} prophet story islamic cartoon`);
         if (!videos?.length) return ctx.reply('❌ Nahi mili!');
 
         const vid = videos[0];

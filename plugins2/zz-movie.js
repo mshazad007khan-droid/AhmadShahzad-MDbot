@@ -130,7 +130,7 @@ cmd({
     let list = [];
     try { list = await movieDl.searchArchive(name, 8); } catch (_) {}
     let yt = [];
-    try { const r = await yts(`${name} full movie`); yt = (r.videos || []).filter(v => v.seconds >= 40 * 60).slice(0, 4); } catch (_) {}
+    try { yt = (await mediaDl.searchYouTube(`${name} full movie`)).filter(v => v.seconds >= 40 * 60).slice(0, 4); } catch (_) {}
     if (!list.length && !yt.length) return ctx.reply(`❌ *${name}* naam ki koi free movie nahi mili. Spelling check karo ya doosra naam try karo.`);
     const rows = [];
     list.forEach((x, i) => rows.push(`${i + 1}. ${x.title}${x.year ? ` (${x.year})` : ''}`));

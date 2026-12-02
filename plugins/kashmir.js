@@ -147,13 +147,14 @@ cmd({
 // ═════════════ 4) KSONG / KVIDEOSONG ═════════════
 const SONG_Q = ['kashmiri song', 'kashmiri sad song', 'kashmir song', 'kashmiri romantic song', 'kashmiri folk song', 'kashmiri naat', 'wadiyan kashmir song', 'kashmiri new song', 'kashmiri wedding song', 'kashmiri rubab song'];
 async function pickSong(chat, kind) {
-    const yts = require('yt-search');
+    const mediaDl = require('../lib/media-dl');
     const seen = seenIn(chat, kind);
     let pool = [], ids = new Set();
     for (const q of [...SONG_Q].sort(() => Math.random() - 0.5).slice(0, 3)) {
         try {
-            const r = await yts(q);
-            for (const v of r.videos || []) if (!ids.has(v.videoId) && v.seconds >= 90 && v.seconds <= 720) { ids.add(v.videoId); pool.push(v); }
+            // searchYouTube: yt-search 15s timeout, fail ho to yt-dlp search (cookies ke saath).
+            const videos = await mediaDl.searchYouTube(q);
+            for (const v of videos || []) if (!ids.has(v.videoId) && v.seconds >= 90 && v.seconds <= 720) { ids.add(v.videoId); pool.push(v); }
         } catch (e) { console.warn('[KSONG] search:', e.message); }
     }
     if (!pool.length) return null;
