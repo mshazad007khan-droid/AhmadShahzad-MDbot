@@ -52,7 +52,7 @@ function flushCredsToDb(n) {
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
-const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj)
+const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
 const HB = require('./lib/instance-heartbeat');   // PAIR4-B/P3: cross-instance heartbeat (doosra bot process pakdo)
@@ -466,6 +466,7 @@ async function dropSocketAndWait(n, timeoutMs = 3000) {
 const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
+const count403 = new Map();         // number -> lagatar 403 closes (PAIR5: 403-loop backoff, 8 par needsRepair)
 const selfhealAttachFailed = new Set();   // numbers jinke selfheal attach fail hua (keeper check, fix 16)
 
 // ===========================================================
@@ -905,7 +906,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -1061,12 +1062,19 @@ function setupAutoRestart(socket, number) {
                 pairCodeCooldown.delete(sanitizedNumber);
                 ahmadLog(`Session ${sanitizedNumber}: 405 (client too old) pairing ke doran — WA version cache saaf, agla code request live version lega`, 'error');
             }
-            // PAIR3-C: 428 par bhi version cache saaf karo — stale WA version
-            // socket ko 405 ki bajaye 428 se bhi gira sakta hai (Baileys: plain
-            // WS close = 428), to agla code wahi purani version se dobara na mare.
+            // PAIR5: 428 ka matlab sirf "WS band hua" hai — asal wajah WS close code
+            // batata hai (1006 = TCP bina close frame ke mara: server ne pairing hello
+            // ke foran baad connection girayi ya network path ne toda; 1000 = clean
+            // close). Version is mein zimmedar NAHI — pairing socket ne LIVE version se
+            // hello bheja tha aur maujooda sessions usi version par chal rahe hain — is
+            // liye cache saaf karna sirf ehtiyat hai, ilaaj nahi. Asal ilaaj settle check
+            // hai (ahmadPair): mara hua code user ko kabhi nahi milta.
+            // WS close code raw ws listener likhta hai (global.__wsCloses) — yahan se padho.
+            const _wsClose428 = (global.__wsCloses || []).filter(e => e.n === sanitizedNumber).slice(-1)[0];
+            const _wsCode428 = _wsClose428 && _wsClose428.code !== undefined && _wsClose428.code !== null ? _wsClose428.code : '?';
             if (statusCode === 428) {
                 waVersionCache = { at: 0, version: null, src: '' };
-                ahmadLog(`Session ${sanitizedNumber}: 428 pairing ke doran — WA version cache saaf, agla code request live version lega`, 'error');
+                ahmadLog(`Session ${sanitizedNumber}: 428 pairing ke doran (WS close ${_wsCode428}) — server/path ne pairing hello ke baad connection band kar di; WA version cache ehtiyatan saaf, agla code request live version lega`, 'error');
             }
             // PAIR3-C: lagatar pairing failures gino (tez-retry antispam guard);
             // 401 branch bhi recordPairFailure karta hai.
@@ -1074,7 +1082,9 @@ function setupAutoRestart(socket, number) {
             // PAIR2: band hone ki wajah record karo (code + message) — warna
             // ahmadPair ka retry loop mara hua socket par andha dhund koshish karta
             // rehta hai aur user ko sirf "Connection Closed" milta hai.
-            recordPairClose(sanitizedNumber, statusCode, errorMessage);
+            // PAIR5: WS close code bhi saath likho (1006 = server/path ne TCP girayi).
+            // WS entry na mile to sirf asal message likho ("WS ?" se warning kharab hoti hai).
+            recordPairClose(sanitizedNumber, statusCode, _wsCode428 !== '?' ? `WS ${_wsCode428} — ${errorMessage || ''}`.trim() : (errorMessage || ''));
             // PAIR3-B6: 401/405 branches mara hua code + 20s cooldown saaf karte
             // hain — 428 jaisi bandish par bhi karo, warna retry 20s tak 429 khata
             // hai jabke code pehle hi mar chuka hota hai.
@@ -1113,9 +1123,25 @@ function setupAutoRestart(socket, number) {
 
         // 4) Banned / forbidden -> aksar temporary (rate-limit) hota hai; 1 ghanta stall deta tha (3-4 ghante tak band).
         // Ab 5 minute mein retry — session delete nahi hoti, sirf dobara connect ki koshish hoti hai.
+        // PAIR5-403: kuch sessions par 403 HAMESHA aata hai (923184493006 — 18:15 se 18:25 tak
+        // har 5 min 403). Hamesha 300s retry karte rehna sirf reconnect storm + rate-limit
+        // banata hai. Lagatar 403s par backoff badhao (5m -> 15m -> 30m -> 1h) aur 8 lagatar
+        // ke baad diag mein needsRepair lagao — session DELETE nahi hoti, sirf retry 1 ghante
+        // par aa jata hai; 'open' par counter + flag saaf ho jate hain.
         if (statusCode === 403) {
-            blockedUntil.set(sanitizedNumber, Date.now() + 300000);
-            return scheduleReconnect(sanitizedNumber, 300000, 'forbidden (403)');
+            const c403 = (count403.get(sanitizedNumber) || 0) + 1;
+            count403.set(sanitizedNumber, c403);
+            const wait403 = pair403BackoffMs(c403);
+            if (c403 >= PAIR403_REPAIR_AFTER) {
+                if (!global.__needsRepair) global.__needsRepair = {};
+                if (!global.__needsRepair[sanitizedNumber]) global.__needsRepair[sanitizedNumber] = { reason: '403', count: c403, since: new Date().toISOString() };
+                else global.__needsRepair[sanitizedNumber].count = c403;
+                ahmadLog(`Session ${sanitizedNumber}: 403 lagatar ${c403} baar — reconnect 1 ghante par rok diya (session delete NAHI hui). Dobara pair karna ho to user khud .pair/code se fresh pairing kare.`, 'error');
+            } else if (c403 > 2) {
+                ahmadLog(`Session ${sanitizedNumber}: 403 lagatar ${c403} baar — backoff ${Math.round(wait403 / 60000)} min tak badha diya`, 'warning');
+            }
+            blockedUntil.set(sanitizedNumber, Date.now() + wait403);
+            return scheduleReconnect(sanitizedNumber, wait403, 'forbidden (403)');
         }
 
         // 4b) 411 multideviceMismatch / 500 badSession aksar PERMANENT hote hain — hamesha retry sirf
@@ -1582,6 +1608,19 @@ async function ahmadPair(number, res = null) {
                 const got = await requestPairingCodeWithDeadline(conn, sanitizedNumber, {
                     log: ahmadLog, activeSockets, customCode: buildCustomPairCode,
                 });
+                // PAIR5-SETTLE: code milna != server ne pairing mani. Baileys
+                // requestPairingCode sirf hello IQ bhej kar code wapas karta hai — server
+                // usi second TCP gira de (428, WS 1006 — 923452897557, 18:09:39: code mila
+                // aur usi second 428) to user ko mara hua code milta hai aur phone "number
+                // ya code galat" kehta hai. Is liye code dene se PEHLE socket ke zinda
+                // rehne ka thora intezar karo (default 4s); mar jaye to mara hua code
+                // kabhi cache/send mat karo — saaf error do, taake website dobara fresh
+                // koshish kare (wo 500 par direct retry karti hai). Normal pairing par
+                // sirf ~4s ki der hoti hai; fail par user ko dead code nahi milta.
+                const settled = await waitPairSocketSettled(conn, activeSockets, sanitizedNumber, PAIR_SETTLE_MS);
+                if (!settled.alive) {
+                    throw new Error(`Pairing socket code milne ke ${Math.round(settled.afterMs / 1000)}s baad band ho gaya (${settled.why}) — WhatsApp ne pairing connection foran band kar di. Mara hua code nahi de raha — thori der baad dobara code lo.`);
+                }
                 let code = got.code;
                 ahmadLog(`Pairing code ${got.attempts} attempt(s) mein mila (${got.ms}ms)`, 'info');
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // AHMAD SHAHZAD-TECH format
@@ -2154,6 +2193,10 @@ router.get('/api/diag', (req, res) => {
         // FIX 23: cooldowns + counters + keeper/mongo state bhi dikhao
         blockedUntilSec: Object.fromEntries(Array.from(blockedUntil.entries()).map(([n, t]) => [n, Math.max(0, Math.round((t - Date.now()) / 1000))])),
         restartCounts: Object.fromEntries(restartCounts), permFailCounts: Object.fromEntries(permFailCounts),
+        // PAIR5: 403-loop wale sessions (8+ lagatar 403 — retry 1h par, delete nahi hui)
+        // aur lagatar pairing failures (428/401/405 streak) — dobara pair ki zaroorat pehchanne ke liye.
+        needsRepair: (global.__needsRepair || {}),
+        pairFailStreak: (global.__pairFailStreak || {}),
         keeperLastTickSecAgo: keeperLastTickAt ? Math.round((Date.now() - keeperLastTickAt) / 1000) : null,
         mongoReadyState: (() => { try { return require('mongoose').connection.readyState; } catch (_) { return null; } })(),
         lastOpenSecAgo: Object.fromEntries(Array.from(lastOpenAt.entries()).map(([n, t]) => [n, Math.round((Date.now() - t) / 1000)])),
