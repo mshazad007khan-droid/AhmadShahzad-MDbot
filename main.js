@@ -53,6 +53,9 @@ const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj)
+const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
+const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
+const HB = require('./lib/instance-heartbeat');   // PAIR4-B/P3: cross-instance heartbeat (doosra bot process pakdo)
 const { sms } = require('./lib/msg');
 const {
     connectdb,
@@ -418,9 +421,22 @@ function isNumberAlreadyConnected(number) {
     return !!(s && s.user);
 }
 
+// PAIR4-D: dropSocket se girayi gayi ws (number -> { ws, at }) — nayi LOGIN
+// purani ws ke band hone se pehle na jaye, is liye scheduleReconnect ka timer
+// ahmadPair se pehle isi ws par wait karta hai. Sirf ws reference rakhta hai
+// (socket object nahi); 60s se purani entries saaf ho jati hain.
+const lastDroppedWs = new Map();
+
 function dropSocket(n) {
     const s = activeSockets.get(n);
     if (s) {
+        // PAIR4-D: band ki ja rahi ws ko yaad rakho (scheduleReconnect neeche
+        // isi par wait karega). close() fire-and-forget hai — band hone ka
+        // intezar yahan nahi, reconnect se pehle hota hai.
+        if (s.ws) {
+            lastDroppedWs.set(n, { ws: s.ws, at: Date.now() });
+            if (lastDroppedWs.size > 200) { const cut = Date.now() - 60000; for (const [k, v] of lastDroppedWs) if (v.at < cut) lastDroppedWs.delete(k); }
+        }
         try { s.ev.removeAllListeners(); } catch (_) {}
         try { s.ws.close(); } catch (_) {}
     }
@@ -433,6 +449,18 @@ function dropSocket(n) {
     flushCredsToDb(n);   // v12.1: pending creds MongoDB mein likh do
     // v12: is number ka group-metadata cache bhi saaf (disconnect ke baad RAM mein na bachay)
     try { const pre = n + '|'; for (const k of groupMetaCache.keys()) if (k.startsWith(pre)) groupMetaCache.delete(k); } catch (_) {}
+}
+
+// PAIR4-D: dropSocket + purani ws ke band hone ka intezar (close event /
+// readyState, max timeoutMs — hamesha ke liye nahi atakta).
+//   true  = purani ws band ho gayi (ya pehle se band / maujood nahi thi)
+//   false = timeout par bhi band nahi hui (phir bhi aage barho)
+async function dropSocketAndWait(n, timeoutMs = 3000) {
+    const s = activeSockets.get(n);
+    const ws = s && s.ws;
+    dropSocket(n);
+    if (!ws) return true;
+    try { return await waitForWsClosed(ws, timeoutMs); } catch (_) { return false; }
 }
 
 const restartCounts = new Map();
@@ -811,6 +839,23 @@ function scheduleReconnect(number, wait, reason) {
     const t = setTimeout(async () => {
         reconnectTimers.delete(n);
         if (isNumberAlreadyConnected(n)) return;
+        // PAIR4-D: SERIALIZE — dropSocket sirf ws.close() bhejta hai
+        // (fire-and-forget); purani ws ke band hone se pehle nayi LOGIN bhej
+        // di to WhatsApp do concurrent login dekh kar 401 conflict se maar
+        // deta hai (owner ka 16:38:40 wala case). dropSocket ne ws
+        // lastDroppedWs mein rakhi hai — us ke band hone ka intezar karo
+        // (max 3s; pehle se band ho to foran). 30s se purani entry stale hai
+        // (koi aur rasta pehle hi reconnect kar chuka) to use chhodo.
+        // Wait ke doran koi aur socket connect ho jaye to dobara check karo.
+        // Is se selfheal (1.5s), keeper dead-sweep / no-ping (2s) aur
+        // 401-conflict reconnect (PAIR4, working copy mein live) — teeno —
+        // serialize ho jate hain, A/B ke code mein koi tabdeeli nahi chahiye.
+        const _dw = lastDroppedWs.get(n);
+        if (_dw) {
+            lastDroppedWs.delete(n);
+            if (Date.now() - _dw.at < 30000) { try { await waitForWsClosed(_dw.ws, 3000); } catch (_) {} }
+        }
+        if (isNumberAlreadyConnected(n)) return;
         // PAIR3-B4: zinda pairing socket ko timer se mat chhedo — user code dalne
         // wala ho sakta hai. (Pehle timer seedha ahmadPair bulata tha aur wahan
         // ka pre-lock dropSocket live pairing socket maar deta tha — B1 ke saath
@@ -860,7 +905,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -922,42 +967,69 @@ function setupAutoRestart(socket, number) {
                 }
                 return;
             }
+            // PAIR4-CONFLICT: 401 "Stream Errored (conflict)" LIVE session par
+            // LOGOUT NAHI hai — WhatsApp ne is identity ka doosra connection
+            // dekh kar is socket ko giraya hai (duplicate instance, ya isi
+            // process ka doosra socket — dekho PAIR4-H2). 440 (connectionReplaced)
+            // branch jaisa salook karo: backoff + wahi (valid) creds se dobara
+            // connect — session dir / Mongo / settings ko HAATH NA LAGAO.
+            // (Branch 1 ka baaki hissa — asli logout — sirf conflict NA hone
+            // par chalta hai.)
+            if (isConflictClose(statusCode, errorMessage, lastDisconnect && lastDisconnect.error && lastDisconnect.error.data)) {
+                dropSocket(sanitizedNumber);
+                const cC = (count440.get(sanitizedNumber) || 0) + 1;
+                count440.set(sanitizedNumber, cC);
+                const waitC = conflictBackoffMs(cC);
+                if (cC >= 3) {
+                    count440.delete(sanitizedNumber);
+                    ahmadLog(`⚠️ Session ${sanitizedNumber}: 401 conflict lagatar 3 baar — doosri jagah/instance se takrao lagta hai (duplicate deployment ya doosra socket check karo). Session delete NAHI ki — 10 min backoff ke baad dobara connect karunga.`, 'error');
+                } else {
+                    ahmadLog(`Session ${sanitizedNumber}: 401 conflict (Stream Errored) — doosra connection takraya, LOGOUT NAHI. Session delete nahi kar raha, ${Math.round(waitC / 1000)}s backoff ke baad wahi creds se dobara connect karunga.`, 'warning');
+                }
+                blockedUntil.set(sanitizedNumber, Date.now() + waitC);
+                return scheduleReconnect(sanitizedNumber, waitC, 'conflict (401 stream error)');
+            }
+            // PAIR4: asli 401 logout — DELETE NAHI, QUARANTINE. wasEverOpen
+            // delete se PEHLE capture karo (pehle lastOpenAt.delete() backup
+            // ke faisle se pehle chalta tha, is liye backup hamesha
+            // `.suspect.json` mein jata tha jise restore kabhi nahi parhta).
+            const wasEverOpen = lastOpenAt.has(sanitizedNumber);
             { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
             blockedUntil.delete(sanitizedNumber);
             lastOpenAt.delete(sanitizedNumber);   // PAIR-401: logout ke baad purana 'open' record na bache, warna dobara pairing par aaya 401 ghalat tareeqe se logout samjha jayega
             { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); knownPaired.delete(sanitizedNumber); }
             dropSocket(sanitizedNumber);
             restartCounts.delete(sanitizedNumber);
-            await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+            // PAIR4: Mongo Session row DELETE NAHI — sirf ActiveNumber hatao
+            // (keeper dobara auto-connect na kare). Creds row rehti hai; dobara
+            // LOGIN se rokne ke liye `.loggedout-` quarantine hi mark hai
+            // (ahmadPair dekho) — revoked creds se dobara 401 na aaye (R0).
             await removeNumberFromMongoDB(sanitizedNumber).catch(() => {});
             // SESSION FIX: delete karne se pehle creds ka backup SESSION
-            // folder se BAHAR rakho (folder delete hota hai, andar wala
-            // backup bhi mit jata) — agar 401 stale/corrupt creds ki wajah
-            // se aaya ho to backup se recover ho sakta hai.
-            // 401-BACKUP FIX: agar session kabhi open hi nahi hua tha to ye creds shak wali hain
-            // (stale/corrupt) — inhe normal backup naam se mat rakho, warna agli boot par restore
-            // hokar dobara 401 aayega (401 loop). Shak wali ko .suspect naam do — restore path
-            // sirf creds-backup-<n>.json parhta hai, .suspect ko nahi.
-            // 401 backup copy ka result track karo — copy fail ho aur creds file
-            // maujood ho to folder delete rok do (warna session hamesha ke liye jata hai).
+            // folder se BAHAR rakho (quarantine ke baad bhi backup kaam aata
+            // hai) — PAIR4: dest wasEverOpen se tay hota hai (pehle wali
+            // ghalti: lastOpenAt.delete() ke baad check hamesha false tha).
             let backup401Ok = false;
             try {
                 const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json');
                 if (fs.existsSync(cf)) {
-                    const dest = lastOpenAt.has(sanitizedNumber)
-                        ? path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`)
-                        : path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.suspect.json`);
+                    const dest = backupDestFor(SESSION_ROOT, sanitizedNumber, wasEverOpen);
                     fs.copyFileSync(cf, dest);
                     backup401Ok = true;
-                } else { backup401Ok = true; }   // copy karne ko kuch hai hi nahi — delete rokne ki zaroorat nahi
+                } else { backup401Ok = true; }   // copy karne ko kuch hai hi nahi — quarantine phir bhi hogi
             } catch (e) { ahmadLog(`401 backup copy failed for ${sanitizedNumber}: ${e.message}`, 'error'); }
-            if (!backup401Ok) {
-                ahmadLog(`401: creds backup nahi ban saka — session folder ${sanitizedNumber} delete NAHI kar raha (creds mehfooz rakhi hain)`, 'error');
-            } else {
-                await fs.remove(path.join(SESSION_ROOT, `session_${sanitizedNumber}`)).catch(() => {});
-            }
-            await UB.resetAll(sanitizedNumber).catch(() => {});   // v12.2: logout = customize settings bhi reset
-            ahmadLog(`${sanitizedNumber} logged out by user — session removed`, 'info');
+            // PAIR4: folder DELETE nahi — rename `session_<n>.loggedout-<ts>`
+            // (creds.json + .bak mehfooz). Backup fail bhi ho to quarantine
+            // phir bhi karo (pehle backup fail par folder delete rokne ka
+            // faisla tha — ab delete hota hi nahi, is liye rokne ki zaroorat
+            // nahi).
+            const qLogout = quarantineRegisteredSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, 'loggedout');
+            if (qLogout.quarantined) ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par rakhi (${path.basename(qLogout.dest)}), backup ${backup401Ok ? 'mehfooz' : 'NAHI ban saka'}; dobara pair karne par fresh pairing hogi`, 'warning');
+            else ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par NAHI rakhi ja saki (${qLogout.reason || 'unknown'}) — kuch delete nahi hua, haath se check karo`, 'error');
+            // PAIR4: UB.resetAll NAHI — settings quarantine ke saath mehfooz
+            // rehti hain; naya pairing khud reset karta hai (ahmadPair, "naya
+            // pairing = purani settings reset").
+            ahmadLog(`${sanitizedNumber} logged out by user — session quarantined (delete nahi hui)`, 'info');
             return;
         }
 
@@ -1160,8 +1232,30 @@ async function ahmadPair(number, res = null) {
         // hua tha): pehli ka requestPairingCode dead socket par fail hota tha
         // aur dono requests ko koi code nahi milta tha. Lock ke andar ye sirf
         // us waqt chalta hai jab koi doosri koshish nahi chal rahi.
-        if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
-            dropSocket(sanitizedNumber);
+        // PAIR4-H2: ZINDA (handshake mein) socket ko NA girao — uska LOGIN
+        // server par pehle hi accept ho chuka ho sakta hai; doosra socket
+        // kholna WhatsApp ko duplicate lagta hai aur pehli socket ko 401
+        // "Stream Errored (conflict)" se maar deta hai. Sirf MARI hui (ws
+        // band) ya 120s+ se atki socket girao, ya pairing socket (creds abhi
+        // paired nahi — uski koi linked identity nahi, girana mehfooz hai).
+        // Zinda PAIRED handshake par 'connection_in_progress' wapas do.
+        {
+            const _sk = activeSockets.get(sanitizedNumber);
+            if (_sk && !isNumberAlreadyConnected(sanitizedNumber)) {
+                const _wsDead = !_sk.ws || _sk.ws.isClosed === true || _sk.ws.readyState === 3;
+                const _age = Date.now() - (socketCreationTime.get(sanitizedNumber) || 0);
+                const _pairedSock = !!(_sk.authState && isPairedCreds(_sk.authState.creds));
+                // PAIR4-D: gira kar nayi socket banane se pehle purani ws
+                // ke band hone ka intezar karo — warna nayi LOGIN purani ke
+                // saath overlap karke 401 conflict kha sakti hai. (_wsDead ho
+                // to wait foran khatam hota hai; zinda-but-stuck / pairing
+                // socket par hi asal wait lagta hai.)
+                if (_wsDead || _age > 120000 || !_pairedSock) await dropSocketAndWait(sanitizedNumber);
+                else {
+                    if (res && !res.headersSent) return res.json({ status: 'connection_in_progress', message: 'Connection abhi ho raha hai — thora ruk kar dobara try karo.' });
+                    return;
+                }
+            }
         }
 
         let existingSession = await getSessionFromMongoDB(sanitizedNumber);
@@ -1174,6 +1268,20 @@ async function ahmadPair(number, res = null) {
         }
 
         const localCredsPath = path.join(sessionPath, 'creds.json');
+        // PAIR4-LOGOUT-MARK: genuine 401 logout par session dir
+        // `session_<n>.loggedout-<ts>` rename hui hoti hai (delete nahi) aur
+        // Mongo Session row bhi rehti hai — lekin wo creds WhatsApp ne revoke
+        // kar di hain. Inhe dobara LOGIN ke liye istemal karna har baar 401
+        // deta (R0). Jab tak live session dir na ho aur `.loggedout-`
+        // quarantine maujood ho, Mongo wali purani creds ko nazar-andaz karo
+        // — fresh pairing hogi. (Live dir wapas aa jaye — rename kar ke —
+        // to guard lagta hi nahi; dobara live hote hi 'open' par mark saaf
+        // ho jata hai.)
+        const loggedOutMarked = hasLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber);
+        if (existingSession && !fs.existsSync(localCredsPath) && loggedOutMarked) {
+            ahmadLog(`Session ${sanitizedNumber}: pichli baar logout (401) hua tha — Mongo wali purani creds istemal nahi kar raha, fresh pairing hogi (quarantine mehfooz hai)`, 'warning');
+            existingSession = null;
+        }
         let localRegistered = false;
         // FIX 1: backup restore sirf tab hota tha jab creds.json maujood ho — creds.json
         // ghayab ho to .bak / bahar wala backup kabhi try nahi hota tha aur folder
@@ -1203,6 +1311,10 @@ async function ahmadPair(number, res = null) {
                     tryRestoreBackup(path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`), 'bahar wala backup');
                 }
             }
+        } else if (loggedOutMarked) {
+            // PAIR4: logout mark hai — .bak / bahar wala backup bhi REVOKED
+            // creds hain; restore karna dobara LOGIN -> 401 deta. Fresh pairing.
+            ahmadLog(`Session ${sanitizedNumber}: logout mark ki wajah se backup restore nahi kar raha — fresh pairing hogi`, 'warning');
         } else {
             // creds.json ghayab hai — pehle .bak, phir bahar wala backup try karo
             if (!tryRestoreBackup(localCredsPath + '.bak', 'creds.json.bak')) {
@@ -1367,6 +1479,28 @@ async function ahmadPair(number, res = null) {
         setupAutoRestart(conn, number);
         // v13.5: zombie (half-dead) socket pakadna — bot ruk jaye to 1-2 minute mein khud reconnect (pehle 10-15 minute lagte the)
         try { const SH = require('./lib/selfheal'); SH.attach(conn, sanitizedNumber, { log: ahmadLog, reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); } }); selfhealAttachFailed.delete(sanitizedNumber); SH.startMonitors(ahmadLog); } catch (e) { selfhealAttachFailed.add(sanitizedNumber); ahmadLog(`selfheal attach failed: ${e.message} — socket bina ping ke chalega, keeper nazar rakhega`, 'warning'); }
+        // PAIR4-B/P4 (diagnostic, koi behavior change nahi): raw WS close code/reason
+        // record karo — 428 ka matlab sirf "WS band hua" hai; code batata hai kis ne
+        // band kiya: 1000 = server ne clean close frame bheja (WhatsApp ka faisla),
+        // 1006 = TCP bina close frame ke mara (network path / Railway egress).
+        // dropSocket/killall se band ho to ye listener PHIR BHI chalta hai (ws
+        // listeners ev se alag hain) — lekin us surat mein setupAutoRestart ka close
+        // handler NAHI chalta (ev listeners hat jate hain). Is liye dono logs ka
+        // milan batata hai ke close kis taraf se aaya: WS-close log + ev-close log
+        // dono hon = server/path ne band kiya; sirf WS-close log ho = apna code.
+        try {
+            const _ws = conn.ws;
+            if (_ws && typeof _ws.on === 'function') {
+                _ws.on('close', (code, reason) => {
+                    try {
+                        if (!global.__wsCloses) global.__wsCloses = [];
+                        global.__wsCloses.push({ t: new Date().toISOString(), n: sanitizedNumber, code: code === undefined ? null : code, reason: String((reason && reason.toString) ? reason.toString() : (reason || '')).slice(0, 80) });
+                        if (global.__wsCloses.length > 40) global.__wsCloses.shift();
+                        ahmadLog(`WS close for ${sanitizedNumber}: code ${code === undefined ? '?' : code}${reason ? ` (${String((reason && reason.toString) ? reason.toString() : reason).slice(0, 60)})` : ''}`, 'warning');
+                    } catch (_) {}
+                });
+            }
+        } catch (_) {}
 
         conn.decodeJid = jid => {
             if (!jid) return jid;
@@ -2009,6 +2143,14 @@ router.get('/api/diag', (req, res) => {
         sessionSizeMB: Math.round(dirSizeBytes(SESSION_ROOT) / 104857.6) / 10, sessions: sessionSizes,
         volumeFreeMB: (function () { try { const st = fs.statfsSync(SESSION_ROOT); return Math.round(st.bfree * st.bsize / 1048576); } catch (_) { return null; } })(),
         sockets: activeSockets.size, connected: connectedCount(), liveSessions: liveSessionNumbers(), reconnectQueue: reconnectTimers.size,
+        // PAIR4-B: count ke saath KAUNSE numbers queue mein hain bhi dikhao (16:41 diag mein
+        // reconnectQueue 1 tha magar kaunsa number hai, ye pata nahi chal sakta tha).
+        reconnectQueueNumbers: Array.from(reconnectTimers.keys()),
+        // PAIR4-B/P4: raw WS close codes (1000 = server clean close, 1006 = TCP drop).
+        wsCloses: (global.__wsCloses || []).slice(-15),
+        // PAIR4-B/P3: cross-instance heartbeat — doosri live instance dikhe to yahan nazar aaye.
+        instancesSeen: (global.__hbOthers || []),
+        instancesCheckedSecAgo: global.__hbCheckedAt ? Math.round((Date.now() - global.__hbCheckedAt) / 1000) : null,
         // FIX 23: cooldowns + counters + keeper/mongo state bhi dikhao
         blockedUntilSec: Object.fromEntries(Array.from(blockedUntil.entries()).map(([n, t]) => [n, Math.max(0, Math.round((t - Date.now()) / 1000))])),
         restartCounts: Object.fromEntries(restartCounts), permFailCounts: Object.fromEntries(permFailCounts),
@@ -2677,7 +2819,14 @@ async function sessionKeeperTick(label = 'watchdog') {
                     continue;
                 }
                 if (age < 120000) continue;
-                dropSocket(n);                                               // stuck for 2+ minutes -> restart it
+                // PAIR4-D: stuck socket gira kar foran ahmadPair na karo —
+                // pehle purani ws band hone do (max 3s), warna nayi LOGIN
+                // 401 conflict kha sakti hai. (Is path mein yehi wait asal
+                // hai — socket yahan gir chuki hoti hai, is liye ahmadPair ki
+                // B1/H2 yahan kuch nahi karti; wo /code/.pair paths par wait
+                // karti hai jahan socket abhi maujood hoti hai. 10-min pairing
+                // rule aur baaki keeper logic untouched.)
+                await dropSocketAndWait(n);                                  // stuck for 2+ minutes -> restart it
             }
             try {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
@@ -2702,6 +2851,22 @@ async function sessionKeeperTick(label = 'watchdog') {
 setTimeout(() => { sessionKeeperTick('boot'); }, 3000);
 // …then keep watching. Anything registered but offline is brought back.
 setInterval(() => { sessionKeeperTick('watchdog'); }, 60 * 1000);   // v18.1: 90s -> 60s (zombie jaldi pakda jaye)
+
+// PAIR4-B/P3: cross-instance heartbeat — har 60s Mongo mein apni maujoodgi likho;
+// doosri live instance dikhe to zor se log karo + /api/diag (instancesSeen) mein dikhao.
+// Sirf detection hai — koi session/socket nahi chhedta; Mongo down ho to chup-chaap skip.
+setTimeout(() => {
+    HB.beat({ instanceId: INSTANCE_ID, deployment: process.env.RAILWAY_DEPLOYMENT_ID || null, pid: process.pid, bootAt, build: BUILD_TAG, liveCount: liveSessionNumbers().length }).catch(() => {});
+}, 5000);
+setInterval(() => {
+    HB.beat({ instanceId: INSTANCE_ID, deployment: process.env.RAILWAY_DEPLOYMENT_ID || null, pid: process.pid, bootAt, build: BUILD_TAG, liveCount: liveSessionNumbers().length }).then(async (r) => {
+        global.__hbCheckedAt = Date.now();
+        if (!r.ok) { global.__hbOthers = []; return; }
+        const o = await HB.listOthers(INSTANCE_ID, Date.now()).catch(() => ({ ok: false, others: [] }));
+        global.__hbOthers = o.ok ? o.others : [];
+        if (global.__hbOthers.length) ahmadLog(`⚠️ DOOSRI BOT INSTANCE LIVE HAI: ${global.__hbOthers.map(x => `${x.instanceId} (deployment ${x.deployment || '?'}, live ${x.live === null || x.live === undefined ? '?' : x.live})`).join(', ')} — ek hi number par do bots = 401 conflict + pairing 428! Doosri deployment/service band karo`, 'error');
+    }).catch(() => {});
+}, HB.HEARTBEAT_MS);
 
 // 🔁 CHANNEL RE-FOLLOW: user admin-panel wale channel unfollow kar de to bot khud dobara follow kar leta hai.
 // Har REFOLLOW_MINUTES (default 10) mein har connected session ko ek ek karke check/follow karta hai.
