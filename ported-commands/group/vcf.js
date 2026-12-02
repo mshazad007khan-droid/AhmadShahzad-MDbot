@@ -37,17 +37,20 @@ module.exports = {
       const filePath = path.join(tmpdir(), `group_contacts_${Date.now()}.vcf`);
       fs.writeFileSync(filePath, vcard);
 
-      await sock.sendMessage(from, {
-        document: fs.readFileSync(filePath),
-        mimetype: 'text/vcard',
-        fileName: `GroupContacts.vcf`,
-        caption: `╭═══〘 *VCARD EXPORT* 〙═══⊷❍
+      try {
+        await sock.sendMessage(from, {
+          document: fs.readFileSync(filePath),
+          mimetype: 'text/vcard',
+          fileName: `GroupContacts.vcf`,
+          caption: `╭═══〘 *VCARD EXPORT* 〙═══⊷❍
 ┃✯│ 📁 *Group:* ${groupMetadata.subject}
 ┃✯│ 📇 *Contacts:* ${savedCount}/${participants.length}
 ╰══════════════════⊷❍`
-      }, { quoted: msg });
-
-      fs.unlinkSync(filePath);
+        }, { quoted: msg });
+      } finally {
+        // R-4: tmp file finally mein saaf (send throw kare to bhi)
+        try { fs.unlinkSync(filePath); } catch (_) {}
+      }
       await react('✅');
     } catch (err) {
       console.error(err.message);

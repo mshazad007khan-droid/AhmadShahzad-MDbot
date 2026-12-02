@@ -37,7 +37,22 @@ async function getVideo(m, mek) {
         if (!node) return null;
         if (Number(node.fileLength || 0) > MAX_IN) throw new Error('Video bohat badi hai (40MB se chhoti do)');
         const stream = await downloadContentFromMessage(node, kind);
-        const chunks = []; for await (const c of stream) chunks.push(c);
+        const chunks = [];
+        let got = 0;
+        // FIX: fileLength jhootha/missing ho to stream unbounded RAM kha sakta tha — 40 MB par abort + 60s timeout
+        let timer;
+        try {
+            await Promise.race([
+                (async () => {
+                    for await (const c of stream) {
+                        got += c.length;
+                        if (got > MAX_IN) { try { stream.destroy(); } catch (_) {} throw new Error('Video bohat badi hai (40MB se chhoti do)'); }
+                        chunks.push(c);
+                    }
+                })(),
+                new Promise((_, reject) => { timer = setTimeout(() => { try { stream.destroy(new Error('TIMEOUT')); } catch (_) {} reject(new Error('TIMEOUT')); }, 60000); })
+            ]);
+        } finally { clearTimeout(timer); }
         return Buffer.concat(chunks);
     };
     if (m && m.quoted && m.quoted.message) { const r = await tryMsg(m.quoted.message); if (r) return r; }
@@ -88,8 +103,10 @@ async function makeSticker(input, dir, secs, fit) {
                 : `fps=${t.fps},scale=${t.size}:${t.size}:force_original_aspect_ratio=increase:flags=lanczos,crop=${t.size}:${t.size},format=yuva420p`;
             await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(secs), '-i', input, '-vf', vf, '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(t.q), '-compression_level', '4', '-loop', '0', '-preset', 'default', '-vsync', '0', out], 120000);
             if (!fs.existsSync(out)) continue;
-            last = fs.readFileSync(out);
-            if (last.length <= MAX_STICKER) break;
+            // FIX: sirf limit ke andar wala result rakho — oversized try ke baad baqi tries
+            // fail hon to pehle wala oversized sticker wapas na jaye
+            const buf = fs.readFileSync(out);
+            if (buf.length <= MAX_STICKER) { last = buf; break; }
         } catch (e) { console.warn('[AUDIOSTICKER] sticker try failed:', e && e.message); continue; }
     }
     if (!last) {

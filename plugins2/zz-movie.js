@@ -227,7 +227,8 @@ cmd({
             }
         }
         if (!dl && yt) {
-            const y = await mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES });
+            // FIX: lambi download par 15 min overall timeout
+            const y = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
             dl = y; size = y.size; filePath = y.path;
         }
         if (!dl) throw new Error('NO_FILE');

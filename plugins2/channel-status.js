@@ -50,12 +50,12 @@ cmd({
 
         if (imgMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: imgMsg, mtype: 'imageMessage' }, `./tmp/chstat_${Date.now()}`);
-            await conn.sendMessage(jid, { image: { url: filePath }, caption: text || '📢 Channel Update' });
-            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+            try { await conn.sendMessage(jid, { image: { url: filePath }, caption: text || '📢 Channel Update' }); }
+            finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         } else if (vidMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: vidMsg, mtype: 'videoMessage' }, `./tmp/chstat_${Date.now()}`);
-            await conn.sendMessage(jid, { video: { url: filePath }, caption: text || '📢 Channel Update' });
-            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+            try { await conn.sendMessage(jid, { video: { url: filePath }, caption: text || '📢 Channel Update' }); }
+            finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         } else {
             await conn.sendMessage(jid, { text });
         }
@@ -95,8 +95,8 @@ cmd({
             { msg: imgMsg, mtype: 'imageMessage' },
             `./tmp/chstatimg_${Date.now()}`
         );
-        await conn.sendMessage(jid, { image: { url: filePath }, caption });
-        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+        try { await conn.sendMessage(jid, { image: { url: filePath }, caption }); }
+        finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         return ctx.reply(`✅ Image status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -132,8 +132,8 @@ cmd({
             { msg: vidMsg, mtype: 'videoMessage' },
             `./tmp/chstatvid_${Date.now()}`
         );
-        await conn.sendMessage(jid, { video: { url: filePath }, caption });
-        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+        try { await conn.sendMessage(jid, { video: { url: filePath }, caption }); }
+        finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         return ctx.reply(`✅ Video status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -167,16 +167,17 @@ cmd({
             { msg: imgMsg, mtype: 'imageMessage' },
             `./tmp/stk_${Date.now()}`
         );
-        const { Sticker, StickerTypes } = require('wa-sticker-formatter');
-        const sticker = new Sticker(filePath, {
-            pack: config.BOT_NAME,
-            author: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃',
-            type: StickerTypes.FULL,
-            quality: 80
-        });
-        const buffer = await sticker.toBuffer();
-        await conn.sendMessage(jid, { sticker: buffer });
-        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+        try {
+            const { Sticker, StickerTypes } = require('wa-sticker-formatter');
+            const sticker = new Sticker(filePath, {
+                pack: config.BOT_NAME,
+                author: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃',
+                type: StickerTypes.FULL,
+                quality: 80
+            });
+            const buffer = await sticker.toBuffer();
+            await conn.sendMessage(jid, { sticker: buffer });
+        } finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         return ctx.reply(`✅ Sticker post!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);

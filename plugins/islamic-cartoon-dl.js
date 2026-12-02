@@ -131,7 +131,8 @@ cmd({
         }
 
         // FULL episode, local yt-dlp only (no preview-limited API) — saved to a file, then sent
-        const dl = await mediaDl.downloadFullVideoFile(chosen.url, { maxBytes: 250 * 1024 * 1024 });
+        // FIX: lambi download par 15 min overall timeout
+        const dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(chosen.url, { maxBytes: 250 * 1024 * 1024 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
         try {
             const got = Math.round(dl.duration || 0);
             // if the file is much shorter than the real episode, don't pretend it is full
@@ -205,7 +206,8 @@ cmd({
             caption: `🎵 *${videoTitle || query}*\n⬇️ Downloading naat...`
         }, { quoted: mek });
 
-        const data = await downloadWithRetry(videoUrl, '360');
+        // FIX: download par 180s overall budget (retry loop ~366s tak latka rehta tha)
+        const data = await mediaDl.withTimeout(downloadWithRetry(videoUrl, '360'), 180000, 'DOWNLOAD_TIMEOUT');
 
         await conn.sendMessage(ctx.from, {
             video: data.buffer || { url: data.downloadUrl },
@@ -270,7 +272,8 @@ cmd({
             caption: `🎥 *${videoTitle || query}*\n⬇️ Downloading...`
         }, { quoted: mek });
 
-        const data = await downloadWithRetry(videoUrl, '360');
+        // FIX: download par 180s overall budget
+        const data = await mediaDl.withTimeout(downloadWithRetry(videoUrl, '360'), 180000, 'DOWNLOAD_TIMEOUT');
 
         await conn.sendMessage(ctx.from, {
             video: data.buffer || { url: data.downloadUrl },
@@ -309,7 +312,8 @@ cmd({
             caption: `📚 *${vid.title}*\n⬇️ Downloading...`
         }, { quoted: mek });
 
-        const data = await downloadWithRetry(vid.url, '360');
+        // FIX: download par 180s overall budget
+        const data = await mediaDl.withTimeout(downloadWithRetry(vid.url, '360'), 180000, 'DOWNLOAD_TIMEOUT');
 
         await conn.sendMessage(ctx.from, {
             video: data.buffer || { url: data.downloadUrl },

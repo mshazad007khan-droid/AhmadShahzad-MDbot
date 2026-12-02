@@ -9,6 +9,9 @@
 const fs = require('fs');
 const path = require('path');
 
+// FIX 38: ./tmp kabhi create nahi hota tha — boot me bana do (pehle se ho to harmless)
+try { fs.mkdirSync(path.join(__dirname, 'tmp'), { recursive: true }); } catch (e) { console.log('⚠️ ./tmp create failed:', e.message); }
+
 const envVol = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
 let vol = envVol;
 let volFallback = false;
@@ -18,33 +21,20 @@ if (!vol) {
 if (vol) {
     if (!process.env.DATA_DIR) process.env.DATA_DIR = path.join(vol, 'db');
     if (!process.env.SESSION_DIR) process.env.SESSION_DIR = path.join(vol, 'session');
-    try { fs.mkdirSync(process.env.DATA_DIR, { recursive: true }); } catch (_) {}
-    try { fs.mkdirSync(process.env.SESSION_DIR, { recursive: true }); } catch (_) {}
+    try { fs.mkdirSync(process.env.DATA_DIR, { recursive: true }); } catch (e) { console.log('⚠️ DATA_DIR mkdir failed:', e.message); }
+    try { fs.mkdirSync(process.env.SESSION_DIR, { recursive: true }); } catch (e) { console.log('⚠️ SESSION_DIR mkdir failed:', e.message); }
 
-    // FREE VOLUME FIX: start par hi purani view-once cache saaf kar do — volume full ho to
-    // bot start hote hi jagah khali ho jaye. .vv sirf 6 ghante peeche dhoondta hai, is liye
-    // 6 ghante se purani, ya 30 files / 80 MB se zyada cache delete karna safe hai.
-    // Session (SESSION_DIR) ko haath nahi lagate — wo delete hui to dobara pair karna padega.
+    // FIX 13: volume verify — marker file likh kar dobara parho; fail ho to zor se log karo.
+    // DATA_DIR/SESSION_DIR fail hone par bhi nahi badalte, sirf warn karte hain.
     try {
-        const voDir = path.join(process.env.DATA_DIR, 'vo-cache');
-        if (fs.existsSync(voDir)) {
-            const now = Date.now(), maxAge = 6 * 60 * 60 * 1000, maxItems = 30, maxBytes = 80 * 1024 * 1024;
-            const files = fs.readdirSync(voDir).filter(f => f.endsWith('.json')).map(f => {
-                const base = f.replace('.json', ''); let t = 0, size = 0;
-                try { t = fs.statSync(path.join(voDir, f)).mtimeMs; } catch (_) {}
-                try { size = fs.statSync(path.join(voDir, base + '.bin')).size; } catch (_) {}
-                return { base, t, size };
-            }).sort((a, b) => a.t - b.t);
-            let total = files.reduce((s, x) => s + x.size, 0), freed = 0;
-            while (files.length) {
-                const x = files[0];
-                if (files.length <= maxItems && total <= maxBytes && now - x.t <= maxAge) break;
-                files.shift(); total -= x.size; freed += x.size;
-                for (const e of ['.json', '.bin']) { try { fs.rmSync(path.join(voDir, x.base + e)); } catch (_) {} }
-            }
-            if (freed > 0) console.log(`🧹 vo-cache saaf: ${Math.round(freed / 1024 / 1024 * 10) / 10} MB khali (Free volume 0.5 GB)`);
-        }
-    } catch (_) {}
+        const marker = path.join(vol, '.ahmad-volume-check');
+        fs.writeFileSync(marker, String(Date.now()));
+        const back = fs.readFileSync(marker, 'utf8');
+        if (!back) throw new Error('marker read back empty');
+        console.log(`💾 Volume verify OK: ${vol}`);
+    } catch (e) {
+        console.log(`⚠️ VOLUME VERIFY FAILED: ${vol} par marker file likh/parh nahi sakay (${e.message}) — volume read-only ya mount kharab ho sakta hai! Sessions save nahi hongi.`);
+    }
 
     // Agar volume /app/data par laga hai to wo image ki data/ (banner, connect.mp4, menu-voice, bgmusic...) chhupa deta hai.
     // Dockerfile ne uski copy /app/data_default mein rakhi hai — jo file volume mein nahi hai wo wapas copy kar do (overwrite nahi).
@@ -79,6 +69,39 @@ if (vol) {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }
 
+// FREE VOLUME FIX (fix 8): vo-cache prune `if (vol)` se bahar nikala — DATA_DIR jo bhi ho, prune chale.
+// Session (SESSION_DIR) ko haath nahi lagate — wo delete hui to dobara pair karna padega.
+// Free < 50 MB ho to aggressive prune (1h / 10 files / 20 MB).
+try {
+    const pruneDataDir = process.env.DATA_DIR || path.join(__dirname, 'data', 'db');
+    const voDir = path.join(pruneDataDir, 'vo-cache');
+    let maxAge = 6 * 60 * 60 * 1000, maxItems = 30, maxBytes = 80 * 1024 * 1024;
+    try {
+        if (typeof fs.statfsSync === 'function') {
+            const st = fs.statfsSync(pruneDataDir);
+            const freeMB = Math.round(st.bfree * st.bsize / 1048576);
+            if (freeMB < 50) { maxAge = 60 * 60 * 1000; maxItems = 10; maxBytes = 20 * 1024 * 1024; console.log(`⚠️ Volume free sirf ${freeMB} MB — vo-cache aggressive prune (1h / 10 files / 20 MB)`); }
+        }
+    } catch (_) {}
+    if (fs.existsSync(voDir)) {
+        const now = Date.now();
+        const files = fs.readdirSync(voDir).filter(f => f.endsWith('.json')).map(f => {
+            const base = f.replace('.json', ''); let t = 0, size = 0;
+            try { t = fs.statSync(path.join(voDir, f)).mtimeMs; } catch (_) {}
+            try { size = fs.statSync(path.join(voDir, base + '.bin')).size; } catch (_) {}
+            return { base, t, size };
+        }).sort((a, b) => a.t - b.t);
+        let total = files.reduce((s, x) => s + x.size, 0), freed = 0;
+        while (files.length) {
+            const x = files[0];
+            if (files.length <= maxItems && total <= maxBytes && now - x.t <= maxAge) break;
+            files.shift(); total -= x.size; freed += x.size;
+            for (const e of ['.json', '.bin']) { try { fs.rmSync(path.join(voDir, x.base + e)); } catch (_) {} }
+        }
+        if (freed > 0) console.log(`🧹 vo-cache saaf: ${Math.round(freed / 1024 / 1024 * 10) / 10} MB khali (Free volume 0.5 GB)`);
+    }
+} catch (_) {}
+
 // DISK AUDIT 2026-12-02 (R-4 + crash leftovers): crash ke baad bache tmp dirs (ahmad-dl-*,
 // ahmad-full-*, ahmad-vc-* ...) ka koi sweeper nahi tha — /tmp (container overlay) mein rehte
 // the, aur ./tmp (chstat_/gcstat_/stk_) ki files kabhi delete nahi hoti thin. Boot par purane
@@ -89,8 +112,11 @@ if (vol) {
             const os = require('os');
             const now = Date.now();
             for (const [dir, prefixes, maxAge] of [
-                [os.tmpdir(), ['ahmad-'], 2 * 60 * 60 * 1000],
-                [path.join(__dirname, 'tmp'), ['chstat_', 'chstatimg_', 'chstatvid_', 'stk_', 'gcstat_'], 60 * 60 * 1000],
+                // FIX 37: os.tmpdir() sweep sirf 'ahmad-' tak mehdood tha — ye prefixes bhi sweep karo
+                [os.tmpdir(), ['ahmad-', 'chf-', 'sv-', 'rs-', 'ame_', 'asx_', 'vc_', 'ufpp-', 'gif_', 'v10_', 'rd-', 'hls_', 'site_', 'MDBOT_Vision_', 'group_contacts_', 'AHMAD SHAHZAD-tts-', 'ahmadshahzad-md-temp'], 2 * 60 * 60 * 1000],
+                // os.tmpdir()/ahmadshahzad-md-temp dir ke andar 2h+ purani files bhi saaf karo ('' = sab match)
+                [path.join(os.tmpdir(), 'ahmadshahzad-md-temp'), [''], 2 * 60 * 60 * 1000],
+                [path.join(__dirname, 'tmp'), ['chstat_', 'chstatimg_', 'chstatvid_', 'stk_', 'gcstat_', 'allpp_', 'stkp_', 'blur_', 'blurout_', 'sepia_', 'sepiaout_', 'flip_', 'flipout_'], 60 * 60 * 1000],
             ]) {
                 if (!fs.existsSync(dir)) continue;
                 for (const name of fs.readdirSync(dir)) {

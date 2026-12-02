@@ -435,6 +435,8 @@ function dropSocket(n) {
 
 const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
+const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
+const selfhealAttachFailed = new Set();   // numbers jinke selfheal attach fail hua (keeper check, fix 16)
 
 // ===========================================================
 // SPEED & SAFETY HELPERS
@@ -553,7 +555,7 @@ async function getWaVersion() {
     const tries = [
         ['fetchLatestWaWebVersion', async () => { if (typeof fetchLatestWaWebVersion !== 'function') throw new Error('not exported'); const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }); if (r && r.isLatest === false) throw new Error('stale/bundled: ' + (r.error && r.error.message || '')); return r && r.version; }],
         ['sw.js direct', fetchWaVersionDirect],
-        ['fetchLatestBaileysVersion', async () => { const r = await fetchLatestBaileysVersion(); if (r && r.isLatest === false) throw new Error('stale'); return r && r.version; }],
+        ['fetchLatestBaileysVersion', async () => { const p = fetchLatestBaileysVersion(); p.catch(() => {}); const r = await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('fetchLatestBaileysVersion timeout (10s)')), 10000))]); if (r && r.isLatest === false) throw new Error('stale'); return r && r.version; }],
     ];
     for (const [name, fn] of tries) {
         try {
@@ -730,7 +732,7 @@ async function resetNumberSession(n) {
     const t = reconnectTimers.get(n); if (t) { clearTimeout(t); reconnectTimers.delete(n); }
     { const t = credsTimers.get(n); if (t) clearTimeout(t); credsTimers.delete(n); credsLatest.delete(n); knownPaired.delete(n); credsChain.delete(n); }
     dropSocket(n);   // (pehle cache saaf, warna flush purani creds MongoDB mein wapas likh deta)
-    restartCounts.delete(n); blockedUntil.delete(n);
+    restartCounts.delete(n); blockedUntil.delete(n); lastOpenAt.delete(n);
     global['ahmad_lock_' + n] = false;
     await deleteSessionFromMongoDB(n).catch(() => {});
     await removeNumberFromMongoDB(n).catch(() => {});
@@ -780,11 +782,12 @@ function setupAutoRestart(socket, number) {
     const sanitizedNumber = number.replace(/[^0-9]/g, '');
 
     socket.ev.on('connection.update', async (update) => {
+      try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
         if (connection !== 'close') return;
 
-        const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
+        const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
         const errorMessage = lastDisconnect && lastDisconnect.error && lastDisconnect.error.message;
         ahmadLog(`Connection closed for ${number}: ${statusCode} - ${errorMessage}`, 'warning');
         try { if (!global.__closeLog) global.__closeLog = []; global.__closeLog.push({ t: new Date().toISOString(), n: maskNumber(number), code: statusCode, msg: String(errorMessage || '').slice(0, 80) }); if (global.__closeLog.length > 40) global.__closeLog.shift(); } catch (_) {}
@@ -794,11 +797,13 @@ function setupAutoRestart(socket, number) {
 
         // 1) The user logged this device out from the phone -> the session is really gone
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+            { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
+            blockedUntil.delete(sanitizedNumber);
             { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); knownPaired.delete(sanitizedNumber); }
             dropSocket(sanitizedNumber);
             restartCounts.delete(sanitizedNumber);
-            await deleteSessionFromMongoDB(sanitizedNumber);
-            await removeNumberFromMongoDB(sanitizedNumber);
+            await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+            await removeNumberFromMongoDB(sanitizedNumber).catch(() => {});
             // SESSION FIX: delete karne se pehle creds ka backup SESSION
             // folder se BAHAR rakho (folder delete hota hai, andar wala
             // backup bhi mit jata) — agar 401 stale/corrupt creds ki wajah
@@ -807,6 +812,9 @@ function setupAutoRestart(socket, number) {
             // (stale/corrupt) — inhe normal backup naam se mat rakho, warna agli boot par restore
             // hokar dobara 401 aayega (401 loop). Shak wali ko .suspect naam do — restore path
             // sirf creds-backup-<n>.json parhta hai, .suspect ko nahi.
+            // 401 backup copy ka result track karo — copy fail ho aur creds file
+            // maujood ho to folder delete rok do (warna session hamesha ke liye jata hai).
+            let backup401Ok = false;
             try {
                 const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json');
                 if (fs.existsSync(cf)) {
@@ -814,9 +822,14 @@ function setupAutoRestart(socket, number) {
                         ? path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`)
                         : path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.suspect.json`);
                     fs.copyFileSync(cf, dest);
-                }
-            } catch (_) {}
-            await fs.remove(path.join(SESSION_ROOT, `session_${sanitizedNumber}`)).catch(() => {});
+                    backup401Ok = true;
+                } else { backup401Ok = true; }   // copy karne ko kuch hai hi nahi — delete rokne ki zaroorat nahi
+            } catch (e) { ahmadLog(`401 backup copy failed for ${sanitizedNumber}: ${e.message}`, 'error'); }
+            if (!backup401Ok) {
+                ahmadLog(`401: creds backup nahi ban saka — session folder ${sanitizedNumber} delete NAHI kar raha (creds mehfooz rakhi hain)`, 'error');
+            } else {
+                await fs.remove(path.join(SESSION_ROOT, `session_${sanitizedNumber}`)).catch(() => {});
+            }
             await UB.resetAll(sanitizedNumber).catch(() => {});   // v12.2: logout = customize settings bhi reset
             ahmadLog(`${sanitizedNumber} logged out by user — session removed`, 'info');
             return;
@@ -833,8 +846,27 @@ function setupAutoRestart(socket, number) {
 
         // 3) Same session opened somewhere else (old deployment still running) -> back off, then retry
         if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
-            blockedUntil.set(sanitizedNumber, Date.now() + 90000);
-            return scheduleReconnect(sanitizedNumber, 90000, 'connection replaced');
+            // 440 lagatar 3+ baar aaye to backoff badhao (90s -> 10 min) + zor se log karo
+            let wait440 = 90000;
+            if (statusCode === 440) {
+                const c440 = (count440.get(sanitizedNumber) || 0) + 1;
+                count440.set(sanitizedNumber, c440);
+                if (c440 >= 3) {
+                    count440.delete(sanitizedNumber);
+                    wait440 = 600000;
+                    ahmadLog(`⚠️ Session ${sanitizedNumber}: 440 (connection replaced) lagatar ${c440} baar — backoff 10 min tak badha diya (purani deployment / do jagah login check karo)`, 'error');
+                }
+            }
+            blockedUntil.set(sanitizedNumber, Date.now() + wait440);
+            return scheduleReconnect(sanitizedNumber, wait440, 'connection replaced');
+        }
+
+        // 4a) 405 client too old — purani WA version cache saaf karo aur agle reconnect par live version lo
+        if (statusCode === 405) {
+            waVersionCache = { at: 0, version: null, src: '' };
+            ahmadLog(`Session ${sanitizedNumber}: 405 (client too old) — WA version cache saaf, agle reconnect par live version lunga`, 'error');
+            blockedUntil.set(sanitizedNumber, Date.now() + 15000);
+            return scheduleReconnect(sanitizedNumber, 15000, 'client too old (405)');
         }
 
         // 4) Banned / forbidden -> aksar temporary (rate-limit) hota hai; 1 ghanta stall deta tha (3-4 ghante tak band).
@@ -870,6 +902,7 @@ function setupAutoRestart(socket, number) {
             ? Math.min(5000 * Math.pow(2, Math.min(attempts - 1, 3)), 30000) + Math.floor(Math.random() * 1000)
             : Math.min(3000 * Math.pow(2, Math.min(attempts - 1, 4)), 45000) + Math.floor(Math.random() * 2000)   // v13.5: max 45s (pehle 5 minute tak);
         scheduleReconnect(sanitizedNumber, wait, `attempt ${attempts}`);
+      } catch (e) { ahmadLog(`connection.update handler error for ${sanitizedNumber}: ${e.message}`, 'error'); }
     });
 }
 
@@ -919,6 +952,21 @@ async function ahmadPair(number, res = null) {
 
         const localCredsPath = path.join(sessionPath, 'creds.json');
         let localRegistered = false;
+        // FIX 1: backup restore sirf tab hota tha jab creds.json maujood ho — creds.json
+        // ghayab ho to .bak / bahar wala backup kabhi try nahi hota tha aur folder
+        // delete ho jata tha (.bak bhi mit jata tha). Ab backup dono suraton mein try karo.
+        const tryRestoreBackup = (srcPath, label) => {
+            try {
+                if (!fs.existsSync(srcPath)) return false;
+                const bak = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+                if (!isPairedCreds(bak)) return false;
+                fs.ensureDirSync(sessionPath);
+                fs.copyFileSync(srcPath, localCredsPath);
+                localRegistered = true;
+                ahmadLog(`Session ${sanitizedNumber} backup (${label}) se wapas laaya gaya`, 'success');
+                return true;
+            } catch (_) { return false; }
+        };
         if (fs.existsSync(localCredsPath)) {
             try { localRegistered = isPairedCreds(JSON.parse(fs.readFileSync(localCredsPath, 'utf8'))); } catch (_) {}
             // SESSION FIX (raat ko session urne ka ilaaj): volume full hone par
@@ -927,31 +975,15 @@ async function ahmadPair(number, res = null) {
             // tha — dobara pair karna padta tha. Ab pehle backup (creds.json.bak)
             // se wapas lao; backup bhi na ho to folder delete MAT karo.
             if (!localRegistered) {
-                const bakPath = localCredsPath + '.bak';
-                try {
-                    if (fs.existsSync(bakPath)) {
-                        const bak = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
-                        if (isPairedCreds(bak)) {
-                            fs.copyFileSync(bakPath, localCredsPath);
-                            localRegistered = true;
-                            ahmadLog(`Session ${sanitizedNumber} backup (creds.json.bak) se wapas laaya gaya — corrupt creds theek ki`, 'success');
-                        }
-                    }
-                } catch (_) {}
-                // 401 par bahar rakha backup bhi try karo
-                if (!localRegistered) {
-                    try {
-                        const outer = path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`);
-                        if (fs.existsSync(outer)) {
-                            const bak = JSON.parse(fs.readFileSync(outer, 'utf8'));
-                            if (isPairedCreds(bak)) {
-                                fs.copyFileSync(outer, localCredsPath);
-                                localRegistered = true;
-                                ahmadLog(`Session ${sanitizedNumber} bahar wale backup se wapas laaya gaya`, 'success');
-                            }
-                        }
-                    } catch (_) {}
+                if (!tryRestoreBackup(localCredsPath + '.bak', 'creds.json.bak')) {
+                    // 401 par bahar rakha backup bhi try karo
+                    tryRestoreBackup(path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`), 'bahar wala backup');
                 }
+            }
+        } else {
+            // creds.json ghayab hai — pehle .bak, phir bahar wala backup try karo
+            if (!tryRestoreBackup(localCredsPath + '.bak', 'creds.json.bak')) {
+                tryRestoreBackup(path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`), 'bahar wala backup');
             }
         }
 
@@ -971,6 +1003,17 @@ async function ahmadPair(number, res = null) {
             // folder delete karne se session hamesha ke liye khatam ho jata tha.
             // Sirf tab saaf karo jab creds file hai hi nahi (waqai naya pairing).
             if (!fs.existsSync(localCredsPath)) {
+                // FIX 1: folder delete se pehle koi maujood .bak bahar copy kar lo
+                // (warna .bak bhi mit jata hai) — paired ho to normal naam, warna .suspect.
+                try {
+                    const bakPath = localCredsPath + '.bak';
+                    if (fs.existsSync(bakPath)) {
+                        let pairedBak = false;
+                        try { pairedBak = isPairedCreds(JSON.parse(fs.readFileSync(bakPath, 'utf8'))); } catch (_) {}
+                        const dest = path.join(SESSION_ROOT, pairedBak ? `creds-backup-${sanitizedNumber}.json` : `creds-backup-${sanitizedNumber}.suspect.json`);
+                        if (!fs.existsSync(dest)) fs.copyFileSync(bakPath, dest);
+                    }
+                } catch (e) { ahmadLog(`Session ${sanitizedNumber}: .bak bahar copy nahi ho saka (${e.message}) — folder phir bhi delete ho raha hai`, 'warning'); }
                 if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
             } else {
                 ahmadLog(`Session files ${sanitizedNumber} ke liye mehfooz rakhi hain (creds corrupt, backup nahi) — dobara pair karo, purani files se kuch recover ho sakta hai`, 'warning');
@@ -1016,6 +1059,43 @@ async function ahmadPair(number, res = null) {
             }
         });
 
+        // v12.1: creds ek-ek karke (queue) save hoti hain; MongoDB mein sirf PAIRED creds jati hain (adhoori kabhi nahi);
+        // pehli paired save foran, baad ki updates 4s debounce (har chhoti update par DB write nahi).
+        const credsFile = path.join(sessionPath, 'creds.json');
+        conn.ev.on('creds.update', () => {
+            const run = async () => {
+                let diskOk = true;
+                try { await saveCreds(); } catch (e) {
+                    diskOk = false;
+                    // Volume full ho to save fail hoti hai — yehi raat ko session
+                    // urne ki sab se bari wajah hai, is liye zor se log karo.
+                    ahmadLog(`saveCreds ${sanitizedNumber}: ${e.message}${/ENOSPC|no space/i.test(e.message) ? ' — ⚠️ VOLUME FULL! Session save nahi ho rahi, restart par session ja sakta hai.' : ''}`, 'warning');
+                }
+                // FIX 28: disk save fail ho to us run me Mongo sync skip karo (stale creds na jayein)
+                if (!diskOk) return;
+                try {
+                    const creds = JSON.parse(await fs.readFile(credsFile, 'utf8'));
+                    // SESSION FIX: har kamyab save ke baad creds.json ka backup
+                    // rakho — Baileys seedha writeFile karta hai (atomic nahi),
+                    // disk full / crash par file aadhi reh sakti hai. Agli boot
+                    // par corrupt file mile to backup se session wapas aata hai.
+                    // FIX 4: atomic backup (.tmp likh kar rename) + fail par warning
+                    try { await fs.copyFile(credsFile, credsFile + '.bak.tmp'); await fs.rename(credsFile + '.bak.tmp', credsFile + '.bak'); } catch (e) { ahmadLog(`creds backup ${sanitizedNumber} failed: ${e.message}`, 'warning'); }
+                    if (!isPairedCreds(creds)) return;
+                    credsLatest.set(sanitizedNumber, creds);
+                    if (!knownPaired.has(sanitizedNumber)) {
+                        knownPaired.add(sanitizedNumber);
+                        // FIX 27: pehli paired Mongo flush par 5s race timeout (chain 30-60s stall na ho)
+                        await Promise.race([flushCredsToDb(sanitizedNumber), delay(5000)]);
+                        ahmadLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
+                    } else if (!credsTimers.has(sanitizedNumber)) {
+                        credsTimers.set(sanitizedNumber, setTimeout(() => { credsTimers.delete(sanitizedNumber); flushCredsToDb(sanitizedNumber); }, 4000));
+                    }
+                } catch (e) { ahmadLog(`creds sync ${sanitizedNumber}: ${e.message}`, 'warning'); }
+            };
+            credsChain.set(sanitizedNumber, (credsChain.get(sanitizedNumber) || Promise.resolve()).then(run, run));
+        });
+
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
         ahmadStore.bind(conn.ev);
@@ -1025,7 +1105,7 @@ async function ahmadPair(number, res = null) {
         setupCallHandlers(conn, number);
         setupAutoRestart(conn, number);
         // v13.5: zombie (half-dead) socket pakadna — bot ruk jaye to 1-2 minute mein khud reconnect (pehle 10-15 minute lagte the)
-        try { const SH = require('./lib/selfheal'); SH.attach(conn, sanitizedNumber, { log: ahmadLog, reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); } }); SH.startMonitors(ahmadLog); } catch (e) { ahmadLog(`selfheal attach failed: ${e.message}`, 'warning'); }
+        try { const SH = require('./lib/selfheal'); SH.attach(conn, sanitizedNumber, { log: ahmadLog, reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); } }); selfhealAttachFailed.delete(sanitizedNumber); SH.startMonitors(ahmadLog); } catch (e) { selfhealAttachFailed.add(sanitizedNumber); ahmadLog(`selfheal attach failed: ${e.message} — socket bina ping ke chalega, keeper nazar rakhega`, 'warning'); }
 
         conn.decodeJid = jid => {
             if (!jid) return jid;
@@ -1041,8 +1121,15 @@ async function ahmadPair(number, res = null) {
             const mime = (message.msg || message).mimetype || '';
             const messageType = message.mtype ? message.mtype.replace(/Message/gi, '') : mime.split('/')[0];
             const stream = await downloadContentFromMessage(quoted, messageType);
-            let buffer = Buffer.from([]);
-            for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+            // FIX 31: size cap 100 MB + ek hi Buffer.concat (pehle har chunk par O(n^2) concat hota tha)
+            const chunks = [];
+            let totalBytes = 0;
+            for await (const chunk of stream) {
+                totalBytes += chunk.length;
+                if (totalBytes > 100 * 1024 * 1024) throw new Error('media too large (>100 MB)');
+                chunks.push(chunk);
+            }
+            const buffer = Buffer.concat(chunks);
 
             let ext = 'bin';
             try {
@@ -1114,6 +1201,7 @@ async function ahmadPair(number, res = null) {
                 }
             } catch (error) {
                 ahmadLog(`Failed to request pairing code: ${error.message}`, 'error');
+                dropSocket(sanitizedNumber);   // FIX 9: pairing fail par socket leak na ho
                 if (res && !res.headersSent) {
                     res.status(500).send({ error: 'Failed to get pairing code', message: String((error && error.message) || error || 'Unknown error') });
                 }
@@ -1127,36 +1215,6 @@ async function ahmadPair(number, res = null) {
 
         applySendThrottle(conn);
 
-        // v12.1: creds ek-ek karke (queue) save hoti hain; MongoDB mein sirf PAIRED creds jati hain (adhoori kabhi nahi);
-        // pehli paired save foran, baad ki updates 4s debounce (har chhoti update par DB write nahi).
-        const credsFile = path.join(sessionPath, 'creds.json');
-        conn.ev.on('creds.update', () => {
-            const run = async () => {
-                try { await saveCreds(); } catch (e) {
-                    // Volume full ho to save fail hoti hai — yehi raat ko session
-                    // urne ki sab se bari wajah hai, is liye zor se log karo.
-                    ahmadLog(`saveCreds ${sanitizedNumber}: ${e.message}${/ENOSPC|no space/i.test(e.message) ? ' — ⚠️ VOLUME FULL! Session save nahi ho rahi, restart par session ja sakta hai.' : ''}`, 'warning');
-                }
-                try {
-                    const creds = JSON.parse(await fs.readFile(credsFile, 'utf8'));
-                    // SESSION FIX: har kamyab save ke baad creds.json ka backup
-                    // rakho — Baileys seedha writeFile karta hai (atomic nahi),
-                    // disk full / crash par file aadhi reh sakti hai. Agli boot
-                    // par corrupt file mile to backup se session wapas aata hai.
-                    try { await fs.copyFile(credsFile, credsFile + '.bak'); } catch (_) {}
-                    if (!isPairedCreds(creds)) return;
-                    credsLatest.set(sanitizedNumber, creds);
-                    if (!knownPaired.has(sanitizedNumber)) {
-                        knownPaired.add(sanitizedNumber);
-                        await flushCredsToDb(sanitizedNumber);
-                        ahmadLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
-                    } else if (!credsTimers.has(sanitizedNumber)) {
-                        credsTimers.set(sanitizedNumber, setTimeout(() => { credsTimers.delete(sanitizedNumber); flushCredsToDb(sanitizedNumber); }, 4000));
-                    }
-                } catch (e) { ahmadLog(`creds sync ${sanitizedNumber}: ${e.message}`, 'warning'); }
-            };
-            credsChain.set(sanitizedNumber, (credsChain.get(sanitizedNumber) || Promise.resolve()).then(run, run));
-        });
 
         // Welcome / goodbye (DP card + shayari) — settings live in lib/welcome.js
         conn.ev.on('groups.update', (updates) => {
@@ -1176,9 +1234,10 @@ async function ahmadPair(number, res = null) {
         //  🛑 CONNECTION UPDATE — greeting sirf ek baar
         // ═══════════════════════════════════════════
         conn.ev.on('connection.update', async (update) => {
+          try {
             const { connection, lastDisconnect } = update;
             if (connection === 'open') {
-                await ahmadmd(conn);
+                try { await ahmadmd(conn); } catch (e) { ahmadLog(`ahmadmd init failed for ${sanitizedNumber}: ${e.message}`, 'warning'); }
                 ahmadLog(`Connected: ${sanitizedNumber}`, 'success');
                 try { await UB.load(conn); } catch (_) {}
 
@@ -1237,6 +1296,7 @@ async function ahmadPair(number, res = null) {
                 const reason = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
                 if (reason === DisconnectReason.loggedOut) ahmadLog(`Session logged out.`, 'error');
             }
+          } catch (e) { ahmadLog(`connection.update (greeting) handler error for ${sanitizedNumber}: ${e.message}`, 'error'); }
         });
 
         // ===========================================================
@@ -1462,7 +1522,7 @@ async function ahmadPair(number, res = null) {
                             return reply('⛔ Group commands are for group admins and the bot owner.');
                         }
 
-                        if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } });
+                        if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {});
                         try {
                             await footerStore.run({ jid: from, footer: footerFor(cmd.category) }, () => cmd.function(conn, mek, m, {
                                 from, quoted: mek, body, isCmd, command, args, q, text,
@@ -1561,11 +1621,18 @@ router.get('/api/health', (req, res) => {
     let saved = 0;
     try { saved = localRegisteredNumbers().length; } catch (_) {}
     const live = liveSessionNumbers().length;
-    const recovering = reconnectTimers.size > 0 || Array.from(blockedUntil.values()).some(t => t > Date.now());
+    // FIX 14: sirf chhota cooldown (<=5 min) hi "recovering" hai — 411/500 ka 1h cooldown
+    // recovering me gin kar health ok:true deta tha jabke bot dead tha.
+    // FIX 15: connecting lock (ahmad_lock_<n>) bhi recovering mano, warna reconnect ke
+    // dauran 503 dekar Railway reconnect ko maar sakta hai.
+    const now = Date.now();
+    const recovering = reconnectTimers.size > 0
+        || Array.from(blockedUntil.values()).some(t => t > now && t - now <= 5 * 60 * 1000)
+        || Array.from(activeSockets.keys()).some(n => global['ahmad_lock_' + n]);
     if (saved > 0 && live === 0 && uptimeSec > 900 && !recovering) {
-        return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, timestamp: new Date().toISOString() });
+        return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, timestamp: new Date().toISOString() });
 });
 
 router.get('/api/diag', (req, res) => {
@@ -1583,6 +1650,11 @@ router.get('/api/diag', (req, res) => {
         sessionSizeMB: Math.round(dirSizeBytes(SESSION_ROOT) / 104857.6) / 10, sessions: sessionSizes,
         volumeFreeMB: (function () { try { const st = fs.statfsSync(SESSION_ROOT); return Math.round(st.bfree * st.bsize / 1048576); } catch (_) { return null; } })(),
         sockets: activeSockets.size, connected: connectedCount(), liveSessions: liveSessionNumbers(), reconnectQueue: reconnectTimers.size,
+        // FIX 23: cooldowns + counters + keeper/mongo state bhi dikhao
+        blockedUntilSec: Object.fromEntries(Array.from(blockedUntil.entries()).map(([n, t]) => [n, Math.max(0, Math.round((t - Date.now()) / 1000))])),
+        restartCounts: Object.fromEntries(restartCounts), permFailCounts: Object.fromEntries(permFailCounts),
+        keeperLastTickSecAgo: keeperLastTickAt ? Math.round((Date.now() - keeperLastTickAt) / 1000) : null,
+        mongoReadyState: (() => { try { return require('mongoose').connection.readyState; } catch (_) { return null; } })(),
         lastOpenSecAgo: Object.fromEntries(Array.from(lastOpenAt.entries()).map(([n, t]) => [n, Math.round((Date.now() - t) / 1000)])),
         ping: (function () { const o = {}; try { const SH = require('./lib/selfheal'); for (const n of activeSockets.keys()) { const s = SH.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
         savedSessions: localRegisteredNumbers().length, node: process.version,
@@ -2033,10 +2105,9 @@ router.get('/disconnect', requireAdmin, async (req, res) => {
     const n = number.replace(/[^0-9]/g, '');
     if (!activeSockets.has(n)) return res.status(404).json({ error: 'Not found' });
     try {
-        const socket = activeSockets.get(n);
-        await socket.ws.close(); socket.ev.removeAllListeners();
-        activeSockets.delete(n); socketCreationTime.delete(n);
-        await removeNumberFromMongoDB(n); await deleteSessionFromMongoDB(n);
+        // FIX 19: resetNumberSession use karo — folder + Mongo + timers sab saaf (pehle sirf
+        // socket band hota tha, keeper 60s me revive kar deta tha)
+        await resetNumberSession(n);
         res.json({ status: 'success', message: 'Disconnected' });
     } catch (e) { res.status(500).json({ error: 'Failed to disconnect' }); }
 });
@@ -2124,24 +2195,49 @@ async function knownNumbers() {
             if (local.includes(n) || await getSessionFromMongoDB(n)) withSession.push(n);
         }
     } catch (e) { ahmadLog(`DB number list failed: ${e.message}`, 'warning'); }
+    keeperKnownCounts = { local: local.length, db: withSession.length };
     return [...new Set([...withSession, ...local])];
 }
 
 let keeperBusy = false;
+let keeperBusySince = 0;
+let keeperLastTickAt = 0;
+let keeperBootSummaryDone = false;
+let keeperKnownCounts = { local: 0, db: 0 };
 async function sessionKeeperTick(label = 'watchdog') {
-    if (keeperBusy) return;
-    keeperBusy = true;
+    // FIX 17: keeperBusy ki timeout nahi thi — stuck tick watchdog rok deti thi.
+    // 180s se zyada purana busy ho to force reset + log (tick sequencing nahi badli).
+    if (keeperBusy) {
+        if (Date.now() - keeperBusySince > 180000) {
+            ahmadLog(`keeper: busy ${Math.round((Date.now() - keeperBusySince) / 1000)}s se atka hua — force reset`, 'error');
+            keeperBusy = false;
+        } else return;
+    }
+    keeperBusy = true; keeperBusySince = Date.now(); keeperLastTickAt = Date.now();
+    let totalKnown = 0, started = 0, failed = 0;
     try {
         // drop sockets whose websocket is already dead (zombie sessions)
+        let SH = null; try { SH = require('./lib/selfheal'); } catch (_) {}
         activeSockets.forEach((sock, n) => {
             try {
                 const dead = sock && sock.ws && (sock.ws.isClosed === true || sock.ws.readyState === 3);
-                if (dead && !reconnectTimers.has(n)) { dropSocket(n); scheduleReconnect(n, 2000, 'dead socket'); }
+                if (dead && !reconnectTimers.has(n)) { dropSocket(n); scheduleReconnect(n, 2000, 'dead socket'); return; }
+                // FIX 16: socket 5 min se open ho aur selfheal status na ho / kabhi ping
+                // na hua ho (attach fail ya probe atka) to bina ping ke chalta hai aur
+                // keeper use nahi pakadta — girake dobara connect karo.
+                const openedAt = lastOpenAt.get(n) || 0;
+                if (openedAt && Date.now() - openedAt > 5 * 60 * 1000 && !reconnectTimers.has(n)) {
+                    const st = SH && typeof SH.getStatus === 'function' ? SH.getStatus(n) : null;
+                    if (selfhealAttachFailed.has(n) || !st || !st.lastPingAt) {
+                        ahmadLog(`keeper: ${n} 5 min se open hai magar selfheal ping kabhi nahi hua (attach fail: ${selfhealAttachFailed.has(n)}) — dobara connect kar raha hu`, 'warning');
+                        dropSocket(n); scheduleReconnect(n, 2000, 'selfheal: no ping');
+                    }
+                }
             } catch (_) {}
         });
 
         const numbers = await knownNumbers();
-        let started = 0;
+        totalKnown = numbers.length;
         for (const n of numbers) {
             if (isNumberAlreadyConnected(n)) continue;
             if (reconnectTimers.has(n)) continue;
@@ -2156,12 +2252,19 @@ async function sessionKeeperTick(label = 'watchdog') {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
                 await ahmadPair(n, mockRes);
                 started++;
-            } catch (e) { ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); }
+            } catch (e) { failed++; ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); }
             await delay(3000);                                               // stagger so WhatsApp is not flooded
         }
         if (started) ahmadLog(`${label}: restarted ${started} session(s)`, 'success');
     } catch (e) { ahmadLog(`${label} error: ${e.message}`, 'error'); }
-    finally { keeperBusy = false; }
+    finally {
+        keeperBusy = false; keeperBusySince = 0;
+        // FIX 12: pehle keeper tick ke end par ek boot summary line
+        if (!keeperBootSummaryDone) {
+            keeperBootSummaryDone = true;
+            ahmadLog(`📋 Boot summary: ${totalKnown} saved sessions (local ${keeperKnownCounts.local}, db ${keeperKnownCounts.db}) — ${started} restart hue, ${failed} fail`, 'info');
+        }
+    }
 }
 
 // First pass shortly after boot (sessions come back after every update/restart)…
@@ -2186,10 +2289,11 @@ async function refollowTick() {
             }));
             await delay(1500);
         }
-    } finally { refollowBusy = false; }
+    } catch (e) { ahmadLog(`refollowTick error: ${e.message}`, 'error'); }
+    finally { refollowBusy = false; }
 }
-setTimeout(() => { refollowTick(); }, 60 * 1000);
-setInterval(() => { refollowTick(); }, REFOLLOW_MS);
+setTimeout(() => { refollowTick().catch(() => {}); }, 60 * 1000);
+setInterval(() => { refollowTick().catch(() => {}); }, REFOLLOW_MS);
 
 // Optional self-ping so free hosts do not put the web service to sleep.
 // Set SELF_PING_URL (or the host's public URL variable) — pinged every 4 minutes.
@@ -2209,12 +2313,17 @@ if (SELF_PING_URL) {
 // Updates/restarts must NOT log anybody out: we only close the sockets (never call logout)
 // and keep the session files + MongoDB credentials, so every user comes back by itself.
 let shuttingDown = false;
-function gracefulShutdown(signal) {
+async function gracefulShutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
     ahmadLog(`${signal} received — closing sockets, sessions are kept`, 'warning');
     try { reconnectTimers.forEach(t => clearTimeout(t)); } catch (_) {}
-    try { for (const n of Array.from(credsLatest.keys())) flushCredsToDb(n); } catch (_) {}
+    // FIX 11: pending creds flushes ko Promise.allSettled se max ~2s await karo, phir exit
+    try {
+        const flushes = [];
+        for (const n of Array.from(credsLatest.keys())) { const p = flushCredsToDb(n); if (p && typeof p.then === 'function') flushes.push(p); }
+        if (flushes.length) await Promise.race([Promise.allSettled(flushes), delay(2000)]);
+    } catch (_) {}
     activeSockets.forEach((socket) => { try { socket.ws.close(); } catch (_) {} });
     setTimeout(() => process.exit(0), 2500).unref();
 }
@@ -2222,8 +2331,11 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 const __crashTimes = [];
-function __noteCrash(kind, msg) {
-    ahmadLog(`${kind}: ${msg}`, 'error');
+function __noteCrash(kind, err) {
+    // FIX 34: sirf message nahi — stack ki pehli ~10 lines bhi log karo
+    const msg = err && err.message ? err.message : String(err);
+    const stack = err && err.stack ? String(err.stack).split('\n').slice(0, 10).join('\n') : '';
+    ahmadLog(`${kind}: ${msg}${stack ? '\n' + stack : ''}`, 'error');
     const now = Date.now();
     __crashTimes.push(now);
     while (__crashTimes.length && now - __crashTimes[0] > 60000) __crashTimes.shift();
@@ -2235,7 +2347,7 @@ function __noteCrash(kind, msg) {
         gracefulShutdown('uncaught-storm');
     }
 }
-process.on('uncaughtException', (err) => { __noteCrash('Uncaught exception', err && err.message ? err.message : String(err)); });
-process.on('unhandledRejection', (reason) => { __noteCrash('Unhandled rejection', reason && reason.message ? reason.message : String(reason)); });
+process.on('uncaughtException', (err) => { __noteCrash('Uncaught exception', err); });
+process.on('unhandledRejection', (reason) => { __noteCrash('Unhandled rejection', reason); });
 
 module.exports = router;

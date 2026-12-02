@@ -40,7 +40,9 @@ function runYt(bin, client, url) {
     return new Promise(resolve => {
         const args = ['--skip-download', '--no-warnings', '--no-playlist', '--print', '%(title)s', '--socket-timeout', '15'];
         if (client) args.push('--extractor-args', `youtube:player_client=${client}`);
-        if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
+        // FIX: sirf YTDLP_COOKIES env nahi — data/cookies.txt aur B64 env bhi (mediaDl.cookiesFile)
+        const ck = mediaDl.cookiesFile();
+        if (ck) args.push('--cookies', ck);
         args.push(url);
         const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
         let out = '', err = '';
@@ -58,7 +60,7 @@ function runYt(bin, client, url) {
 
 cmd({
     pattern: 'nettest',
-    alias: ['dltest', 'netcheck', 'checkdl'],
+    alias: ['netcheck', 'checkdl'],
     desc: 'Check server internet, yt-dlp and ffmpeg (why downloads fail)',
     category: 'general',
     react: '🧪',
@@ -76,7 +78,8 @@ cmd({
         if (bin) lines.push('✅ yt-dlp: ' + (version(bin, ['--version']) || 'mil gaya'));
         const ff = version(mediaDl.ffmpegLocation(), ['-version']);
         lines.push(ff ? '✅ ffmpeg: ' + ff.replace(/^ffmpeg version\s*/i, '').slice(0, 30) : '❌ ffmpeg: nahi mila');
-        lines.push(process.env.YTDLP_COOKIES ? '🍪 YTDLP_COOKIES: set' : '🍪 YTDLP_COOKIES: set nahi');
+        // FIX: cookies ki haalat bhi cookiesFile() se (env path / data/cookies.txt / B64 sab cover)
+        lines.push(mediaDl.cookiesFile() ? '🍪 YTDLP_COOKIES: set' : '🍪 YTDLP_COOKIES: set nahi');
         lines.push('', '🌐 *Internet*');
 
         const res = await Promise.all(TESTS.map(async ([name, url]) => [name, await ping(url)]));

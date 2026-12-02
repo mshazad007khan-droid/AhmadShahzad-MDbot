@@ -13,9 +13,20 @@ const mediaDl = require('../lib/media-dl');
 const langMod = require('../lib/language');
 
 const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autodl.json');
-function loadAll() { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) { return {}; } }
+// FIX: isOnFor() har message par disk parhta tha — chhota in-memory cache (mtime check ke saath).
+// File badle to mtime badal jata hai aur cache dobara parhta hai; saveAll cache ko reset karta hai.
+let autodlCache = null; // { mtimeMs, data }
+function loadAll() {
+    try {
+        const st = fs.statSync(FILE);
+        if (autodlCache && autodlCache.mtimeMs === st.mtimeMs) return autodlCache.data;
+        const data = JSON.parse(fs.readFileSync(FILE, 'utf8')) || {};
+        autodlCache = { mtimeMs: st.mtimeMs, data };
+        return data;
+    } catch (_) { return {}; }
+}
 function saveAll(all) {
-    try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(all, null, 2)); return true; }
+    try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(all, null, 2)); autodlCache = null; return true; }
     catch (e) { console.error('[AUTODL] save failed:', e.message); return false; }
 }
 const isOnFor = (chat) => loadAll()[String(chat)] === true;
@@ -97,19 +108,19 @@ cmd({
     pattern: 'moviebox', alias: ['mb', 'movieboxdl'],
     desc: 'MovieBox film download karo (naam ya link)', category: 'download',
     use: '.moviebox <film ka naam ya MovieBox link>', react: '🎬', filename: __filename
-}, async (conn, mek, m, { from, q, reply }) => {
+}, async (conn, mek, m, { from, q, reply, senderNumber }) => {
     try {
         const name = (q || pickUrl(q, m) || '').trim();
         if (!name) return reply('❌ Film ka naam ya MovieBox link do.\n.moviebox <naam>\nMisal: .moviebox Pathaan');
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        await reply(langMod.t('dl_downloading', langMod.getLang(ctx.senderNumber)));
+        await reply(langMod.t('dl_downloading', langMod.getLang(senderNumber)));
         const r = await uni.downloadMovieBox(name);
         await sendDownload(conn, from, mek, r, 'MOVIEBOX');
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (e) {
         console.warn('[MOVIEBOX]', e.message, e.details || '');
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
-        await reply(failMsg(e, 'MovieBox', ctx.senderNumber));
+        await reply(failMsg(e, 'MovieBox', senderNumber));
     }
 });
 
@@ -140,6 +151,8 @@ cmd({
 const SKIP_HOSTS = /whatsapp\.com|wa\.me|chat\.whatsapp\.com/i;
 const lastDl = new Map();       // chat -> { at, url }
 const COOLDOWN_MS = 15000;
+// FIX: ek waqt mein ek hi autodl download (per-chat) — doosra shuru na ho jab pehla chal raha ho
+const autodlBusy = new Set();
 async function maybeAutoDownload(conn, mek, info = {}) {
     try {
         const from = mek.key.remoteJid || '';
@@ -159,17 +172,22 @@ async function maybeAutoDownload(conn, mek, info = {}) {
         const prev = lastDl.get(from);
         if (prev && now - prev.at < COOLDOWN_MS) return;
         if (prev && prev.url === url && now - prev.at < 5 * 60 * 1000) return;
+        if (autodlBusy.has(from)) return;
         lastDl.set(from, { at: now, url });
         if (lastDl.size > 500) lastDl.delete(lastDl.keys().next().value);
+        autodlBusy.add(from);
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
         try {
-            const r = await uni.downloadUniversal(url);
+            // FIX: autodl download par 180s overall budget
+            const r = await mediaDl.withTimeout(uni.downloadUniversal(url), 180000, 'AUTODL_TIMEOUT');
             await sendDownload(conn, from, mek, r, `AUTODL • ${r.label || ''}`);
             await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (e) {
             console.warn('[AUTODL]', e.message, e.details || '');
             await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
             await conn.sendMessage(from, { text: failMsg(e, 'AutoDL', mek.key.participant || mek.key.remoteJid) }, { quoted: mek }).catch(() => {});
+        } finally {
+            autodlBusy.delete(from);
         }
     } catch (e) {
         console.warn('[AUTODL]', e && e.message);

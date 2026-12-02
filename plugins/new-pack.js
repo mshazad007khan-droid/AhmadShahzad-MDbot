@@ -48,16 +48,20 @@ cmd({
     try {
         await ctx.reply('📦 Sticker pack ban raha hai…');
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/stkp_${Date.now()}`);
-        const { Sticker, StickerTypes } = require('wa-sticker-formatter');
-        const stk = new Sticker(filePath, {
-            pack: packName,
-            author: config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃',
-            type: StickerTypes.FULL,
-            quality: 80
-        });
-        const buf = await stk.toBuffer();
-        await conn.sendMessage(ctx.from, { sticker: buf }, { quoted: mek });
-        await fs.remove(filePath).catch(() => {});
+        try {
+            const { Sticker, StickerTypes } = require('wa-sticker-formatter');
+            const stk = new Sticker(filePath, {
+                pack: packName,
+                author: config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃',
+                type: StickerTypes.FULL,
+                quality: 80
+            });
+            const buf = await stk.toBuffer();
+            await conn.sendMessage(ctx.from, { sticker: buf }, { quoted: mek });
+        } finally {
+            // R-4: tmp file finally mein saaf (send throw kare to bhi)
+            await fs.remove(filePath).catch(() => {});
+        }
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
 
@@ -79,12 +83,16 @@ cmd({
     try {
         await ctx.reply('🌫️ Blur kar raha hun…');
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/blur_${Date.now()}`);
-        const sharp = require('sharp');
-        const out = `./tmp/blurout_${Date.now()}.png`;
-        await sharp(filePath).blur(15).png().toFile(out);
-        await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🌫️ Blurred' }, { quoted: mek });
-        await fs.remove(filePath).catch(() => {});
-        await fs.remove(out).catch(() => {});
+        try {
+            const sharp = require('sharp');
+            const out = `./tmp/blurout_${Date.now()}.png`;
+            await sharp(filePath).blur(15).png().toFile(out);
+            await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🌫️ Blurred' }, { quoted: mek });
+        } finally {
+            // R-4: tmp files finally mein saaf (send throw kare to bhi)
+            await fs.remove(filePath).catch(() => {});
+            await fs.remove(out).catch(() => {});
+        }
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
 
@@ -104,12 +112,16 @@ cmd({
     if (!img) return ctx.reply('❌ Image pe reply karo.');
     try {
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/sepia_${Date.now()}`);
-        const sharp = require('sharp');
-        const out = `./tmp/sepiaout_${Date.now()}.png`;
-        await sharp(filePath).modulate({ saturation: 0.5 }).tint({ r: 112, g: 66, b: 20 }).png().toFile(out);
-        await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🟤 Sepia' }, { quoted: mek });
-        await fs.remove(filePath).catch(() => {});
-        await fs.remove(out).catch(() => {});
+        try {
+            const sharp = require('sharp');
+            const out = `./tmp/sepiaout_${Date.now()}.png`;
+            await sharp(filePath).modulate({ saturation: 0.5 }).tint({ r: 112, g: 66, b: 20 }).png().toFile(out);
+            await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🟤 Sepia' }, { quoted: mek });
+        } finally {
+            // R-4: tmp files finally mein saaf (send throw kare to bhi)
+            await fs.remove(filePath).catch(() => {});
+            await fs.remove(out).catch(() => {});
+        }
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
 
@@ -131,15 +143,19 @@ cmd({
     const mode = (ctx.q || 'h').trim().toLowerCase();
     try {
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/flip_${Date.now()}`);
-        const sharp = require('sharp');
-        const out = `./tmp/flipout_${Date.now()}.png`;
-        let pipeline = sharp(filePath);
-        if (mode === 'v') pipeline = pipeline.flip();
-        else pipeline = pipeline.flop();
-        await pipeline.png().toFile(out);
-        await conn.sendMessage(ctx.from, { image: { url: out }, caption: `🔄 Flipped (${mode})` }, { quoted: mek });
-        await fs.remove(filePath).catch(() => {});
-        await fs.remove(out).catch(() => {});
+        try {
+            const sharp = require('sharp');
+            const out = `./tmp/flipout_${Date.now()}.png`;
+            let pipeline = sharp(filePath);
+            if (mode === 'v') pipeline = pipeline.flip();
+            else pipeline = pipeline.flop();
+            await pipeline.png().toFile(out);
+            await conn.sendMessage(ctx.from, { image: { url: out }, caption: `🔄 Flipped (${mode})` }, { quoted: mek });
+        } finally {
+            // R-4: tmp files finally mein saaf (send throw kare to bhi)
+            await fs.remove(filePath).catch(() => {});
+            await fs.remove(out).catch(() => {});
+        }
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
 

@@ -82,20 +82,22 @@ module.exports = {
         `✅ Zip archive successfully generate ho gaya hai!`;
 
       // WhatsApp par document (zip) send karein
-      await sock.sendMessage(
-        msg.key.remoteJid,
-        { 
-          document: { url: filePath }, 
-          mimetype: 'application/zip', 
-          fileName: fileName,
-          caption: captionText
-        },
-        { quoted: msg }
-      );
-
-      // RAM/Storage optimize karne ke liye temporary file delete kar dein
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+      try {
+        await sock.sendMessage(
+          msg.key.remoteJid,
+          {
+            document: { url: filePath },
+            mimetype: 'application/zip',
+            fileName: fileName,
+            caption: captionText
+          },
+          { quoted: msg }
+        );
+      } finally {
+        // R-4: tmp file finally mein saaf (send throw kare to bhi)
+        if (fs.existsSync(filePath)) {
+          try { fs.unlinkSync(filePath); } catch (_) {}
+        }
       }
 
       await extra.react('✅');

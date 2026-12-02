@@ -66,7 +66,8 @@ cmd({
             await conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
 
             // Apne server par yt-dlp se download (koi third-party API nahi)
-            dl = await mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024 });
+            // FIX: lambi download par 15 min overall timeout (warna command ghanton latki rehti thi)
+            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
 
             const title = cleanFileName(video.title);
             const mb = (dl.size / 1048576).toFixed(0);

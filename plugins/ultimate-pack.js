@@ -543,7 +543,6 @@ cmd({
 // 22. COUNTING — 1-10 counting for kids
 cmd({
     pattern: 'count123',
-    alias: ['counting'],
     desc: '1-10 counting',
     category: 'fun',
     react: '🔢',

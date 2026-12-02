@@ -200,8 +200,12 @@ cmd({
                 { msg: imgMsg, mtype: 'imageMessage' },
                 `./tmp/allpp_${Date.now()}`
             );
-            await conn.updateProfilePicture(conn.user.id, { url: filePath });
-            await fs.remove(filePath).catch(() => {});
+            try {
+                await conn.updateProfilePicture(conn.user.id, { url: filePath });
+            } finally {
+                // R-4: tmp file finally mein saaf (update fail ho to bhi)
+                await fs.remove(filePath).catch(() => {});
+            }
             results.push('✅ DP updated');
         } catch (e) { results.push('❌ DP fail: ' + e.message); }
     }

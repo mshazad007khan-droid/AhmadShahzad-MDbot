@@ -24,11 +24,18 @@ const TT_CAP = (v) => `*🎵 TIKTOK VIDEO 🎵*${v && v.author ? `\n👤 ${v.aut
 async function sendTikTok(conn, from, mek, url) {
     let info = null, apiErr = null;
     try {
-        info = await tt.getTikTok(url);
-        if (info.video.length) {
-            const { buffer } = await tt.fetchVideoBuffer(info.video);
-            if (buffer.length > mediaDl.MAX_BYTES) { const e = new Error('TOO_BIG'); throw e; }
-            await conn.sendMessage(from, { video: await require('../lib/safevideo').fix(buffer), mimetype: 'video/mp4', caption: TT_CAP(info) }, { quoted: mek });
+        // FIX: API path (getTikTok + video fetch) par 120s overall budget — send iske bahar hai
+        // taake timeout par bhi dobara send na ho
+        const got = await mediaDl.withTimeout((async () => {
+            const i = await tt.getTikTok(url);
+            if (!i.video.length) return { info: i, buffer: null };
+            const { buffer } = await tt.fetchVideoBuffer(i.video);
+            return { info: i, buffer };
+        })(), 120000, 'TIMEOUT');
+        info = got.info;
+        if (got.buffer) {
+            if (got.buffer.length > mediaDl.MAX_BYTES) { const e = new Error('TOO_BIG'); throw e; }
+            await conn.sendMessage(from, { video: await require('../lib/safevideo').fix(got.buffer), mimetype: 'video/mp4', caption: TT_CAP(info) }, { quoted: mek });
             return 'api';
         }
         if (info.images.length) {                                     // photo slideshow
@@ -88,9 +95,13 @@ cmd({
         const url = pickUrl(q, m);
         if (!url || !isTikTok(url)) return reply('*🎧 TIKTOK AUDIO*\n\n`.ttmp3 <TikTok link>`');
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        const info = await tt.getTikTok(url);
+        // FIX: getTikTok + audio fetch par 120s overall budget
+        const { info, buf } = await mediaDl.withTimeout((async () => {
+            const i = await tt.getTikTok(url);
+            if (!i.music) return { info: i, buf: null };
+            return { info: i, buf: await tt.downloadBuffer(i.music) };
+        })(), 120000, 'TIMEOUT');
         if (!info.music) return reply('❌ Is video ka audio link nahi mila.');
-        const buf = await tt.downloadBuffer(info.music);
         await conn.sendMessage(from, { audio: buf, mimetype: 'audio/mpeg', ptt: false }, { quoted: mek });
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (e) { console.warn('[TTMP3]', e.message); await reply('❌ Audio download nahi ho saka. Thori der baad try karo.'); }

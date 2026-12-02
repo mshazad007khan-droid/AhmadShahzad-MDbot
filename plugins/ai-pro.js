@@ -124,8 +124,12 @@ cmd({ pattern: 'aiwebsite', alias: ['makesite', 'webgen'], desc: 'AI se HTML web
             if (!/<html|<!doctype/i.test(html)) return reply('❌ AI ne sahi HTML nahi diya, dobara try karo.');
             const file = path.join(os.tmpdir(), `site_${Date.now()}.html`);
             fs.writeFileSync(file, html);
-            await conn.sendMessage(from, { document: fs.readFileSync(file), mimetype: 'text/html', fileName: 'website.html', caption: '✅ Website tayyar! Browser mein kholo.\n> ' + FOOT() }, { quoted: mek });
-            fs.rmSync(file, { force: true });
+            try {
+                await conn.sendMessage(from, { document: fs.readFileSync(file), mimetype: 'text/html', fileName: 'website.html', caption: '✅ Website tayyar! Browser mein kholo.\n> ' + FOOT() }, { quoted: mek });
+            } finally {
+                // R-4: tmp file finally mein saaf (send throw kare to bhi)
+                fs.rmSync(file, { force: true });
+            }
         } catch (e) {
             console.error('[AI:aiwebsite]', (e.details || [e.message]).join(' | '));
             await reply('❌ Website nahi ban saki, thori der baad try karo.');

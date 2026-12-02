@@ -181,7 +181,8 @@ cmd({
         await conn.sendMessage(from, { audio: d.buffer, mimetype: mime, fileName: `${String(v.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 80)}.${d.ext || 'mp3'}`, ptt: false }, { quoted: mek });
     } catch (e) {
         console.warn('[KSONG]', (e.details && e.details.join(' | ')) || e.message);
-        reply('❌ Gaana download nahi ho saka.\n💡 ' + (mediaDl.explainError ? mediaDl.explainError(e) || 'Thori der baad try karo.' : 'Thori der baad try karo.'));
+        // FIX: reply bina await/.catch ke thi — reply fail ho to unhandled rejection
+        reply('❌ Gaana download nahi ho saka.\n💡 ' + (mediaDl.explainError ? mediaDl.explainError(e) || 'Thori der baad try karo.' : 'Thori der baad try karo.')).catch(() => {});
     }
 });
 cmd({
@@ -198,7 +199,8 @@ cmd({
         await conn.sendMessage(from, { video: d.buffer, mimetype: 'video/mp4', caption: `🎬 *${v.title}*${FOOT()}` }, { quoted: mek });
     } catch (e) {
         console.warn('[KVIDEOSONG]', (e.details && e.details.join(' | ')) || e.message);
-        reply('❌ Video song download nahi ho saka.\n💡 ' + (mediaDl.explainError ? mediaDl.explainError(e) || 'Thori der baad try karo.' : 'Thori der baad try karo.'));
+        // FIX: reply bina await/.catch ke thi — reply fail ho to unhandled rejection
+        reply('❌ Video song download nahi ho saka.\n💡 ' + (mediaDl.explainError ? mediaDl.explainError(e) || 'Thori der baad try karo.' : 'Thori der baad try karo.')).catch(() => {});
     }
 });
 

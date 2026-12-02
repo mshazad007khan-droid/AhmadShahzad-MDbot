@@ -104,7 +104,7 @@ cmd({
     await conn.sendMessage(from, { react: { text: '⏳', key: m.key } });
 
     const apiUrl = `https://bk9.fun/download/instagram?url=${encodeURIComponent(igUrl)}`;
-    const response = await axios.get(apiUrl);
+    const response = await axios.get(apiUrl, { timeout: 20000 });
 
     if (!response.data?.status || !response.data?.BK9?.[0]?.url) {
       await conn.sendMessage(from, { react: { text: '❌', key: m.key } });
@@ -114,7 +114,7 @@ cmd({
     const videoUrl = response.data.BK9[0].url;
     await conn.sendMessage(from, { react: { text: '📶', key: m.key } });
 
-    const videoResponse = await axios.get(videoUrl, { responseType: 'arraybuffer' });
+    const videoResponse = await axios.get(videoUrl, { responseType: 'arraybuffer', timeout: 45000, maxContentLength: 100 * 1024 * 1024, maxBodyLength: 100 * 1024 * 1024 });
     if (!videoResponse.data) {
       await conn.sendMessage(from, { react: { text: '❌', key: m.key } });
       return reply('❌ Failed to download the video. Please try again later.');
@@ -157,7 +157,7 @@ cmd({
     await conn.sendMessage(from, { react: { text: '⏳', key: m.key } });
 
     const apiUrl = `https://jawad-tech.vercel.app/downloader?url=${encodeURIComponent(igUrl)}`;
-    const response = await axios.get(apiUrl);
+    const response = await axios.get(apiUrl, { timeout: 20000 });
 
     const data = response.data;
 
@@ -205,7 +205,7 @@ async (conn, mek, m, { from, args, q, reply }) => {
         reply("Downloading video, please wait...");
         
         const apiUrl = `https://rest-lily.vercel.app/api/downloader/igdl?url=${q}`;
-        const { data } = await axios.get(apiUrl);
+        const { data } = await axios.get(apiUrl, { timeout: 20000 });
         
         if (!data.status || !data.data || !data.data[0]) return reply("Failed to fetch Instagram video.");
         

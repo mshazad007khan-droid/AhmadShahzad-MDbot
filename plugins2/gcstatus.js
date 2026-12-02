@@ -35,12 +35,12 @@ cmd({
 
         if (imgMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: imgMsg, mtype: 'imageMessage' }, `./tmp/gcstat_${Date.now()}`);
-            await conn.sendMessage('status@broadcast', { image: { url: filePath }, caption: text || '' }, opts);
-            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+            try { await conn.sendMessage('status@broadcast', { image: { url: filePath }, caption: text || '' }, opts); }
+            finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         } else if (vidMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: vidMsg, mtype: 'videoMessage' }, `./tmp/gcstat_${Date.now()}`);
-            await conn.sendMessage('status@broadcast', { video: { url: filePath }, caption: text || '' }, opts);
-            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
+            try { await conn.sendMessage('status@broadcast', { video: { url: filePath }, caption: text || '' }, opts); }
+            finally { try { require('fs').unlinkSync(filePath); } catch (_) {} } // R-4: tmp file finally mein saaf (send throw kare to bhi)
         } else {
             await conn.sendMessage('status@broadcast', { text }, opts);
         }
