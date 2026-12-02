@@ -78,14 +78,23 @@ const counters = new Map();   // chat -> { stop: bool }
 
 cmd({
     pattern: 'count',
-    alias: ['cd', 'counting', 'countdown'],
+    alias: ['counting'],
     desc: 'Jitna likho utne message (1,2,3...) usi chat mein bhejo',
     category: 'tools',
     react: '🔢',
     use: '.count 100  |  .count 20 down  |  .count stop',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    const { reply, args, from, isOwner, isAdmins } = ctx;
+    const { reply, args, from, isOwner, isAdmins, command } = ctx;
+    // FIX: .cd pehle timer tha (fresh-pack wala countdown), lekin is file ka
+    // `count` pattern usay bhi apne andar khainch leta tha (alias merge),
+    // is liye .cd number bhejne lag gaya tha. Ab .cd se timer hi chalega.
+    if (String(command || '').toLowerCase() === 'cd') {
+        const sec = Math.min(10, Math.max(3, parseInt(ctx.q) || 5));
+        await reply(`⏳ *Countdown: ${sec}*`);
+        setTimeout(() => { conn.sendMessage(from, { text: `⏰ *Time up!* (${sec} seconds)` }, { quoted: mek }).catch(() => {}); }, sec * 1000);
+        return;
+    }
     if (!(isOwner || isAdmins || !ctx.isGroup)) return reply('⛔ Group mein ye sirf admin / owner chala sakta hai.');
     const a0 = String(args[0] || '').toLowerCase();
     if (['stop', 'cancel', 'band'].includes(a0)) {

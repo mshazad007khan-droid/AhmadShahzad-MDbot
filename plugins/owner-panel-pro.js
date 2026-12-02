@@ -544,7 +544,12 @@ cmd({
         let content = fs.readFileSync(configPath, 'utf8');
         content = content.replace(/PREFIX:\s*process\.env\.PREFIX\s*\|\|\s*["'][^"']*["']/, `PREFIX: process.env.PREFIX || "${newPrefix}"`);
         fs.writeFileSync(configPath, content);
-        return ctx.reply(`🔧 *Prefix changed to:* ${newPrefix}\n\n⚠️ Bot ko redeploy karo (hosting panel se).`);
+        // FIX: sirf file badalne se prefix tab tak nahi badalta jab tak bot
+        // restart na ho — aur Railway par redeploy file ko wapas purana kar
+        // deta hai, is liye prefix kabhi badalta hi nahi tha. Ab memory mein
+        // bhi foran badal do (main.js har message par config.PREFIX padhta hai).
+        config.PREFIX = newPrefix;
+        return ctx.reply(`🔧 *Prefix changed to:* ${newPrefix}\n\n✅ Abhi se lag gaya — dobara deploy ki zaroorat nahi. (Restart ke baad file wali value chalegi; agar Railway mein PREFIX env set hai to wahi jeetega.)`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
     }

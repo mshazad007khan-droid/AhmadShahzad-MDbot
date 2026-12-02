@@ -41,7 +41,7 @@ cmd({
 
 cmd({
     pattern: 'crypto',
-    alias: ['coin', 'cryptoprice', 'btc'],
+    alias: ['cryptoprice', 'btc'],
     desc: 'Crypto ki live price: .crypto bitcoin',
     category: 'tools',
     react: '🪙',

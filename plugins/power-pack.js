@@ -416,7 +416,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'setdesc',
-    alias: ['gdesc'],
+    alias: [],
     desc: 'Owner: Group description change',
     category: 'owner',
     react: '📝',
@@ -437,7 +437,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'setname',
-    alias: ['gname'],
+    alias: [],
     desc: 'Owner: Group ka naam change',
     category: 'owner',
     react: '✏️',

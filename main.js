@@ -768,6 +768,11 @@ function setupAutoRestart(socket, number) {
             restartCounts.delete(sanitizedNumber);
             await deleteSessionFromMongoDB(sanitizedNumber);
             await removeNumberFromMongoDB(sanitizedNumber);
+            // SESSION FIX: delete karne se pehle creds ka backup SESSION
+            // folder se BAHAR rakho (folder delete hota hai, andar wala
+            // backup bhi mit jata) — agar 401 stale/corrupt creds ki wajah
+            // se aaya ho to backup se recover ho sakta hai.
+            try { const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json'); if (fs.existsSync(cf)) fs.copyFileSync(cf, path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`)); } catch (_) {}
             await fs.remove(path.join(SESSION_ROOT, `session_${sanitizedNumber}`)).catch(() => {});
             await UB.resetAll(sanitizedNumber).catch(() => {});   // v12.2: logout = customize settings bhi reset
             ahmadLog(`${sanitizedNumber} logged out by user — session removed`, 'info');
@@ -854,6 +859,38 @@ async function ahmadPair(number, res = null) {
         let localRegistered = false;
         if (fs.existsSync(localCredsPath)) {
             try { localRegistered = isPairedCreds(JSON.parse(fs.readFileSync(localCredsPath, 'utf8'))); } catch (_) {}
+            // SESSION FIX (raat ko session urne ka ilaaj): volume full hone par
+            // creds.json aadhi/corrupt likhi ja sakti hai. Pehle wo corrupt file
+            // hi "no session" samajh kar POORA session folder delete kar deta
+            // tha — dobara pair karna padta tha. Ab pehle backup (creds.json.bak)
+            // se wapas lao; backup bhi na ho to folder delete MAT karo.
+            if (!localRegistered) {
+                const bakPath = localCredsPath + '.bak';
+                try {
+                    if (fs.existsSync(bakPath)) {
+                        const bak = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+                        if (isPairedCreds(bak)) {
+                            fs.copyFileSync(bakPath, localCredsPath);
+                            localRegistered = true;
+                            ahmadLog(`Session ${sanitizedNumber} backup (creds.json.bak) se wapas laaya gaya — corrupt creds theek ki`, 'success');
+                        }
+                    }
+                } catch (_) {}
+                // 401 par bahar rakha backup bhi try karo
+                if (!localRegistered) {
+                    try {
+                        const outer = path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`);
+                        if (fs.existsSync(outer)) {
+                            const bak = JSON.parse(fs.readFileSync(outer, 'utf8'));
+                            if (isPairedCreds(bak)) {
+                                fs.copyFileSync(outer, localCredsPath);
+                                localRegistered = true;
+                                ahmadLog(`Session ${sanitizedNumber} bahar wale backup se wapas laaya gaya`, 'success');
+                            }
+                        }
+                    } catch (_) {}
+                }
+            }
         }
 
         if (localRegistered || (existingSession && isPairedCreds(existingSession))) knownPaired.add(sanitizedNumber);
@@ -868,7 +905,14 @@ async function ahmadPair(number, res = null) {
             ahmadLog(`Restored session from MongoDB for ${sanitizedNumber}`, 'success');
         } else {
             ahmadLog(`No session for ${sanitizedNumber} — new pairing required`, 'info');
-            if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
+            // SESSION FIX: creds.json maujood hai lekin corrupt/backup bhi nahi —
+            // folder delete karne se session hamesha ke liye khatam ho jata tha.
+            // Sirf tab saaf karo jab creds file hai hi nahi (waqai naya pairing).
+            if (!fs.existsSync(localCredsPath)) {
+                if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
+            } else {
+                ahmadLog(`Session files ${sanitizedNumber} ke liye mehfooz rakhi hain (creds corrupt, backup nahi) — dobara pair karo, purani files se kuch recover ho sakta hai`, 'warning');
+            }
             // v12.2: naya pairing = purani saari customize settings (naam, pic, owner, prefix, mode ...) reset
             await UB.resetAll(sanitizedNumber).catch(() => {});
         }
@@ -1026,9 +1070,18 @@ async function ahmadPair(number, res = null) {
         const credsFile = path.join(sessionPath, 'creds.json');
         conn.ev.on('creds.update', () => {
             const run = async () => {
-                try { await saveCreds(); } catch (e) { ahmadLog(`saveCreds ${sanitizedNumber}: ${e.message}`, 'warning'); }
+                try { await saveCreds(); } catch (e) {
+                    // Volume full ho to save fail hoti hai — yehi raat ko session
+                    // urne ki sab se bari wajah hai, is liye zor se log karo.
+                    ahmadLog(`saveCreds ${sanitizedNumber}: ${e.message}${/ENOSPC|no space/i.test(e.message) ? ' — ⚠️ VOLUME FULL! Session save nahi ho rahi, restart par session ja sakta hai.' : ''}`, 'warning');
+                }
                 try {
                     const creds = JSON.parse(await fs.readFile(credsFile, 'utf8'));
+                    // SESSION FIX: har kamyab save ke baad creds.json ka backup
+                    // rakho — Baileys seedha writeFile karta hai (atomic nahi),
+                    // disk full / crash par file aadhi reh sakti hai. Agli boot
+                    // par corrupt file mile to backup se session wapas aata hai.
+                    try { await fs.copyFile(credsFile, credsFile + '.bak'); } catch (_) {}
                     if (!isPairedCreds(creds)) return;
                     credsLatest.set(sanitizedNumber, creds);
                     if (!knownPaired.has(sanitizedNumber)) {

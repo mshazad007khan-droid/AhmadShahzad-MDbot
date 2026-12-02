@@ -64,6 +64,17 @@ if (vol) {
         try { copyMissing(backup, appData); } catch (e) { console.log('data default copy failed:', e.message); }
     }
     console.log(`💾 Volume mila${volFallback ? ' (fallback /data — RAILWAY_VOLUME_MOUNT_PATH set nahi tha)' : ''}: ${vol}  → DATA_DIR=${process.env.DATA_DIR}  SESSION_DIR=${process.env.SESSION_DIR}`);
+    // SESSION FIX: volume full ho to session save fail hoti hai aur raat ko
+    // session ur jata hai — start par hi khali jagah bata do, taake logs mein saaf dikhe.
+    try {
+        if (typeof fs.statfsSync === 'function') {
+            const st = fs.statfsSync(vol);
+            const freeMB = Math.round(st.bfree * st.bsize / 1048576);
+            const totalMB = Math.round(st.blocks * st.bsize / 1048576);
+            if (freeMB < 50) console.log(`⚠️ VOLUME ALMOST FULL: sirf ${freeMB} MB khali (${totalMB} MB total) — session save fail ho sakti hai!`);
+            else console.log(`💾 Volume free: ${freeMB} MB / ${totalMB} MB`);
+        }
+    } catch (_) {}
 } else {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }
