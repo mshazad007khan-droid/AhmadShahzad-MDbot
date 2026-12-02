@@ -839,6 +839,16 @@ function setupAutoRestart(socket, number) {
         // 2) Pairing was never completed (code not entered) -> nothing to keep alive
         const registered = isPairedCreds(socket.authState && socket.authState.creds);
         if (!registered && statusCode !== DisconnectReason.restartRequired) {
+            // PAIR FIX: 405 (client too old) pairing ke doran aaye to neeche wala 405
+            // branch kabhi nahi chalta tha (ye early return pehle aa jata hai) — purana
+            // WA version 3 ghante tak cache mein rehta aur har naya code request dobara
+            // 405 khata tha = pairing kabhi nahi hoti thi. Cache yahin saaf karo taake
+            // agla /code request live version le. Reconnect yahan nahi karte (naya code
+            // chup-chaap ban jata aur user ko pata na chalta); user dobara code mangega.
+            if (statusCode === 405) {
+                waVersionCache = { at: 0, version: null, src: '' };
+                ahmadLog(`Session ${sanitizedNumber}: 405 (client too old) pairing ke doran — WA version cache saaf, agla code request live version lega`, 'error');
+            }
             dropSocket(sanitizedNumber);
             return;
         }
@@ -914,13 +924,16 @@ async function ahmadPair(number, res = null) {
     try {
         const sessionPath = path.join(SESSION_ROOT, `session_${sanitizedNumber}`);
 
-        // Same number ne 100s ke andar dobara code manga aur pehla socket abhi zinda hai -> WAHI code wapas do.
+        // Same number ne dobara code manga aur pehla socket abhi zinda hai -> WAHI code wapas do.
         // (Pehle har click purana socket tod ke naya code banata tha, to user purana code dalta tha = "could not link device".)
+        // PAIR FIX: WhatsApp pairing code sirf ~60 second mein expire hota hai — 100s purana
+        // code wapas dena matlab user ko mara hua code dena. Sirf 45s tak ka code reuse karo,
+        // uske baad naya code banao (neeche dropSocket + naya requestPairingCode).
         {
             const pc = global.__pairCodes && global.__pairCodes[sanitizedNumber];
             const sk = activeSockets.get(sanitizedNumber);
-            if (pc && sk && pc.conn === sk && !isNumberAlreadyConnected(sanitizedNumber) && Date.now() - pc.at < 100000 && res && !res.headersSent) {
-                return res.send({ code: pc.code, status: 'new_pairing' });
+            if (pc && sk && pc.conn === sk && !isNumberAlreadyConnected(sanitizedNumber) && Date.now() - pc.at < 45000 && res && !res.headersSent) {
+                return res.send({ code: pc.code, status: 'new_pairing', expiresInSec: 60 });
             }
         }
         if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
@@ -1198,7 +1211,9 @@ async function ahmadPair(number, res = null) {
                 if (!global.__pairCodes) global.__pairCodes = {};
                 global.__pairCodes[sanitizedNumber] = { code, at: Date.now(), conn };
                 if (res && !res.headersSent) {
-                    res.send({ code, status: 'new_pairing' });
+                    // PAIR FIX: website/.pair ko batao code ~60s mein expire hoga (pehle
+                    // website "kuch minute" kehti thi aur user aaram se code dalta tha).
+                    res.send({ code, status: 'new_pairing', expiresInSec: 60 });
                 }
             } catch (error) {
                 ahmadLog(`Failed to request pairing code: ${error.message}`, 'error');
@@ -2246,6 +2261,20 @@ async function sessionKeeperTick(label = 'watchdog') {
             if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down
             if (activeSockets.has(n)) {                                      // socket exists, still handshaking
                 const age = Date.now() - (socketCreationTime.get(n) || 0);
+                const sk = activeSockets.get(n);
+                // PAIR FIX: pairing ke doran wala socket (creds abhi registered nahi)
+                // 2 minute mein gira dena user ke haath se code chheen leta tha — dobara
+                // pairing (re-pairing) wala number knownNumbers mein aa jata hai, aur
+                // keeper chup-chaap naya socket bana kar naya code generate kar deta tha
+                // jo user ko kabhi dikhta hi nahi tha (purana code invalid). Pairing
+                // socket ko 10 minute do; uske baad sirf gira do (dobara pair nahi karte —
+                // user dobara code mangega to fresh milega).
+                if (sk && !(sk.authState && isPairedCreds(sk.authState.creds))) {
+                    if (age < 10 * 60 * 1000) continue;
+                    ahmadLog(`keeper: ${n} ki adhoori pairing 10 min se atki hui — socket gira raha hu (naya code dobara mangna hoga)`, 'warning');
+                    dropSocket(n);
+                    continue;
+                }
                 if (age < 120000) continue;
                 dropSocket(n);                                               // stuck for 2+ minutes -> restart it
             }

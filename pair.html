@@ -74,7 +74,7 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       <li>Upar number likh kar <b>Get Pair Code</b> dabayein.</li>
       <li>WhatsApp kholein ➜ <b>Settings ➜ Linked Devices</b>.</li>
       <li><b>Link a Device</b> ➜ <b>Link with phone number instead</b>.</li>
-      <li>Code daalein — bot connect ho jayega aur aapko inbox mein message milega.</li>
+      <li>Code <b>foran</b> daalein — pairing code sirf <b>~60 second</b> mein expire hota hai. Bot connect ho jayega aur aapko inbox mein message milega.</li>
       <li>Phir <b>.menu</b> likh kar saari commands dekhein. 🎉</li>
     </ol>
   </div>
@@ -103,6 +103,18 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
 (function(){
   var $=function(i){return document.getElementById(i)}, msg=$('msg'), go=$('go');
   function say(t,c){msg.textContent=t||'';msg.className=c||''}
+  // PAIR FIX: code sirf ~60 second mein expire hota hai (pehle website "kuch minute"
+  // kehti thi). Code milte hi 60s countdown dikhao taake user foran daale.
+  var cdTimer=null;
+  function startCountdown(sec){
+    if(cdTimer) clearInterval(cdTimer);
+    var left=sec;
+    function tick(){
+      if(left<=0){clearInterval(cdTimer);cdTimer=null;say('⌛ Code expire ho gaya — dobara Get Pair Code dabayein.','err');return}
+      say('⏳ Code expire hone mein: '+left+'s — foran WhatsApp mein daalein!','ok');left--;
+    }
+    tick();cdTimer=setInterval(tick,1000);
+  }
   // optional server picker (shows only when more than one server exists)
   fetch('/api/servers').then(function(r){return r.json()}).then(function(d){
     var s=(d&&d.servers)||[]; if(s.length<2) return;
@@ -117,7 +129,7 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
     var url='/code?number='+encodeURIComponent(n), sv=$('srv').value; if(sv) url+='&server='+encodeURIComponent(sv);
     fetch(url).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})}).then(function(x){
       var j=x.j||{};
-      if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';say('✅ Ye code WhatsApp mein daalein (kuch minute mein expire hoga).','ok')}
+      if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60)}
       else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. WhatsApp par .menu likhein.','ok')}
       else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}
       else{say('❌ '+(j.message||j.error||'Code nahi ban saka, dobara try karein.'),'err')}
