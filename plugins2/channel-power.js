@@ -61,6 +61,7 @@ cmd({
                 `./tmp/chstat_${Date.now()}`
             );
             await conn.sendMessage(jid, { image: { url: filePath }, caption: text || '📢 Update' });
+            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         } else {
             await conn.sendMessage(jid, { text });
         }
@@ -97,6 +98,7 @@ cmd({
             `./tmp/chstatimg_${Date.now()}`
         );
         await conn.sendMessage(jid, { image: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Image status post!\n📌 ${jid}`);
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
@@ -128,6 +130,7 @@ cmd({
             `./tmp/chstatvid_${Date.now()}`
         );
         await conn.sendMessage(jid, { video: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Video status post!\n📌 ${jid}`);
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });
@@ -200,6 +203,7 @@ cmd({
         });
         const buffer = await sticker.toBuffer();
         await conn.sendMessage(jid, { sticker: buffer });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Sticker post!\n📌 ${jid}`);
     } catch (e) { return ctx.reply('❌ ' + e.message); }
 });

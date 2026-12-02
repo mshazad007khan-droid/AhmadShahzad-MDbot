@@ -78,3 +78,30 @@ if (vol) {
 } else {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }
+
+// DISK AUDIT 2026-12-02 (R-4 + crash leftovers): crash ke baad bache tmp dirs (ahmad-dl-*,
+// ahmad-full-*, ahmad-vc-* ...) ka koi sweeper nahi tha — /tmp (container overlay) mein rehte
+// the, aur ./tmp (chstat_/gcstat_/stk_) ki files kabhi delete nahi hoti thin. Boot par purane
+// saaf karo, phir har ghante. Cookies file (aman-yt-cookies.txt) is sweep mein nahi aati.
+(function sweepOldTemp() {
+    const sweep = () => {
+        try {
+            const os = require('os');
+            const now = Date.now();
+            for (const [dir, prefixes, maxAge] of [
+                [os.tmpdir(), ['ahmad-'], 2 * 60 * 60 * 1000],
+                [path.join(__dirname, 'tmp'), ['chstat_', 'chstatimg_', 'chstatvid_', 'stk_', 'gcstat_'], 60 * 60 * 1000],
+            ]) {
+                if (!fs.existsSync(dir)) continue;
+                for (const name of fs.readdirSync(dir)) {
+                    if (!prefixes.some(p => name.startsWith(p))) continue;
+                    const p = path.join(dir, name);
+                    try { if (now - fs.statSync(p).mtimeMs > maxAge) fs.rmSync(p, { recursive: true, force: true }); } catch (_) {}
+                }
+            }
+        } catch (_) {}
+    };
+    sweep();
+    const t = setInterval(sweep, 60 * 60 * 1000);
+    if (t.unref) t.unref();
+})();

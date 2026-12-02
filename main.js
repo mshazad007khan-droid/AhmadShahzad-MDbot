@@ -422,6 +422,10 @@ function dropSocket(n) {
         try { s.ev.removeAllListeners(); } catch (_) {}
         try { s.ws.close(); } catch (_) {}
     }
+    // SELFHEAL-TIMER FIX: dropSocket sirf listeners/WS band karta tha — selfheal ka 45s probe timer
+    // zinda rehta tha aur dead conn ko probe karta rehta tha (terminal drop: 401/reset/disconnect
+    // par timer kabhi nahi rukta tha, kyunke close-listener pehle hi hata diya jata tha).
+    try { require('./lib/selfheal').detach(n); } catch (_) {}
     activeSockets.delete(n);
     socketCreationTime.delete(n);
     flushCredsToDb(n);   // v12.1: pending creds MongoDB mein likh do
@@ -430,6 +434,7 @@ function dropSocket(n) {
 }
 
 const restartCounts = new Map();
+const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 
 // ===========================================================
 // SPEED & SAFETY HELPERS
@@ -469,7 +474,7 @@ function fetchGroupMeta(conn, key, jid) {
             groupMetaFailed.delete(key);
             while (groupMetaCache.size > GROUP_META_MAX) groupMetaCache.delete(groupMetaCache.keys().next().value);
             return meta;
-        } catch (e) { groupMetaFailed.set(key, Date.now()); throw e; }
+        } catch (e) { groupMetaFailed.set(key, Date.now()); if (groupMetaFailed.size > 1000) groupMetaFailed.delete(groupMetaFailed.keys().next().value); throw e; }
         finally { groupMetaRelease(); groupMetaInflight.delete(key); }
     })();
     groupMetaInflight.set(key, p);
@@ -574,6 +579,27 @@ const SERVER_ID = String(process.env.SERVER_ID || '1');
 const SERVER_NAME = process.env.SERVER_NAME || `Server ${SERVER_ID.padStart(2, '0')}`;
 const MAX_SESSIONS = Math.max(1, Number(process.env.MAX_SESSIONS || 50));
 const connectedCount = () => Array.from(activeSockets.keys()).filter(isNumberAlreadyConnected).length;
+
+// ZOMBIE FIX: "live" socket woh hai jo asal mein WhatsApp se baat kar raha ho — sirf s.user
+// kaafi nahi (creds.me kabhi clear nahi hota, dead socket bhi "connected" dikhta hai).
+// Live = socket hai + (haal ka kamyab selfheal ping, ya abhi-abhi open hua ho). /api/health aur
+// /api/diag isi ko use karte hain.
+function liveSessionNumbers() {
+    const out = [];
+    let SH = null; try { SH = require('./lib/selfheal'); } catch (_) {}
+    for (const n of activeSockets.keys()) {
+        const sock = activeSockets.get(n);
+        if (!sock || !sock.user) continue;
+        const st = SH && typeof SH.getStatus === 'function' ? SH.getStatus(n) : null;
+        if (st && st.lastPingAt) {
+            if (st.lastPingOk && Date.now() - st.lastPingAt < 5 * 60 * 1000) out.push(n);
+            continue;
+        }
+        const openedAt = lastOpenAt.get(n) || socketCreationTime.get(n) || 0;
+        if (openedAt && Date.now() - openedAt < 5 * 60 * 1000) out.push(n);
+    }
+    return out;
+}
 
 
 // ---------- LOGICAL SERVERS (10 servers, ONE url) ----------
@@ -730,6 +756,11 @@ const blockedUntil = new Map();      // number -> timestamp (banned / replaced c
 function scheduleReconnect(number, wait, reason) {
     const n = String(number).replace(/[^0-9]/g, '');
     if (reconnectTimers.has(n)) return;                 // already scheduled
+    // COOL-DOWN FIX: 440 (90s) / 403 (300s) ke dauran selfheal (1.5s) ya keeper (2s) ka reconnect
+    // cool-down ko bypass kar deta tha — 440/403 loop banta tha. Cool-down khatam hone se pehle
+    // reconnect mat karo.
+    const until = blockedUntil.get(n) || 0;
+    if (until > Date.now()) wait = Math.max(wait, until - Date.now());
     ahmadLog(`Reconnecting ${n} in ${Math.round(wait / 1000)}s (${reason})`, 'warning');
     const t = setTimeout(async () => {
         reconnectTimers.delete(n);
@@ -750,7 +781,7 @@ function setupAutoRestart(socket, number) {
 
     socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
         if (connection !== 'close') return;
 
         const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
@@ -772,7 +803,19 @@ function setupAutoRestart(socket, number) {
             // folder se BAHAR rakho (folder delete hota hai, andar wala
             // backup bhi mit jata) — agar 401 stale/corrupt creds ki wajah
             // se aaya ho to backup se recover ho sakta hai.
-            try { const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json'); if (fs.existsSync(cf)) fs.copyFileSync(cf, path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`)); } catch (_) {}
+            // 401-BACKUP FIX: agar session kabhi open hi nahi hua tha to ye creds shak wali hain
+            // (stale/corrupt) — inhe normal backup naam se mat rakho, warna agli boot par restore
+            // hokar dobara 401 aayega (401 loop). Shak wali ko .suspect naam do — restore path
+            // sirf creds-backup-<n>.json parhta hai, .suspect ko nahi.
+            try {
+                const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json');
+                if (fs.existsSync(cf)) {
+                    const dest = lastOpenAt.has(sanitizedNumber)
+                        ? path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`)
+                        : path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.suspect.json`);
+                    fs.copyFileSync(cf, dest);
+                }
+            } catch (_) {}
             await fs.remove(path.join(SESSION_ROOT, `session_${sanitizedNumber}`)).catch(() => {});
             await UB.resetAll(sanitizedNumber).catch(() => {});   // v12.2: logout = customize settings bhi reset
             ahmadLog(`${sanitizedNumber} logged out by user — session removed`, 'info');
@@ -801,11 +844,30 @@ function setupAutoRestart(socket, number) {
             return scheduleReconnect(sanitizedNumber, 300000, 'forbidden (403)');
         }
 
+        // 4b) 411 multideviceMismatch / 500 badSession aksar PERMANENT hote hain — hamesha retry sirf
+        // reconnect loop + rate-limit banata hai, user ko kabhi pata nahi chalta ke dobara pair karna
+        // hai. 5 lagatar fails ke baad 1 ghanta ruko (session delete NAHI hoti — backup se re-pair
+        // ka chance rehta hai); keeper 1 ghante baad dobara koshish karega.
+        if (statusCode === 411 || statusCode === 500) {
+            const c = (permFailCounts.get(sanitizedNumber) || 0) + 1;
+            permFailCounts.set(sanitizedNumber, c);
+            if (c >= 5) {
+                permFailCounts.delete(sanitizedNumber);
+                blockedUntil.set(sanitizedNumber, Date.now() + 3600000);
+                ahmadLog(`Session ${sanitizedNumber}: ${statusCode} lagatar 5 baar — 1 ghante ke liye reconnect roka (dobara pairing ki zaroorat ho sakti hai). Session delete nahi hui.`, 'error');
+                return;
+            }
+        } else {
+            permFailCounts.delete(sanitizedNumber);
+        }
+
         // 5) Everything else (timeouts, network, server restarts) is temporary -> keep trying forever
         const attempts = (restartCounts.get(sanitizedNumber) || 0) + 1;
         restartCounts.set(sanitizedNumber, attempts);
+        // 515 FIX: pehle har 515 par sirf 1s wait tha — server baar-baar 515 de to 1s ka reconnect
+        // storm banta tha. Ab 515 par bhi backoff (5s se 30s tak).
         const wait = statusCode === DisconnectReason.restartRequired
-            ? 1000
+            ? Math.min(5000 * Math.pow(2, Math.min(attempts - 1, 3)), 30000) + Math.floor(Math.random() * 1000)
             : Math.min(3000 * Math.pow(2, Math.min(attempts - 1, 4)), 45000) + Math.floor(Math.random() * 2000)   // v13.5: max 45s (pehle 5 minute tak);
         scheduleReconnect(sanitizedNumber, wait, `attempt ${attempts}`);
     });
@@ -1489,16 +1551,40 @@ router.get('/api/build', (req, res) => { res.set('Cache-Control', 'no-store'); r
 
 router.get('/api/health', (req, res) => {
     res.set('Cache-Control', 'no-store');
+    // HEALTH FIX: pehle hamesha ok:true milta tha — WhatsApp socket mara hua bhi ho to Railway ko
+    // sab theek lagta tha aur wo kabhi restart nahi karta tha ("deployment running, bot dead" —
+    // yehi reported symptom hai). Ab: paired sessions hon, 15 min uptime ho, koi live session na
+    // ho, aur koi reconnect bhi pending na ho, to 503 — Railway restart karega aur bot wapas aayega.
+    // Fresh boot (15 min se kam), koi paired session na ho, ya reconnect pending ho to ok rehta hai
+    // (warna restart loop hoga).
+    const uptimeSec = Math.floor(process.uptime());
+    let saved = 0;
+    try { saved = localRegisteredNumbers().length; } catch (_) {}
+    const live = liveSessionNumbers().length;
+    const recovering = reconnectTimers.size > 0 || Array.from(blockedUntil.values()).some(t => t > Date.now());
+    if (saved > 0 && live === 0 && uptimeSec > 900 && !recovering) {
+        return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, timestamp: new Date().toISOString() });
+    }
     res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', timestamp: new Date().toISOString() });
 });
 
 router.get('/api/diag', (req, res) => {
     res.set('Cache-Control', 'no-store');
     const mem = process.memoryUsage();
+    // DISK AUDIT 2026-12-02 (R-1): SESSION_DIR ka size code mein kahin nazar nahi aata tha —
+    // yehi woh jagah hai jo chup-chaap barh sakti hai. Diag mein total + per-session size dikhao,
+    // taake Railway par bina shell ke pata chale ke volume kis cheez se bhara hai.
+    const dirSizeBytes = (dir) => { let t = 0; try { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); try { t += e.isDirectory() ? dirSizeBytes(p) : fs.statSync(p).size; } catch (_) {} } } catch (_) {} return t; };
+    let sessionSizes = [];
+    try { sessionSizes = fs.readdirSync(SESSION_ROOT).filter(d => /^session_\d+$/.test(d)).map(d => ({ number: d.replace('session_', ''), sizeMB: Math.round(dirSizeBytes(path.join(SESSION_ROOT, d)) / 104857.6) / 10 })); } catch (_) {}
     res.json({
         uptimeSec: Math.floor(process.uptime()), rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
         volume: process.env.RAILWAY_VOLUME_MOUNT_PATH || null, sessionDir: SESSION_ROOT, dataDir: process.env.DATA_DIR || null,
-        sockets: activeSockets.size, connected: connectedCount(), reconnectQueue: reconnectTimers.size,
+        sessionSizeMB: Math.round(dirSizeBytes(SESSION_ROOT) / 104857.6) / 10, sessions: sessionSizes,
+        volumeFreeMB: (function () { try { const st = fs.statfsSync(SESSION_ROOT); return Math.round(st.bfree * st.bsize / 1048576); } catch (_) { return null; } })(),
+        sockets: activeSockets.size, connected: connectedCount(), liveSessions: liveSessionNumbers(), reconnectQueue: reconnectTimers.size,
+        lastOpenSecAgo: Object.fromEntries(Array.from(lastOpenAt.entries()).map(([n, t]) => [n, Math.round((Date.now() - t) / 1000)])),
+        ping: (function () { const o = {}; try { const SH = require('./lib/selfheal'); for (const n of activeSockets.keys()) { const s = SH.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
         savedSessions: localRegisteredNumbers().length, node: process.version,
         recentCloses: (global.__closeLog || []).slice(-15)
     });
@@ -2135,11 +2221,21 @@ function gracefulShutdown(signal) {
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-process.on('uncaughtException', (err) => {
-    ahmadLog(`Uncaught exception: ${err.message}`, 'error');
-});
-process.on('unhandledRejection', (reason) => {
-    ahmadLog(`Unhandled rejection: ${reason && reason.message ? reason.message : reason}`, 'error');
-});
+const __crashTimes = [];
+function __noteCrash(kind, msg) {
+    ahmadLog(`${kind}: ${msg}`, 'error');
+    const now = Date.now();
+    __crashTimes.push(now);
+    while (__crashTimes.length && now - __crashTimes[0] > 60000) __crashTimes.shift();
+    // UNCAUGHT-STORM FIX: aik-do errors theek hain (log hi kaafi), lekin 60s mein 5+ uncaught
+    // errors ka matlab hai state kharab hai — zinda process + dead bot (zombie) se behtar hai
+    // saaf restart (Railway restartPolicy ALWAYS se wapas uthega, sessions mehfooz rehti hain).
+    if (__crashTimes.length >= 5) {
+        ahmadLog(`Uncaught error storm (${__crashTimes.length}/60s) — restarting process`, 'error');
+        gracefulShutdown('uncaught-storm');
+    }
+}
+process.on('uncaughtException', (err) => { __noteCrash('Uncaught exception', err && err.message ? err.message : String(err)); });
+process.on('unhandledRejection', (reason) => { __noteCrash('Unhandled rejection', reason && reason.message ? reason.message : String(reason)); });
 
 module.exports = router;

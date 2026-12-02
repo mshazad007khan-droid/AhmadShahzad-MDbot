@@ -51,9 +51,11 @@ cmd({
         if (imgMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: imgMsg, mtype: 'imageMessage' }, `./tmp/chstat_${Date.now()}`);
             await conn.sendMessage(jid, { image: { url: filePath }, caption: text || '📢 Channel Update' });
+            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         } else if (vidMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: vidMsg, mtype: 'videoMessage' }, `./tmp/chstat_${Date.now()}`);
             await conn.sendMessage(jid, { video: { url: filePath }, caption: text || '📢 Channel Update' });
+            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         } else {
             await conn.sendMessage(jid, { text });
         }
@@ -94,6 +96,7 @@ cmd({
             `./tmp/chstatimg_${Date.now()}`
         );
         await conn.sendMessage(jid, { image: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Image status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -130,6 +133,7 @@ cmd({
             `./tmp/chstatvid_${Date.now()}`
         );
         await conn.sendMessage(jid, { video: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Video status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -172,6 +176,7 @@ cmd({
         });
         const buffer = await sticker.toBuffer();
         await conn.sendMessage(jid, { sticker: buffer });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Sticker post!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -228,8 +233,10 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     if (!(await requirePremium(ctx))) return;
-    // chforward bot ke apne account se forward karta hai — sirf owner / paired user (gcforward jaisa), koi ajnabi nahi
-    if (!require('../lib/premium-check').isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
+    // chforward: owner / paired user ya GROUP ADMIN chala sakta hai.
+    // Pehle sirf session user ki ijazat thi, is liye group admin ko "owner only"
+    // aata tha jabke purani (channel-power wali) version mein admin chala sakta tha.
+    if (!require('../lib/premium-check').isSessionUser(ctx) && !ctx.isAdmins) return ctx.reply('⛔ Ye command sirf bot se paired user / owner ya group admin chala sakta hai.');
     return require('../lib/chforward').run(conn, mek, ctx, (ctx.args || []).join(' '));
 });
 

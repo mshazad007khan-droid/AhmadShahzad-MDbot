@@ -51,9 +51,11 @@ cmd({
         if (imgMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: imgMsg, mtype: 'imageMessage' }, `./tmp/chstat_${Date.now()}`);
             await conn.sendMessage(jid, { image: { url: filePath }, caption: text || '📢 Channel Update' });
+            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         } else if (vidMsg) {
             const filePath = await conn.downloadAndSaveMediaMessage({ msg: vidMsg, mtype: 'videoMessage' }, `./tmp/chstat_${Date.now()}`);
             await conn.sendMessage(jid, { video: { url: filePath }, caption: text || '📢 Channel Update' });
+            try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         } else {
             await conn.sendMessage(jid, { text });
         }
@@ -94,6 +96,7 @@ cmd({
             `./tmp/chstatimg_${Date.now()}`
         );
         await conn.sendMessage(jid, { image: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Image status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -130,6 +133,7 @@ cmd({
             `./tmp/chstatvid_${Date.now()}`
         );
         await conn.sendMessage(jid, { video: { url: filePath }, caption });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Video status post ho gaya!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);
@@ -172,6 +176,7 @@ cmd({
         });
         const buffer = await sticker.toBuffer();
         await conn.sendMessage(jid, { sticker: buffer });
+        try { require('fs').unlinkSync(filePath); } catch (_) {} // R-4: send ke baad tmp file saaf (warna ./tmp bhar jata hai)
         return ctx.reply(`✅ Sticker post!\n📌 ${jid}`);
     } catch (e) {
         return ctx.reply('❌ ' + e.message);

@@ -39,7 +39,23 @@ function poolDir(conn) {
 function loadIndex(conn) {
     try { return JSON.parse(fs.readFileSync(path.join(poolDir(conn), 'index.json'), 'utf8')); } catch (_) { return {}; }
 }
-function saveIndex(conn, idx) { fs.writeFileSync(path.join(poolDir(conn), 'index.json'), JSON.stringify(idx, null, 1)); }
+function saveIndex(conn, idx) {
+    // DISK AUDIT 2026-12-02 (R-2): sticker pool ka koi cap nahi tha — har .sts par aik .webp,
+    // kabhi delete nahi hota tha. Ab per-user cap: 50 stickers / 20 MB, sab se purane pehle delete.
+    try {
+        const dir = poolDir(conn);
+        const names = Object.keys(idx).sort((a, b) => (idx[a].at || 0) - (idx[b].at || 0));
+        let total = 0; const sizes = {};
+        for (const n of names) { try { sizes[n] = fs.statSync(path.join(dir, n + '.webp')).size; total += sizes[n]; } catch (_) { sizes[n] = 0; } }
+        while (names.length > 50 || total > 20 * 1024 * 1024) {
+            const old = names.shift(); if (!old) break;
+            total -= sizes[old] || 0;
+            try { fs.unlinkSync(path.join(dir, old + '.webp')); } catch (_) {}
+            delete idx[old];
+        }
+    } catch (_) {}
+    fs.writeFileSync(path.join(poolDir(conn), 'index.json'), JSON.stringify(idx, null, 1));
+}
 const cleanName = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9_\-\u0600-\u06ff]/g, '').slice(0, 20);
 function readSticker(conn, name) {
     const f = path.join(poolDir(conn), name + '.webp');
@@ -133,6 +149,9 @@ try {
                     // sirf kaam ki cheezein: reaction / sticker / koi anjaan field (native sticker-reaction inhi mein se ek hoga)
                     if ((rc || st || res.encReactionMessage || keys.length) && (Buffer.isBuffer(r) || r instanceof Uint8Array)) {
                         const strip = (o) => { try { return JSON.parse(JSON.stringify(o, (k, v) => (v && v.type === 'Buffer') || (typeof v === 'string' && v.length > 200) ? '[big]' : v)); } catch (_) { return null; } };
+                        // DISK AUDIT 2026-12-02 (R-5): sr-capture.log append-only tha, koi cap nahi —
+                        // CAP on rehne par har message aik line likhta tha. 1 MB se bari ho to truncate karo.
+                        try { if (fs.existsSync(CAP_FILE) && fs.statSync(CAP_FILE).size > 1024 * 1024) fs.writeFileSync(CAP_FILE, ''); } catch (_) {}
                         fs.appendFileSync(CAP_FILE, JSON.stringify({ t: new Date().toISOString(), keys: Object.keys(res).filter(k => res[k] != null), reaction: rc ? strip(rc) : null, sticker: st ? strip({ ctx: st.contextInfo, animated: st.isAnimated, mime: st.mimetype }) : null, other: strip(Object.fromEntries(keys.filter(k => k !== 'reactionMessage' && k !== 'stickerMessage').map(k => [k, res[k]]))), hex: Buffer.from(r).toString('hex').slice(0, 6000) }) + '\n');
                     }
                 } catch (_) {}
