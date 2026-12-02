@@ -11,7 +11,7 @@ const { requirePremium, isOwner, isPremiumUser } = require('../lib/premium-check
 // ===========================================================
 cmd({
     pattern: 'setpp',
-    alias: ['setdp', 'setprofile', 'setbotpp'],
+    alias: ['setdp', 'botpic', 'setprofile', 'setbotpp'],
     desc: 'Premium/Owner: Bot ki profile pic change karo',
     category: 'tools',
     react: '🖼️',
@@ -70,7 +70,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'setbotname',
-    alias: ['setwa', 'renamebot'],
+    alias: ['botname', 'setwa', 'renamebot'],
     desc: 'Premium/Owner: Bot ka WhatsApp naam change karo',
     category: 'tools',
     react: '✏️',
@@ -200,8 +200,12 @@ cmd({
                 { msg: imgMsg, mtype: 'imageMessage' },
                 `./tmp/allpp_${Date.now()}`
             );
-            await conn.updateProfilePicture(conn.user.id, { url: filePath });
-            await fs.remove(filePath).catch(() => {});
+            try {
+                await conn.updateProfilePicture(conn.user.id, { url: filePath });
+            } finally {
+                // R-4: tmp file finally mein saaf (update fail ho to bhi)
+                await fs.remove(filePath).catch(() => {});
+            }
             results.push('✅ DP updated');
         } catch (e) { results.push('❌ DP fail: ' + e.message); }
     }

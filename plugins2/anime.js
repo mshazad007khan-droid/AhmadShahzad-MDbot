@@ -71,7 +71,7 @@ const JIKAN = 'https://api.jikan.moe/v4';
 // ═══════════════════════════════════════════
 cmd({
     pattern: 'anime',
-    alias: ['animes', 'animeimg', 'animepic', 'animecharacter'],
+    alias: ['animes', 'animeimg', 'animecharacter'],
     desc: 'Search anime character images',
     category: 'fun',
     react: '🎀',
