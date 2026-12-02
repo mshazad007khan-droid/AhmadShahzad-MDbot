@@ -51,11 +51,11 @@ function flushCredsToDb(n) {
 }
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
-const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
+const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill; PAIR10: creds read mein ek retry (partial read)
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
-const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
+const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, describe401Close, shouldQuarantineOn401, verify401BackoffMs, listQuarantineDirs } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj); PAIR10: ghair-conflict 401 pehle verify, dobara quarantine + diag mein quarantine dirs
 const HB = require('./lib/instance-heartbeat');   // PAIR4-B/P3: cross-instance heartbeat (doosra bot process pakdo)
 const { sms } = require('./lib/msg');
 const {
@@ -480,6 +480,7 @@ const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
 const count403 = new Map();         // number -> lagatar 403 closes (PAIR5: 403-loop backoff, 8 par needsRepair)
+const count401 = new Map();         // number -> lagatar ghair-conflict 401 closes (PAIR10: pehla 401 verify, lagatar doosra quarantine)
 const selfhealAttachFailed = new Set();   // numbers jinke selfheal attach fail hua (keeper check, fix 16)
 
 // ===========================================================
@@ -820,7 +821,18 @@ async function resetNumberSession(n) {
     global['ahmad_lock_' + n] = false;
     await deleteSessionFromMongoDB(n).catch(() => {});
     await removeNumberFromMongoDB(n).catch(() => {});
-    await fs.remove(path.join(SESSION_ROOT, `session_${n}`)).catch(() => {});
+    // PAIR10: session folder seedha DELETE NAHI — pehle backup (rename
+    // `session_<n>.reset-<ts>`), taake ghalti se reset hua session wapas
+    // laaya ja sake (dir ka naam badal kar wapas `session_<n>` kar do).
+    // Rename na ho sake to folder waisa hi chhoda jata hai — delete nahi hota.
+    try {
+        const _sp = path.join(SESSION_ROOT, `session_${n}`);
+        if (fs.existsSync(_sp)) {
+            const _dest = path.join(SESSION_ROOT, `session_${n}.reset-${Date.now()}`);
+            fs.renameSync(_sp, _dest);
+            ahmadLog(`${n}: session dir backup mein rakhi (${path.basename(_dest)}) — delete nahi hui`, 'warning');
+        }
+    } catch (e) { ahmadLog(`${n}: session backup (rename) nahi ho saka (${e.message}) — folder waisa hi chhoda, delete nahi kiya`, 'error'); }
     await UB.resetAll(n).catch(() => {});
     ahmadLog(`${n}: purana session saaf — naya pairing hoga`, 'info');
 }
@@ -915,7 +927,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -932,6 +944,12 @@ function setupAutoRestart(socket, number) {
         // ho. activeSockets mein is socket ke siwa kuch bhi ho (nayi socket ya
         // kuch nahi — socket pehle hi gira di gayi) to handler yahin ruk jaye.
         if (activeSockets.get(sanitizedNumber) !== socket) return;
+
+        // PAIR10: ghair-401 close (515 / 440 / network) lagatar-401 ki zanjeer
+        // todta hai — sirf LAGATAR 401 quarantine hoti hai, beech mein koi aur
+        // close aaye to counter saaf. (Branch 1 ke andar 401 par counter
+        // badhta hai; yahan sirf ghair-401 saaf hota hai.)
+        if (statusCode !== 401 && statusCode !== undefined) count401.delete(sanitizedNumber);
 
         // 1) The user logged this device out from the phone -> the session is really gone
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
@@ -1006,6 +1024,29 @@ function setupAutoRestart(socket, number) {
                 blockedUntil.set(sanitizedNumber, Date.now() + waitC);
                 return scheduleReconnect(sanitizedNumber, waitC, 'conflict (401 stream error)');
             }
+            // PAIR10: pehla ghair-conflict 401 = FORAN quarantine NAHI.
+            // Diagnosis 2026-12-02 19:59: LIVE session par 401 aate hi quarantine
+            // ho gayi, bina tasdeeq kiye. CB:failure 401 ('Connection Failure',
+            // data { reason: '401' }) aur ghair-conflict stream:error 401
+            // (masalan 'Stream Errored (restart)') transient / server-side
+            // bhi ho sakte hain; genuine logout ki koi khaas shakl nahi, is
+            // liye pehle dobara LOGIN karke tasdeeq karo: 30s backoff +
+            // wahi creds se reconnect. Dobara 401 aaya to neeche wala
+            // quarantine rasta chalega (counter 2). Genuine logout par
+            // quarantine sirf ~30s der se hogi. Is rasta mein lastOpenAt /
+            // Mongo / settings ko HAATH NAHI lagate — warna dobara aaya 401
+            // pairing-phase samjha jayega aur tasdeeq kabhi nahi hogi.
+            const _c401 = (count401.get(sanitizedNumber) || 0) + 1;
+            count401.set(sanitizedNumber, _c401);
+            if (!shouldQuarantineOn401(_c401)) {
+                const _shape401 = describe401Close(statusCode, errorMessage, lastDisconnect && lastDisconnect.error && lastDisconnect.error.data);
+                dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
+                const waitV = verify401BackoffMs();
+                ahmadLog(`Session ${sanitizedNumber}: 401 (${_shape401.shape}${_shape401.reason ? ', ' + _shape401.reason : ''}) pehli baar — logout maan kar quarantine NAHI kar raha; ${Math.round(waitV / 1000)}s backoff ke baad wahi creds se dobara login karke tasdeeq karunga. Dobara 401 aaya to session quarantine hogi.`, 'warning');
+                blockedUntil.set(sanitizedNumber, Date.now() + waitV);
+                return scheduleReconnect(sanitizedNumber, waitV, '401 verify (pehli baar)');
+            }
+            count401.delete(sanitizedNumber);   // lagatar doosra 401 — ab quarantine, counter saaf
             // PAIR4: asli 401 logout — DELETE NAHI, QUARANTINE. wasEverOpen
             // delete se PEHLE capture karo (pehle lastOpenAt.delete() backup
             // ke faisle se pehle chalta tha, is liye backup hamesha
@@ -1395,7 +1436,7 @@ async function ahmadPair(number, res = null) {
             } catch (_) { return false; }
         };
         if (fs.existsSync(localCredsPath)) {
-            try { localRegistered = _resumable(JSON.parse(fs.readFileSync(localCredsPath, 'utf8'))); } catch (_) {}   // PAIR7-R3: account-only local creds "paired" nahi
+            try { const _rc = readCredsWithRetry(localCredsPath); localRegistered = _rc.parsed ? _resumable(_rc.creds) : false; } catch (_) {}   // PAIR7-R3: account-only local creds "paired" nahi; PAIR10: parse fail par ek retry (partial read par foran corrupt na maano — .bak restore neeche hota hai)
             // SESSION FIX (raat ko session urne ka ilaaj): volume full hone par
             // creds.json aadhi/corrupt likhi ja sakti hai. Pehle wo corrupt file
             // hi "no session" samajh kar POORA session folder delete kar deta
@@ -2250,6 +2291,10 @@ router.get('/api/diag', (req, res) => {
         uptimeSec: Math.floor(process.uptime()), rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
         volume: process.env.RAILWAY_VOLUME_MOUNT_PATH || null, sessionDir: SESSION_ROOT, dataDir: process.env.DATA_DIR || null,
         sessionSizeMB: Math.round(dirSizeBytes(SESSION_ROOT) / 104857.6) / 10, sessions: sessionSizes,
+        // PAIR10: quarantine dirs bhi dikhao (loggedout/corrupt/stale/conflict/reset) —
+        // gayab session diag mein nazar aaye (19:54 wala case: live list se gayab,
+        // quarantine mein maujood). Number + kind + dir + size — koi credential nahi.
+        quarantinedSessions: (function () { try { return listQuarantineDirs(SESSION_ROOT).map((q) => ({ number: q.number, kind: q.kind, dir: q.dir, sizeMB: Math.round(dirSizeBytes(path.join(SESSION_ROOT, q.dir)) / 104857.6) / 10 })); } catch (_) { return []; } })(),
         volumeFreeMB: (function () { try { const st = fs.statfsSync(SESSION_ROOT); return Math.round(st.bfree * st.bsize / 1048576); } catch (_) { return null; } })(),
         sockets: activeSockets.size, connected: connectedCount(), liveSessions: liveSessionNumbers(), reconnectQueue: reconnectTimers.size,
         // PAIR4-B: count ke saath KAUNSE numbers queue mein hain bhi dikhao (16:41 diag mein
