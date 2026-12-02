@@ -1451,15 +1451,24 @@ async function ahmadPair(number, res = null) {
                 const text = q;
                 const isGroup = from.endsWith('@g.us');
 
+                const senderAlt = mek.key.participantAlt || mek.key.participantPn || mek.key.remoteJidAlt || mek.key.senderPn || '';
                 const sender = mek.key.fromMe
                     ? (conn.user.id.split(':')[0] + '@s.whatsapp.net')
                     : (mek.key.participant || mek.key.remoteJid);
-                const senderNumber = sender.split('@')[0].split(':')[0];
+                // LID FIX (.botlanguage reset): LID accounts mein sender 'xxxx@lid'
+                // hota hai, phone number sirf senderAlt mein hota hai. senderNumber
+                // hamesha phone number ho (mile to), warna per-user settings ek
+                // message mein LID key par save aur doosre mein phone key par lookup
+                // hoti — setting 'reset' lagti hai (default Urdu). Owner check (neeche)
+                // yehi duality pehle se senderAlt se handle karta hai.
+                const _altPhone = String(senderAlt || '').includes('@s.whatsapp.net')
+                    ? String(senderAlt).split('@')[0].split(':')[0].replace(/\D/g, '') : '';
+                const senderNumber = _altPhone || sender.split('@')[0].split(':')[0];
+                try { require('./lib/language').noteIdentity(sender, senderAlt); } catch (_) {}
                 const botNumber = conn.user.id.split('@')[0].split(':')[0];
                 const botNumber2 = await jidNormalizedUser(conn.user.id);
                 const pushname = mek.pushName || 'User';
 
-                const senderAlt = mek.key.participantAlt || mek.key.participantPn || mek.key.remoteJidAlt || mek.key.senderPn || '';
                 // v11: LID wale accounts mein sender "xxxx@lid" aata hai — alt (phone number) bhi check karo, warna paired user ko "owner only" ka message aata tha
                 const isMe = Boolean(mek.key.fromMe) || sameParticipant(sender, conn.user.id) || sameParticipant(sender, conn.user.lid) ||
                     (Boolean(senderAlt) && (sameParticipant(senderAlt, conn.user.id) || sameParticipant(senderAlt, conn.user.lid)));
@@ -1486,6 +1495,12 @@ async function ahmadPair(number, res = null) {
                         isAdmins = isOwner || groupAdmins.some(jid => sameParticipant(jid, sender) || sameParticipant(jid, senderAlt) || sameParticipant(jid, mek.key.participantPn));
                     } catch (_) {}
                 }
+
+                // NOTE: autoreact/autodl hooks run BEFORE antibot — antibot deletes
+                // link messages (externalAdReply) and returns early, which used to
+                // swallow .autodl downloads in groups where antibot is on.
+                try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd, type }); } catch (_) {}
+                try { require('./plugins/universal-dl').maybeAutoDownload(conn, mek, { isCmd, type, body }); } catch (_) {}
 
                 // 🛡️ ANTIBOT: group mein kisi ka bot dikhe to pehle warn, dobara dikhe to remove
                 if (isGroup && !isMe) {

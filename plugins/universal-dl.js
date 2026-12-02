@@ -46,11 +46,56 @@ const isOnFor = (chat) => loadAll()[String(chat)] === true;
 function setOnFor(chat, value) { const all = loadAll(); all[String(chat)] = !!value; return saveAll(all); }
 
 const URL_RE = /https?:\/\/[^\s]+/i;
+// FIX (autodl): users aksar link bina scheme ke paste karte hain
+// (terabox.com/s/... ya www.youtube.com/...) — WhatsApp usay link bana
+// deta hai lekin URL_RE (https?:// lazmi) usay pakarta hi nahi tha, to
+// autodl chup-chaap skip kar deta tha. Pehchani hui download sites ka
+// bare-domain link bhi pakdo aur https:// laga do.
+const BARE_URL_RE = /\b(?:www\.)?(?:vt\.tiktok\.com|vm\.tiktok\.com|terabox\.com|1024terabox\.com|terabox\.app|1024tera\.com|mirrobox\.com|nephobox\.com|freemibox\.com|4funbox\.com|teraboxapp\.com|mediafire\.com|youtu\.be|music\.youtube\.com|youtube\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|fb\.com|twitter\.com|x\.com|pinterest\.com|pin\.it)\/[^\s]*/i;
+const stripUrlTail = (u) => String(u || '').trim().replace(/[),.]+$/, '');
+function extractUrl(raw) {
+    const s = String(raw || '');
+    const hit = s.match(URL_RE);
+    if (hit) return stripUrlTail(hit[0]);
+    const bare = s.match(BARE_URL_RE);
+    if (bare) return 'https://' + stripUrlTail(bare[0]);
+    return '';
+}
 const pickUrl = (q, m) => {
     const raw = String(q || (m && m.quoted && (m.quoted.text || m.quoted.body)) || '');
-    const hit = raw.match(URL_RE);
-    return hit ? hit[0].trim().replace(/[),.]+$/, '') : '';
+    return extractUrl(raw);
 };
+// FIX (autodl): user aksar link wale message par REPLY karke likhta hai
+// ("download karo" / emoji) — .dl/.terabox commands quoted link parhte
+// hain (pickUrl), lekin autodl sirf apne message ka body dekhta tha, to
+// reply wali link kabhi detect hi nahi hoti thi. Quoted message ka text/
+// caption bhi nikalo (mek.message main.js mein pehle se unwrapped hota hai).
+function quotedTextOf(mek) {
+    try {
+        const msg = mek && mek.message;
+        if (!msg) return '';
+        for (const k of Object.keys(msg)) {
+            const node = msg[k];
+            const ci = node && typeof node === 'object' ? node.contextInfo : null;
+            const q = ci && ci.quotedMessage;
+            if (!q) continue;
+            let qm = q;
+            for (let i = 0; i < 3 && qm; i++) {
+                const inner = qm.ephemeralMessage?.message || qm.viewOnceMessage?.message || qm.viewOnceMessageV2?.message || qm.documentWithCaptionMessage?.message;
+                if (!inner) break;
+                qm = inner;
+            }
+            if (!qm) continue;
+            if (typeof qm.conversation === 'string') return qm.conversation;
+            if (qm.extendedTextMessage && typeof qm.extendedTextMessage.text === 'string') return qm.extendedTextMessage.text;
+            for (const t of ['imageMessage', 'videoMessage', 'documentMessage']) {
+                if (qm[t] && typeof qm[t].caption === 'string') return qm[t].caption;
+            }
+            return '';
+        }
+    } catch (_) {}
+    return '';
+}
 const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
 
 async function sendDownload(conn, from, mek, r, label) {
@@ -164,7 +209,13 @@ cmd({
 
 // ---------- autodl hook (main.js har message par bulata hai) ----------
 const SKIP_HOSTS = /whatsapp\.com|wa\.me|chat\.whatsapp\.com/i;
-const lastDl = new Map();       // chat -> { at, url }
+const lastDl = new Map();       // chat -> { at, url }  (sirf KAMYAB download)
+// FIX (autodl): 5-min dedup pehle HAR koshish par lag jata tha — Terabox
+// jaisi dead-API wali link ek dafa fail ho to user dobara bheje to 5 min
+// tak chup-chaap skip hoti thi (lagta tha "detect hi nahi kar raha").
+// Ab: 15s cooldown har koshish par (anti-spam), 5-min same-URL dedup
+// SIRF kamyab download par.
+const lastAttempt = new Map();  // chat -> timestamp (15s cooldown, har koshish)
 const COOLDOWN_MS = 15000;
 // FIX: ek waqt mein ek hi autodl download (per-chat) — doosra shuru na ho jab pehla chal raha ho
 const autodlBusy = new Set();
@@ -175,27 +226,29 @@ async function maybeAutoDownload(conn, mek, info = {}) {
         if (mek.key.fromMe || info.isCmd) return;
         if (!isOnFor(from)) return;
         const body = String(info.body || '');
-        const hit = body.match(URL_RE);
-        if (!hit) return;
-        const url = hit[0].trim().replace(/[),.]+$/, '');
+        const url = extractUrl(body) || extractUrl(quotedTextOf(mek));
+        if (!url) return;
         if (SKIP_HOSTS.test(url)) return;
         const { kind } = uni.detect(url);
         // Random web links par autodl nahi (slow + spam) — sirf pehchani
         // hui download sites aur direct media files.
         if (kind === 'generic') return;
         const now = Date.now();
+        const att = lastAttempt.get(from);
+        if (att && now - att < COOLDOWN_MS) return;
         const prev = lastDl.get(from);
-        if (prev && now - prev.at < COOLDOWN_MS) return;
         if (prev && prev.url === url && now - prev.at < 5 * 60 * 1000) return;
         if (autodlBusy.has(from)) return;
-        lastDl.set(from, { at: now, url });
-        if (lastDl.size > 500) lastDl.delete(lastDl.keys().next().value);
+        lastAttempt.set(from, now);
+        if (lastAttempt.size > 500) lastAttempt.delete(lastAttempt.keys().next().value);
         autodlBusy.add(from);
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
         try {
             // FIX: autodl download par 180s overall budget
             const r = await mediaDl.withTimeout(uni.downloadUniversal(url), 180000, 'AUTODL_TIMEOUT');
             await sendDownload(conn, from, mek, r, `AUTODL • ${r.label || ''}`);
+            lastDl.set(from, { at: Date.now(), url });
+            if (lastDl.size > 500) lastDl.delete(lastDl.keys().next().value);
             await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (e) {
             console.warn('[AUTODL]', e.message, e.details || '');

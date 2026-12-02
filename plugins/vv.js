@@ -114,6 +114,11 @@ async function obtainMedia(conn, mek, from, quoted, ctxInfo) {
         vvlog(`👁️ .vv cache mein nahi mili [reply-id ${stanzaId || '-'} · chat ${from} · cache mein ${found ? found.known : 0} item] — ab seedha download try hoga`, 'warning')
     } catch (e) { reasons.push('cache: ' + e.message) }
 
+    // 1b) khaali lifafa — WhatsApp ne is view-once ki media bheji hi nahi (key.isViewOnce, Nov 2026+).
+    // Seedha download bhi nahi chalega (quoted mein mediaKey khaali hoti hai), is liye foran sach batao.
+    const unav = typeof extras.findUnavailableViewOnce === 'function' ? extras.findUnavailableViewOnce({ id: stanzaId }) : null
+    if (unav) { const e = new Error('VO_UNAVAILABLE'); e.unavailable = unav; throw e }
+
     let { msg, viewOnce } = unwrap(qMessage)
     let type = mediaTypeOf(msg)
 
@@ -162,7 +167,10 @@ async function obtainMedia(conn, mek, from, quoted, ctxInfo) {
         } catch (e) { reasons.push('reupload: ' + (e.message || e)) }
     }
 
-    const err = new Error('MEDIA_EMPTY')
+    // Quoted view-once ki mediaKey khaali ho (WhatsApp ne media bheji hi nahi) to download kabhi nahi chalega —
+    // ye `view_once_unavailable_fanout` wali shakal hai (upsert aaya hi nahi, is liye khaali-lifafe ka nishan bhi nahi).
+    const withheld = isVO && reasons.some(r => /empty media key|No valid media URL/i.test(String(r || '')))
+    const err = new Error(withheld ? 'VO_UNAVAILABLE' : 'MEDIA_EMPTY')
     err.reasons = reasons
     throw err
 }
@@ -195,7 +203,11 @@ async function deliver(conn, mek, m, from, dest, quoteMek, { quiet, announce }) 
         // v17: reply na ho to bhi `.vv` is chat ki sabse nayi saved view-once utha leta hai (keyword / reaction wale quiet mode mein nahi)
         if (quiet) return { status: 'NO_REPLY' }
         const f = extras.findViewOnce({ chat: from, maxAgeMs: 30 * 60 * 1000 })
-        if (!(f && f.item && f.item.buffer && f.item.buffer.length)) return { status: 'NO_REPLY' }
+        if (!(f && f.item && f.item.buffer && f.item.buffer.length)) {
+            // Is chat mein haal hi mein view-once aayi thi lekin WhatsApp ne media bheji hi nahi thi
+            if (typeof extras.findUnavailableViewOnce === 'function' && extras.findUnavailableViewOnce({ chat: from, maxAgeMs: 30 * 60 * 1000 })) return { status: 'UNAVAILABLE' }
+            return { status: 'NO_REPLY' }
+        }
         const it = f.item
         if (announce) conn.sendMessage(from, { react: { text: '👁️', key: mek.key } }).catch(() => {})
         const built = buildContent({ buffer: it.buffer, kind: it.kind, media: it }, numOf(it.from))
@@ -209,6 +221,7 @@ async function deliver(conn, mek, m, from, dest, quoteMek, { quiet, announce }) 
     try { got = await obtainMedia(conn, mek, from, quoted, ctxInfo) }
     catch (e) {
         if (e.message === 'NOT_MEDIA') return { status: 'NOT_MEDIA' }
+        if (e.message === 'VO_UNAVAILABLE') return { status: 'UNAVAILABLE' }
         return { status: 'FAILED', error: e }
     }
     if (quiet && !got.isVO) return { status: 'NOT_VO' }          // keyword / reaction sirf asli view-once par
@@ -247,6 +260,7 @@ async function runVV(conn, mek, m, ctx, { toDM = false, quiet = false } = {}) {
         if (quiet) { if (r.status === 'FAILED') console.log('[VV-keyword]', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | ')); return }
         if (r.status === 'NO_REPLY') return reply('*🥺 KISI VIEW ONCE PHOTO / VIDEO / VOICE KO REPLY KARO*\n\n*Phir likho:* `.vv`  _(neeche aa jayegi)_\n*Apne inbox mein chahiye to:* `.vv2`\n*Ya sirf keyword:* nice / wow / ⚡ / 💜 (reply mein)')
         if (r.status === 'NOT_MEDIA') return reply('*❌ Ye view-once ya media message nahi hai* (sirf photo / video / voice / audio).')
+        if (r.status === 'UNAVAILABLE') return reply('*👁️ VIEW-ONCE NAHI KHUL SAKTI — WHATSAPP NE MEDIA BHEJI HI NAHI*\n\nNov 2026 se WhatsApp view-once photo/video/voice sirf *phone (Android/iOS)* par kholne deta hai — *web/linked device (bot)* ko uski media bheji hi nahi jati, sirf khaali nishan aata hai. Is liye bot usay save bhi nahi kar sakta aur `.vv` bhi nahi khol sakta.\n\nYe bot ki kharabi nahi hai — WhatsApp ne linked devices ke liye view-once band kar di hai.')
         if (r.status === 'FAILED') {
             console.log('VV ERROR:', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | '))
             conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {})

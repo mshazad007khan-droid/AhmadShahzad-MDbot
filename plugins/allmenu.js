@@ -391,3 +391,23 @@ cmd({
         try { await ctx.reply("❌ Menu error: " + e.message); } catch (_) {}
     }
 });
+
+// .chelp / .commandhelp / .commandshelp — commands + unki tafseel (category wise, user ki language mein).
+// .cmdlist ab sirf naam dikhata hai; tafseel yahan hai. Category wohi hai jo .cmdlist ki hai (system).
+cmd({
+    pattern: "chelp",
+    alias: ["commandhelp", "commandshelp"],
+    use: ".chelp",
+    desc: "Har command ki tafseel (category wise)",
+    category: "system",
+    react: "📖",
+    filename: __filename,
+}, async (conn, mek, m, ctx) => {
+    try {
+        const cm = require("./carousel-menu");
+        await cm.sendCommandHelp(conn, ctx.from || m.chat, mek);
+    } catch (e) {
+        console.error("Chelp Error:", e);
+        try { await ctx.reply("❌ Commands help error: " + e.message); } catch (_) {}
+    }
+});

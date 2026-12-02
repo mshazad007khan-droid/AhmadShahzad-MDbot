@@ -16,8 +16,11 @@ cmd({
     use: '.botlanguage en | ar | ur',
     react: '🌐',
     filename: __filename
-}, async (conn, mek, m, { from, args, reply, senderNumber, sender }) => {
-    const who = senderNumber || sender || '';
+}, async (conn, mek, m, { from, args, reply, senderNumber, sender, senderAlt }) => {
+    // Poora ctx object pass karo — keyOf() is se LID<->phone alias seekhta hai
+    // aur set/get dono ke liye EK hi stable key banata hai (LID vs phone
+    // mismatch ki wajah se setting 'reset' lagti thi).
+    const who = { senderNumber, sender, senderAlt };
     const cur = lang.getLang(who);
     const want = String(args[0] || '').trim();
     if (!want) {

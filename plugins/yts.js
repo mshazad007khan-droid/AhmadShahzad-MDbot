@@ -1,5 +1,5 @@
 const { cmd } = require('../ahmadcore')
-const yts = require('yt-search')
+const mediaDl = require('../lib/media-dl')
 
 cmd({
     pattern: "yts",
@@ -20,12 +20,11 @@ async (conn, mek, m, { from, q, reply }) => {
             )
         }
 
-        // AREA-4 FIX: yt-search baghair timeout ke hang ho sakta tha.
-        const search = await Promise.race([
-            yts(q),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('SEARCH_TIMEOUT')), 15000))
-        ])
-        const videos = search.videos.slice(0, 10) // top 10 results
+        // FIX: pehle bare yts() (scraping) use hota tha — Railway IP par YouTube
+        // scraping block ho to search hamesha fail/timeout hoti thi aur koi
+        // fallback nahi tha. Ab shared mediaDl.searchYouTube: yt-search (15s
+        // timeout) fail ho to yt-dlp search (cookies ke saath) try karta hai.
+        const videos = (await mediaDl.searchYouTube(q)).slice(0, 10) // top 10 results
 
         if (videos.length === 0) {
             return reply("*❌ KOI VIDEO NAHI MILI 🥺*")
@@ -35,11 +34,12 @@ async (conn, mek, m, { from, q, reply }) => {
 
         for (let i = 0; i < videos.length; i++) {
             const v = videos[i]
+            // yt-dlp fallback wale result mein views nahi hota — "undefined" na likho
+            const views = (v.views != null && v.views !== '') ? `👁️ ${Number(v.views).toLocaleString()} views\n` : ''
             text +=
 `*${i + 1}. ${v.title}*
-⏱️ ${v.timestamp}
-👁️ ${v.views} views
-🔗 ${v.url}
+⏱️ ${v.timestamp || 'Unknown'}
+${views}🔗 ${v.url}
 
 `
         }
@@ -54,7 +54,6 @@ async (conn, mek, m, { from, q, reply }) => {
 
     } catch (e) {
         console.log("YTS ERROR:", e.message)
-        if (e.message === 'SEARCH_TIMEOUT') return reply("*❌ SEARCH ME ZYADA WAQT LAG GAYA 🥺 DOBARA TRY KARO*")
         reply("*❌ YOUTUBE SEARCH ME ERROR AYA 🥺*")
     }
 })

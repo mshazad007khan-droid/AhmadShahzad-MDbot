@@ -127,10 +127,12 @@ cmd({
     const { name } = parseQuery(ctx.q);
     if (!name) return ctx.reply(USAGE(config.PREFIX || '.'));
     const p = config.PREFIX || '.';
-    let list = [];
-    try { list = await movieDl.searchArchive(name, 8); } catch (_) {}
-    let yt = [];
-    try { yt = (await mediaDl.searchYouTube(`${name} full movie`)).filter(v => v.seconds >= 40 * 60).slice(0, 4); } catch (_) {}
+    // FIX: dono searches ek saath (pehle ek ke baad ek — slow network par
+    // minutes lagte the) aur Archive search 60s mein bandhi hai.
+    const archP = mediaDl.withTimeout(movieDl.searchArchive(name, 8), 60000, 'ARCHIVE_TIMEOUT').catch(() => []);
+    const ytP = mediaDl.searchYouTube(`${name} full movie`).catch(() => []);
+    const [list, ytAll] = await Promise.all([archP, ytP]);
+    let yt = ytAll.filter(v => v.seconds >= 40 * 60).slice(0, 4);
     if (!list.length && !yt.length) return ctx.reply(`❌ *${name}* naam ki koi free movie nahi mili. Spelling check karo ya doosra naam try karo.`);
     const rows = [];
     list.forEach((x, i) => rows.push(`${i + 1}. ${x.title}${x.year ? ` (${x.year})` : ''}`));
@@ -160,20 +162,27 @@ cmd({
     let slot = false, dl = null, statusKey = null;
     try {
         react('🔎');
-        const infoP = movieInfo(name).catch(() => null);
+        // FIX: user ko foran pata chale ke search chal rahi hai — pehle slow
+        // search par minutes tak koi jawab nahi aata tha ("returns nothing").
+        try { await reply('🔎 *Movie dhoond raha hoon…*'); } catch (_) {}
+        const infoP = mediaDl.withTimeout(movieInfo(name), 30000, 'INFO_TIMEOUT').catch(() => null);
 
-        // 1) Internet Archive
+        // 1) Internet Archive + 2) YouTube — dono ek saath shuru (pehle ek ke
+        // baad ek chalte the, slow network par minutes lag jate the). Archive
+        // ko tarjeeh: wo mile to YouTube ka intezar nahi karte.
         let found = null, archiveErr = null;
-        try { found = await movieDl.findMovie(name, { index }); } catch (e) { archiveErr = e; console.warn('[MOVIE] archive search failed:', e && e.message); }
+        const archiveP = mediaDl.withTimeout(movieDl.findMovie(name, { index }), 150000, 'ARCHIVE_TIMEOUT')
+            .catch(e => { archiveErr = e; console.warn('[MOVIE] archive search failed:', e && e.message); return null; });
+        const ytP = mediaDl.withTimeout(
+            vh.findVideo([`${name} full movie`, `${name} full movie hd`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false, budgetMs: 90000 }),
+            100000, 'YT_SEARCH_TIMEOUT').catch(() => null);
+
+        found = await archiveP;
         let tooBig = !!(found && found.tooBig);
         if (found && found.tooBig) found = null;
 
-        // 2) YouTube (agar archive par nahi mili)
         let yt = null;
-        if (!found) {
-            try { yt = await vh.findVideo([`${name} full movie`, `${name} full movie hd`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false }); }
-            catch (_) {}
-        }
+        if (!found) yt = await ytP;
         const info = await infoP;
 
         if (!found && !yt) {
@@ -221,8 +230,8 @@ cmd({
             } catch (e) {
                 console.warn('[MOVIE] archive download failed:', e && e.message);
                 if (/DISK_FULL|ENOSPC/.test(String(e && e.message))) throw e;
-                // archive se download na ho paye to YouTube try karo
-                try { yt = await vh.findVideo([`${name} full movie`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false }); } catch (_) {}
+                // archive se download na ho paye to YouTube try karo (90s budget)
+                try { yt = await mediaDl.withTimeout(vh.findVideo([`${name} full movie`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false, budgetMs: 90000 }), 100000, 'YT_SEARCH_TIMEOUT'); } catch (_) {}
                 if (!yt) throw e;
             }
         }
@@ -247,6 +256,8 @@ cmd({
         if (/TOO_BIG|max-filesize/i.test(msg)) out = `Movie bohat bari hai (${mb(movieDl.MAX_BYTES)}MB se zyada), WhatsApp par nahi bheji ja sakti.`;
         else if (/DISK_FULL|ENOSPC/i.test(msg)) out = 'Server ki disk bhar gayi hai, thori der baad try karo.';
         else if (/DOWNLOAD_TIMEOUT|STALLED|INCOMPLETE|ECONN|ETIMEDOUT|EAI_AGAIN/i.test(msg)) out = 'Download beech mein ruk gaya (network). Dobara try karo.';
+        else if (/MOVIE_QUEUE_TIMEOUT/i.test(msg)) out = 'Server par ek saath movies ki qatar bhari hai, thori der baad dobara try karo.';
+        else if (/ARCHIVE_TIMEOUT|YT_SEARCH_TIMEOUT|SEARCH_TIMEOUT|INFO_TIMEOUT/i.test(msg)) out = 'Search server slow hai, thori der baad dobara try karo.';
         else out = mediaDl.explainError(e) || 'Thori der baad dobara try karo.';
         try { await ctx.reply(`❌ Movie nahi bheji ja saki.\n\n💡 ${out}`); } catch (_) {}
     } finally {

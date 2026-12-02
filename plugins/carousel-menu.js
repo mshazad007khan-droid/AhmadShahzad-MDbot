@@ -261,6 +261,35 @@ const boxBot = () => `╰━━━━━━━━━━━━━━━━━━�
 const num2 = (n) => String(n).padStart(2, '0');
 const boldDigits = (t) => String(t == null ? '' : t).replace(/[0-9]/g, d => String.fromCodePoint(0x1D7CE + (d.charCodeAt(0) - 48)));
 
+// ---------- LOCAL UI STRINGS (.cmdlist / .chelp ke liye) ----------
+// lib/language.js ko chhede baghair — nayi lines yahin ur/en/ar mein hain.
+// Urdu/Arabic glyphs restyle nahi hote; Roman Urdu ko smallCaps se sajaya jata hai.
+const LOCAL_STR = {
+    chelp_hint: {
+        ur: 'Har command ki tafseel ke liye: {p}commandshelp',
+        en: 'For details of every command: {p}commandshelp',
+        ar: 'لتفاصيل كل أمر: {p}commandshelp'
+    },
+    chelp_row: {
+        ur: 'har command ki tafseel',
+        en: 'details of every command',
+        ar: 'تفاصيل كل أمر'
+    },
+    all_cmds_title: {
+        ur: 'ALL COMMANDS',
+        en: 'ALL COMMANDS',
+        ar: 'كل الأوامر'
+    }
+};
+const localT = (key, lang, vars) => {
+    const row = LOCAL_STR[key];
+    let s = (row && (row[lang] || row.ur)) || key;
+    if (vars) for (const k of Object.keys(vars)) s = s.split(`{${k}}`).join(String(vars[k]));
+    return s;
+};
+// Urdu mein Roman Urdu small-caps style; en/ar plain translated text (langLabel jaisa)
+const localLabel = (key, lang, vars) => lang === 'ur' ? smallCaps(localT(key, lang, vars)) : localT(key, lang, vars);
+
 // ---------- PROFILE (requesting user) ----------
 const tz = () => config.TIME_ZONE || 'Asia/Karachi';
 const timeText = () => { try { return new Date().toLocaleTimeString('en-US', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hour12: true }) + ' · ' + new Date().toLocaleDateString('en-GB', { timeZone: tz() }); } catch (_) { return new Date().toLocaleTimeString(); } };
@@ -443,7 +472,8 @@ async function buildCarousels(conn, baileys, mek, ctx) {
     const all = [];
     // Card 1: PROFILE (header = user ki DP, na mile to bot pic)
     // (owner ka number/chat link menu mein nahi — sirf .ownernumber / .owner se milta hai)
-    const profBtns = [quickReply('📜 ✦ 𝐀𝐋𝐋 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒 ✦', p + 'cmdlist'), channelBtnAt(0)];
+    // ALL COMMANDS ke neeche COMMANDS HELP: tafseel (descriptions) wali list
+    const profBtns = [quickReply('📜 ✦ 𝐀𝐋𝐋 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒 ✦', p + 'cmdlist'), quickReply('❓ ✦ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒 𝐇𝐄𝐋𝐏 ✦', p + 'commandshelp'), channelBtnAt(0)];
     all.push(makeCard(dpMedia || botMedia, profileText(pr) + `➡️ SWIPE RIGHT FOR ALL CATEGORIES ➡️`, profBtns));
 
     // Baaki cards: theme groups (registry se auto — nayi command khud aa jati hai)
@@ -567,7 +597,7 @@ async function buildTextMenu(conn, mek, ctx, lang) {
     const pr = await getProfile(conn, mek, ctx);
     let t = profileText(pr) + `${boxTop(`📂 ${boldText((lang === 'ur' ? 'CATEGORIES' : langMod.t('menu_categories', lang)).toUpperCase())}`)}\n`;
     t += cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} · ${CATEGORY_ICONS[c] || '📌'} ${p}menu ${c} ⟨${boldDigits(grouped[c].length)}⟩`).join('\n');
-    t += `\n${boxBot()}\n\n📋 ${p}cmdlist ➜ ${langLabel('all commands', 'menu_all_cmds', lang)}\n${langMod.t('menu_lang_hint', lang)}\n${DIVIDER}\n${footerText(pr.bot)}`;
+    t += `\n${boxBot()}\n\n📋 ${p}cmdlist ➜ ${langLabel('all commands', 'menu_all_cmds', lang)}\n📖 ${p}commandshelp ➜ ${localLabel('chelp_row', lang)}\n${langMod.t('menu_lang_hint', lang)}\n${DIVIDER}\n${footerText(pr.bot)}`;
     return t;
 }
 
@@ -734,8 +764,59 @@ cmd({
     if (!ok) await conn.sendMessage(from, { text: sendCarouselMenu.lastFallback || await buildTextMenu(conn, mek, ctx) }, { quoted: mek });
 });
 
+// ---------- .cmdlist: SIRF command names (koi description / hint nahi) ----------
+// Registry se auto; upar categories ka index, har category ka apna VIP box,
+// neeche .commandshelp ka hint. Tafseel wali list ke liye .chelp dekho.
+function fullListNamesMessages(maxLen, nameOverride, lang) {
+    maxLen = maxLen || 3800;
+    const p = PREFIX();
+    lang = lang || 'ur';
+    const { grouped, cats, total } = groupCommands();
+    const bn = nameOverride || botName();
+    const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n` +
+        `     ✦ ${smallCaps('vip whatsapp bot')} ✦\n` +
+        `✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
+        `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
+        `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
+        `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
+        `┃ 📦 ${boldDigits(total)} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${boldDigits(cats.length)} ${langLabel('categories', 'menu_categories', lang)}\n` +
+        `┃ 🔰 ${p}menu ➜ ${langLabel('swipe cards', 'menu_swipe', lang)}  ·  ${p}profile\n` +
+        `${boxBot()}\n\n` +
+        `${langMod.t('menu_lang_hint', lang)}\n\n` +
+        `${boxTop(`📜 ${boldText(localT('all_cmds_title', lang))}`)}\n` +
+        cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} · ${CATEGORY_ICONS[c] || '📌'} ${boldText(c.toUpperCase())} ⟨${boldDigits(grouped[c].length)}⟩`).join('\n') +
+        `\n${boxBot()}`;
+    const foot = `\n\n${DIVIDER}\n💡 ${langMod.t('menu_tip', lang, { p })}\n📖 ${localT('chelp_hint', lang, { p })}\n${config.BOT_FOOTER || footerText(bn)}`;
+    const blocks = [];
+    cats.forEach((cat, idx) => {
+        const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
+        const top = boxTop(`${boldDigits(num2(idx + 1))} · ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${boldDigits(list.length)}`);
+        const bottom = boxBot();
+        // Sirf naam — plain ASCII, copy karke chal sake; na description, na hint
+        const rows = list.map(x => `┃ ◈ ${p}${x}`);
+        // lambi category ko poore boxes mein todo
+        let cur = [];
+        const flush = () => { if (cur.length) blocks.push(top + '\n' + cur.join('\n') + '\n' + bottom); cur = []; };
+        let size = top.length + bottom.length + 2;
+        for (const r of rows) {
+            if (size + r.length + 1 > maxLen - 300) { flush(); size = top.length + bottom.length + 2; }
+            cur.push(r); size += r.length + 1;
+        }
+        flush();
+    });
+    const out = [];
+    let cur = head;
+    for (const b of blocks) {
+        if (cur.length + b.length + 2 > maxLen - foot.length) { out.push(cur.trimEnd()); cur = ''; }
+        cur += (cur ? '\n\n' : '\n') + b;
+    }
+    if (cur.trim()) out.push(cur.trimEnd());
+    out[out.length - 1] += foot;
+    return out;
+}
+
 // ---------- FULL COMMAND LIST (registry se auto; nayi command khud aa jati hai) ----------
-// Messages ki array: har message <= maxLen. Connect message aur .cmdlist dono yahi use karte hain.
+// Messages ki array: har message <= maxLen. Connect message aur .chelp dono yahi use karte hain.
 function fullListMessages(maxLen, nameOverride, lang) {
     maxLen = maxLen || 3800;
     const p = PREFIX();
@@ -787,7 +868,20 @@ const fullListText = (lang) => fullListMessages(1e9, undefined, lang).join('\n\n
 async function sendCommandList(conn, from, quoted, lang) {
     let name; try { name = await resolveBotName(conn); } catch (_) {}
     lang = lang || langOf(null, quoted);
-    // v11: saari commands EK hi message mein (WhatsApp ~65k chars tak allow karta hai)
+    // v15: .cmdlist mein SIRF command names (tafseel ke liye .commandshelp)
+    const parts = fullListNamesMessages(60000, name, lang);
+    for (let i = 0; i < parts.length; i++) {
+        await conn.sendMessage(from, { text: parts[i] }, i === 0 ? { quoted } : undefined);
+        if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));
+    }
+    return parts.length;
+}
+
+// ---------- .chelp / .commandhelp / .commandshelp: commands + unki tafseel ----------
+// Wahi purani detailed list jo .cmdlist pehle dikhata tha (user ki language mein).
+async function sendCommandHelp(conn, from, quoted, lang) {
+    let name; try { name = await resolveBotName(conn); } catch (_) {}
+    lang = lang || langOf(null, quoted);
     const parts = fullListMessages(60000, name, lang);
     for (let i = 0; i < parts.length; i++) {
         await conn.sendMessage(from, { text: parts[i] }, i === 0 ? { quoted } : undefined);
@@ -796,4 +890,4 @@ async function sendCommandList(conn, from, quoted, lang) {
     return parts.length;
 }
 
-module.exports = { sendLinkCard, fullListText, fullListMessages, sendCommandList, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };
+module.exports = { sendLinkCard, fullListText, fullListMessages, fullListNamesMessages, sendCommandList, sendCommandHelp, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };
