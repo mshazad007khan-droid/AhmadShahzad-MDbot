@@ -219,7 +219,10 @@ async (conn, mek, m, { from, isGroup, isAdmins, isBotAdmins, reply, mentionedJid
         if (!target)
             return reply("❌ Reply to a message or mention a user!");
 
-        if (String(target).split('@')[0].split(':')[0] === String(conn.user.id).split('@')[0].split(':')[0]) return reply("❌ Main khud ko remove nahi kar sakta.");
+        // LID FIX: bot ki LID jid se mention ho to bhi khud ko pehchano (sirf PN jid check karne par bot khud ko kick kar leta tha)
+        const normUser = v => String(v || '').split('@')[0].split(':')[0].toLowerCase();
+        const botUsers = [conn.user?.id, conn.user?.lid].map(normUser).filter(Boolean);
+        if (botUsers.includes(normUser(target))) return reply("❌ Main khud ko remove nahi kar sakta.");
         // remove user
         await conn.groupParticipantsUpdate(
             from,
@@ -269,7 +272,10 @@ async (conn, mek, m, {
         }
 
         const allParticipants = groupMetadata.participants;
-        const adminParticipants = allParticipants.filter(member => groupAdmins.includes(member.id) && member.id !== conn.user.id && member.id !== `${botOwner}@s.whatsapp.net`);
+        // LID FIX: bot ki participant id LID hoti hai to PN-only exclusion bot ko bacha nahi pati thi — bot khud ko remove kar leta tha
+        const normJid = v => String(v || '').replace(/:\d+(?=@)/, '').toLowerCase();
+        const botJids = new Set([conn.user.id, conn.user.lid, `${botOwner}@s.whatsapp.net`].map(normJid).filter(Boolean));
+        const adminParticipants = allParticipants.filter(member => groupAdmins.includes(member.id) && !botJids.has(normJid(member.id)));
 
         if (adminParticipants.length === 0) {
             return reply("There are no admin members to remove.");
@@ -901,7 +907,7 @@ cmd({
     filename: __filename
 },
 async (conn, mek, m, {
-    from, isGroup, isBotAdmins, reply, groupMetadata, isCreator, sender
+    from, isGroup, isBotAdmins, reply, groupMetadata, isCreator, sender, senderAlt
 }) => {
     if (!isGroup) return reply("❌ This command can only be used in groups.");
     if (!isCreator) return reply("❌ Only the *owner* can use this command.");
@@ -909,10 +915,12 @@ async (conn, mek, m, {
 
     try {
         const normalizeJid = value => String(value || '').replace(/:\d+(?=@)/, '').toLowerCase();
+        // LID FIX: senderAlt bhi protected rakho — warna jis owner ki participant id LID hai wo apne hi .end se kick ho jata tha (sender PN tha, protected set mein sirf PN)
         const protectedJids = new Set([
             conn.user?.id,
             conn.user?.lid,
             sender,
+            senderAlt,
             config.OWNER_NUMBER,
             ...(Array.isArray(config.OWNER_NUMBERS) ? config.OWNER_NUMBERS : [])
         ].map(value => {

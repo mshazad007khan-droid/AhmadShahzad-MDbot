@@ -163,11 +163,21 @@ cmd({
     }, { quoted: mek });
 
     if (count >= 3) {
-        try {
-            await conn.groupParticipantsUpdate(ctx.from, [mentioned[0]], 'remove');
+        // LID FIX: bot ya group admin ko 3 warns par auto-kick NA karo (bot khud ko, ya admin ko, kick kar deta tha)
+        const normJid = v => String(v || '').replace(/:\d+(?=@)/, '').toLowerCase();
+        const targetNorm = normJid(mentioned[0]);
+        const isBotTarget = [conn.user?.id, conn.user?.lid].map(normJid).filter(Boolean).includes(targetNorm);
+        const isAdminTarget = (ctx.groupAdmins || []).some(j => normJid(j) === targetNorm);
+        if (isBotTarget || isAdminTarget) {
             warns.delete(key);
-            await ctx.reply(`🚫 3 warnings complete — user kicked!`);
-        } catch (_) {}
+            await ctx.reply(`⚠️ 3 warnings complete — lekin ${isBotTarget ? 'bot' : 'admin'} ko kick nahi kar sakta.`);
+        } else {
+            try {
+                await conn.groupParticipantsUpdate(ctx.from, [mentioned[0]], 'remove');
+                warns.delete(key);
+                await ctx.reply(`🚫 3 warnings complete — user kicked!`);
+            } catch (_) {}
+        }
     }
 });
 
@@ -237,7 +247,8 @@ cmd({
     if (!ctx.isBotAdmins) return ctx.reply('❌ Bot admin nahi hai.');
 
     const meta = await conn.groupMetadata(ctx.from);
-    const members = meta.participants.filter(p => !p.admin && p.id !== ctx.botNumber2);
+    // LID FIX: bot ki LID jid bhi exclude karo (botNumber2 sirf PN hota hai)
+    const members = meta.participants.filter(p => !p.admin && p.id !== ctx.botNumber2 && p.id !== conn.user?.lid);
     await ctx.reply(`⚠️ *${members.length}* members kick kar raha hun…`);
 
     for (const member of members) {
