@@ -10,6 +10,7 @@ const path = require('path');
 const { cmd } = require('../ahmadcore');
 const uni = require('../lib/universal-dl');
 const mediaDl = require('../lib/media-dl');
+const langMod = require('../lib/language');
 
 const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autodl.json');
 function loadAll() { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) { return {}; } }
@@ -54,11 +55,12 @@ async function sendDownload(conn, from, mek, r, label) {
     }
 }
 
-function failMsg(e, label) {
+function failMsg(e, label, sender) {
+    const lang = langMod.getLang(sender);
     const msg = String((e && e.message) || '') + JSON.stringify((e && e.details) || []);
-    if (/TOO_BIG|max-filesize/i.test(msg)) return '❌ File bohat bari hai, WhatsApp par nahi bheji ja sakti (100 MB se zyada).';
+    if (/TOO_BIG|max-filesize/i.test(msg)) return langMod.t('dl_too_big', lang);
     const why = mediaDl.explainError ? mediaDl.explainError(e) : '';
-    return `❌ ${label} download nahi ho saka.\nLink public hona chahiye. Thori der baad dobara try karo.` + (why ? `\n\n💡 ${why}` : '');
+    return langMod.t('dl_failed', lang) + (why ? `\n\n💡 ${why}` : '');
 }
 
 function register(pattern, aliases, desc, use, run) {
@@ -74,7 +76,7 @@ function register(pattern, aliases, desc, use, run) {
         } catch (e) {
             console.warn(`[${pattern.toUpperCase()}]`, e.message, e.details || '');
             await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
-            await reply(failMsg(e, desc.split(' ')[0]));
+            await reply(failMsg(e, desc.split(' ')[0], ctx.senderNumber));
         }
     });
 }
@@ -100,14 +102,14 @@ cmd({
         const name = (q || pickUrl(q, m) || '').trim();
         if (!name) return reply('❌ Film ka naam ya MovieBox link do.\n.moviebox <naam>\nMisal: .moviebox Pathaan');
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        await reply('🎬 Film dhoond raha hu, thora waqt lagega…');
+        await reply(langMod.t('dl_downloading', langMod.getLang(ctx.senderNumber)));
         const r = await uni.downloadMovieBox(name);
         await sendDownload(conn, from, mek, r, 'MOVIEBOX');
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (e) {
         console.warn('[MOVIEBOX]', e.message, e.details || '');
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
-        await reply(failMsg(e, 'MovieBox'));
+        await reply(failMsg(e, 'MovieBox', ctx.senderNumber));
     }
 });
 
@@ -167,7 +169,7 @@ async function maybeAutoDownload(conn, mek, info = {}) {
         } catch (e) {
             console.warn('[AUTODL]', e.message, e.details || '');
             await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
-            await conn.sendMessage(from, { text: failMsg(e, 'AutoDL') }, { quoted: mek }).catch(() => {});
+            await conn.sendMessage(from, { text: failMsg(e, 'AutoDL', mek.key.participant || mek.key.remoteJid) }, { quoted: mek }).catch(() => {});
         }
     } catch (e) {
         console.warn('[AUTODL]', e && e.message);

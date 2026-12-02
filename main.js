@@ -1135,15 +1135,16 @@ async function ahmadPair(number, res = null) {
                     global.__pendingGreet.delete(sanitizedNumber);
                     global.__greetedNumbers.add(sanitizedNumber);
                     await delay(2500); // let the fresh session settle before sending
-                    const greetText = `\n╭────────────────◇\n│✦ *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'} — CONNECTED* 🔥\n│✦ Type *${prefix}menu* see all commands 💫\n│✦ Prefix 『 ${prefix} 』  Mode 〔${mode}〕\n╰────────────────○\n${config.BOT_FOOTER || `©𝐏𝐨𝐰𝐞𝐫𝐝 𝐁𝐲 ${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`}`;
-                    let greeted = false;
+                    // Greeting user ki .botlanguage setting mein (default Urdu)
+                    const greetLang = require('./lib/language').getLang(sanitizedNumber);
+                    const greetText = `\n╭────────────────◇\n│✦ *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'} ${require('./lib/language').t('greet_connected', greetLang)}* 🔥\n│✦ ${require('./lib/language').t('greet_type_menu', greetLang, { p: prefix })}\n│✦ Prefix 『 ${prefix} 』  Mode 〔${mode}〕\n╰────────────────○\n${config.BOT_FOOTER || `©𝐏𝐨𝐰𝐞𝐫𝐝 𝐁𝐲 ${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`}`;
                     for (let attempt = 1; attempt <= 3 && !greeted; attempt++) {
                         try {
                             // 📂 CONNECTED message ke andar hi tappable categories (ek hi message). Fail ho to purana image message.
                             let sentInteractive = false;
                             // Connect par: pehle chhota CONNECTED message, phir EK lambi VIP list mein saari commands
                             try { await conn.sendMessage(userJid, { image: getBotPic(conn), caption: greetText }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
-                            try { await conn.sendMessage(userJid, { text: require('./plugins/carousel-menu').fullListText() }); }
+                            try { await conn.sendMessage(userJid, { text: require('./plugins/carousel-menu').fullListText(require('./lib/language').getLang(sanitizedNumber)) }); }
                             catch (e) { ahmadLog(`Full command list failed: ${e.message}`, 'warning'); }
                             sentInteractive = true;
                             greeted = true;

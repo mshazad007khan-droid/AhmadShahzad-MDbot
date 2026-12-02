@@ -8,6 +8,17 @@ const path = require('path');
 const { cmd, commands } = require('../ahmadcore');
 const config = require('../config');
 const { getBotPic } = require('../lib/botpic');
+const langMod = require('../lib/language');
+
+// User ki language (per-user .botlanguage setting) — ctx/mek se sender nikalo
+function langOf(ctx, mek) {
+    try {
+        const s = (ctx && (ctx.senderNumber || ctx.sender)) || (mek && mek.key && (mek.key.participant || mek.key.remoteJid)) || '';
+        return langMod.getLang(s);
+    } catch (_) { return 'ur'; }
+}
+// Urdu mein pehle jaisa styled label, doosri language mein translated text
+const langLabel = (word, key, lang) => lang === 'ur' ? smallCaps(word) : langMod.t(key, lang);
 
 // ---------- settings (yahan se badlein) ----------
 const CMDS_PER_CARD = 6;        // ek card mein kitni commands (list + buttons)
@@ -442,11 +453,12 @@ const CATEGORY_LINK_BUTTONS = [
     { button: '📢 𝐕𝐈𝐄𝐖 𝐂𝐇𝐀𝐍𝐍𝐄𝐋',               get url() { return channelAt(0); } }
 ];
 
-async function sendCategoryView(conn, mek, from, cat) {
+async function sendCategoryView(conn, mek, from, cat, lang) {
     const baileys = require('@whiskeysockets/baileys');
     const { proto, prepareWAMessageMedia, generateWAMessageFromContent } = baileys;
     const IM = proto.Message.InteractiveMessage;
     const p = PREFIX();
+    lang = lang || langOf(null, mek);
     const { grouped } = groupCommands();
     if (!grouped[cat]) return false;
     const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
@@ -455,11 +467,12 @@ async function sendCategoryView(conn, mek, from, cat) {
     // lambi category kai pages mein; HAR page ke neeche 4 buttons (VIEW CHANNEL zaroor)
     const MAX = 2600;
     const mk = (i, n) => `╭━━━〔 ${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${i + 1}/${n}` : ''} 〕━━━⬣\n`;
-    const foot = (n) => `╰━━〔 📦 ${list.length} ${smallCaps('commands')} 〕━━⬣`;
+    const foot = (n) => `╰━━〔 📦 ${list.length} ${langLabel('commands', 'menu_commands', lang)} 〕━━⬣`;
     const chunks = [];
     let cur = '';
     for (const c of list) {
-        const row = `┃ ◈ ${p}${c}${hintOf(c)}\n`;
+        const d = langMod.descFor(c, lang);
+        const row = `┃ ◈ ${p}${c}${hintOf(c)}${d ? ' — ' + d : ''}\n`;
         if ((mk(0, 9) + cur + row + foot()).length > MAX) { chunks.push(cur); cur = ''; }
         cur += row;
     }
@@ -504,7 +517,7 @@ async function sendCarouselMenu(conn, mek, m, ctx, pageArg, catFilter) {
     if (blockedInGroup(from)) { sendCarouselMenu.lastFallback = await buildTextMenu(conn, mek, ctx); return false; }
     // Category par tap/type: commands text me + 4 link buttons
     if (catFilter) {
-        try { if (await sendCategoryView(conn, mek, from, catFilter)) return true; }
+        try { if (await sendCategoryView(conn, mek, from, catFilter, langOf(ctx, mek))) return true; }
         catch (e) { console.error('category view error:', e && e.message); }
         return false;
     }
@@ -531,13 +544,14 @@ async function sendCarouselMenu(conn, mek, m, ctx, pageArg, catFilter) {
 }
 
 // Plain-text fallback (carousel na chale): profile + categories (registry se)
-async function buildTextMenu(conn, mek, ctx) {
+async function buildTextMenu(conn, mek, ctx, lang) {
     const p = PREFIX();
+    lang = lang || langOf(ctx, mek);
     const { grouped, cats } = groupCommands();
     const pr = await getProfile(conn, mek, ctx);
-    let t = profileText(pr) + `\n\n📂 *${boldText('CATEGORIES')}*\n`;
+    let t = profileText(pr) + `\n\n📂 *${boldText(lang === 'ur' ? 'CATEGORIES' : langMod.t('menu_categories', lang))}*\n`;
     t += cats.map(c => `${CATEGORY_ICONS[c] || '📌'} ${p}menu ${c} ➜ ${grouped[c].length}`).join('\n');
-    t += `\n\n📋 ${p}cmdlist ➜ ${smallCaps('all commands')}\n${footerText(pr.bot)}`;
+    t += `\n\n📋 ${p}cmdlist ➜ ${langLabel('all commands', 'menu_all_cmds', lang)}\n${langMod.t('menu_lang_hint', lang)}\n${footerText(pr.bot)}`;
     return t;
 }
 
@@ -648,7 +662,7 @@ async function sendCategoryPicker(conn, jid, quoted, bodyText, opts) {
         for (let i = 0; i < catButtons.length; i += PER_MSG) chunks.push(catButtons.slice(i, i + PER_MSG));
         for (let i = 0; i < chunks.length; i++) {
             const body = i === 0
-                ? (bodyText || `*${botName()}*\n📂 Categories (${cats.length}) · ${total} commands\nKisi bhi category par tap karo 👇`)
+                ? (bodyText || `*${botName()}*\n📂 Categories (${cats.length}) · ${total} commands\n${langMod.t('menu_tap_cat', langOf(null, quoted))}`)
                 : `📂 Categories (${i + 1}/${chunks.length}) 👇`;
             await send(body, chunks[i], i === 0);
         }
@@ -706,23 +720,28 @@ cmd({
 
 // ---------- FULL COMMAND LIST (registry se auto; nayi command khud aa jati hai) ----------
 // Messages ki array: har message <= maxLen. Connect message aur .cmdlist dono yahi use karte hain.
-function fullListMessages(maxLen, nameOverride) {
+function fullListMessages(maxLen, nameOverride, lang) {
     maxLen = maxLen || 3800;
     const p = PREFIX();
+    lang = lang || 'ur';
     const { grouped, cats, total } = groupCommands();
     const bn = nameOverride || botName();
     const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
-        `┃ 👑 ${smallCaps('owner')} ➜ ${config.OWNER_NAME || '-'}\n` +
-        `┃ ⚡ ${smallCaps('prefix')} ➜ ${p}\n` +
-        `┃ 📦 ${total} ${smallCaps('commands')} · 📂 ${cats.length} ${smallCaps('categories')}\n` +
-        `┃ 🔰 ${p}menu ➜ ${smallCaps('swipe cards')}  ·  ${p}profile\n`;
+        `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
+        `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
+        `┃ 📦 ${total} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${cats.length} ${langLabel('categories', 'menu_categories', lang)}\n` +
+        `┃ 🔰 ${p}menu ➜ ${langLabel('swipe cards', 'menu_swipe', lang)}  ·  ${p}profile\n` +
+        `┃ 🌐 ${langMod.t('menu_lang_hint', lang)}\n`;
     const foot = `\n\n${config.BOT_FOOTER || footerText(bn)}`;
     const blocks = [];
     for (const cat of cats) {
         const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
         const top = `╭━━━〔 ${CATEGORY_ICONS[cat] || '📌'} ${boldText(cat.toUpperCase())} · ${list.length} 〕━━━⬣`;
         const bottom = `╰━━━━━━━━━━━━━━━━⬣`;
-        const rows = list.map(x => `┃ ◈ ${p}${x}${hintOf(x)}`);
+        const rows = list.map(x => {
+            const d = langMod.descFor(x, lang);
+            return `┃ ◈ ${p}${x}${hintOf(x)}${d ? ' — ' + d : ''}`;
+        });
         // lambi category ko poore boxes mein todo
         let cur = [];
         const flush = () => { if (cur.length) blocks.push(top + '\n' + cur.join('\n') + '\n' + bottom); cur = []; };
@@ -743,12 +762,13 @@ function fullListMessages(maxLen, nameOverride) {
     out[out.length - 1] += foot;
     return out;
 }
-const fullListText = () => fullListMessages(1e9).join('\n\n');
+const fullListText = (lang) => fullListMessages(1e9, undefined, lang).join('\n\n');
 
-async function sendCommandList(conn, from, quoted) {
+async function sendCommandList(conn, from, quoted, lang) {
     let name; try { name = await resolveBotName(conn); } catch (_) {}
+    lang = lang || langOf(null, quoted);
     // v11: saari commands EK hi message mein (WhatsApp ~65k chars tak allow karta hai)
-    const parts = fullListMessages(60000, name);
+    const parts = fullListMessages(60000, name, lang);
     for (let i = 0; i < parts.length; i++) {
         await conn.sendMessage(from, { text: parts[i] }, i === 0 ? { quoted } : undefined);
         if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));

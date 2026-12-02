@@ -273,8 +273,8 @@ cmd({
             const parts = wantedEarly.split(/\s+/).filter(Boolean);
             const wantsText = ["allmenu", "fullmenu", "commandlist"].includes(String(ctx.command || "").toLowerCase());
             const wantsAll = parts.length && ["all", "full", "allmenu"].includes(parts[0]);
-            // poori list = registry-driven VIP text (same as .cmdlist)
-            if (wantsText || wantsAll) { await cm.sendCommandList(conn, from, mek); return; }
+            // poori list = registry-driven VIP text (same as .cmdlist) — user ki language mein
+            if (wantsText || wantsAll) { await cm.sendCommandList(conn, from, mek, require("../lib/language").getLang(ctx.senderNumber)); return; }
             else if (!parts.length || /^\d+$/.test(parts[0])) {
                 if (await cm.sendCarouselMenu(conn, mek, m, ctx, parts[0])) { sendMenuVoice(conn, from, mek); return; }
             } else if (["list", "categories", "category"].includes(parts[0])) {

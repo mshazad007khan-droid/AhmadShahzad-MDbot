@@ -1,0 +1,33 @@
+// plugins/botlanguage.js — .botlanguage (per-user language)
+//   .botlanguage        -> apni current language dikhao
+//   .botlanguage en     -> English
+//   .botlanguage ar     -> Arabic
+//   .botlanguage ur     -> Urdu (default)
+// Har user ki apni setting hoti hai (lib/language.js, DATA_DIR/botlanguage.json).
+// Menu, greeting aur aam replies usi language mein aate hain.
+const { cmd } = require('../ahmadcore');
+const lang = require('../lib/language');
+
+cmd({
+    pattern: 'botlanguage',
+    alias: ['lang', 'language', 'setlang', 'botlang'],
+    desc: 'Bot ki language badlo: English / Arabic / Urdu',
+    category: 'settings',
+    use: '.botlanguage en | ar | ur',
+    react: '🌐',
+    filename: __filename
+}, async (conn, mek, m, { from, args, reply, senderNumber, sender }) => {
+    const who = senderNumber || sender || '';
+    const cur = lang.getLang(who);
+    const want = String(args[0] || '').trim();
+    if (!want) {
+        const curName = lang.LANGS[cur].native;
+        return reply(lang.t('lang_current', cur, { lang: `${curName} (${cur})` }));
+    }
+    const norm = lang.normalizeLang(want);
+    if (!norm) return reply(lang.t('lang_invalid', cur));
+    if (!lang.setLang(who, norm)) return reply('❌ Setting save nahi hui. Dobara try karo.');
+    return reply(lang.t('lang_set', norm, { lang: lang.LANGS[norm].native }));
+});
+
+module.exports = {};
