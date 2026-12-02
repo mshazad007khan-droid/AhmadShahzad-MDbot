@@ -9,20 +9,17 @@
 const fs = require('fs');
 const path = require('path');
 const { cmd } = require('../ahmadcore');
+const settingsStore = require('../lib/settings-store');
 
 const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autoreact.json');
 const EMOJIS = ['❤️', '😍', '🔥', '👍', '😂', '🥰', '✨', '💯', '😎', '🤩', '🙏', '😊', '💖', '🎉'];
 const COOLDOWN_MS = 4000;      // ek chat mein do reactions ke beech kam az kam itna waqt
 
-function loadAll() {
-    try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) { return {}; }
-}
+function loadAll() { return settingsStore.loadJson(FILE, {}); }
 function saveAll(all) {
-    try {
-        fs.mkdirSync(path.dirname(FILE), { recursive: true });
-        fs.writeFileSync(FILE, JSON.stringify(all, null, 2));
-        return true;
-    } catch (e) { console.error('[AUTOREACT] save failed:', e.message); return false; }
+    const r = settingsStore.saveJson(FILE, all);
+    if (!r.ok) console.error('[AUTOREACT] save failed:', r.code || '', r.message);
+    return r.ok;
 }
 
 const botKey = (conn) => String((conn.user && conn.user.id) || 'default').split(':')[0].split('@')[0];

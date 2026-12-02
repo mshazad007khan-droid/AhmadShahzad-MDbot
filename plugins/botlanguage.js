@@ -26,7 +26,13 @@ cmd({
     }
     const norm = lang.normalizeLang(want);
     if (!norm) return reply(lang.t('lang_invalid', cur));
-    if (!lang.setLang(who, norm)) return reply('❌ Setting save nahi hui. Dobara try karo.');
+    if (!lang.setLang(who, norm)) {
+        // FIX: generic "Setting save nahi hui" ki jagah asal wajah batao
+        // (volume FULL = ENOSPC sab se aam wajah hai).
+        const err = lang.getLastSaveError ? lang.getLastSaveError() : null;
+        if (err && err.code === 'ENOSPC') return reply(lang.t('save_failed_disk_full', cur));
+        return reply(lang.t('save_failed', cur, { code: (err && err.code) || 'ERROR' }));
+    }
     return reply(lang.t('lang_set', norm, { lang: lang.LANGS[norm].native }));
 });
 

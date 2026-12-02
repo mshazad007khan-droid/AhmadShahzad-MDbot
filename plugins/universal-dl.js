@@ -11,6 +11,7 @@ const { cmd } = require('../ahmadcore');
 const uni = require('../lib/universal-dl');
 const mediaDl = require('../lib/media-dl');
 const langMod = require('../lib/language');
+const settingsStore = require('../lib/settings-store');
 
 const FILE = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'autodl.json');
 // FIX: isOnFor() har message par disk parhta tha — chhota in-memory cache (mtime check ke saath).
@@ -20,14 +21,26 @@ function loadAll() {
     try {
         const st = fs.statSync(FILE);
         if (autodlCache && autodlCache.mtimeMs === st.mtimeMs) return autodlCache.data;
-        const data = JSON.parse(fs.readFileSync(FILE, 'utf8')) || {};
+        // FIX: non-atomic save ki wajah se corrupt file par settings chup-chaap gum ho jati thin —
+        // shared settings-store corrupt file ko side par karke fresh start deta hai.
+        const data = settingsStore.loadJson(FILE, {});
         autodlCache = { mtimeMs: st.mtimeMs, data };
         return data;
     } catch (_) { return {}; }
 }
 function saveAll(all) {
-    try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(all, null, 2)); autodlCache = null; return true; }
-    catch (e) { console.error('[AUTODL] save failed:', e.message); return false; }
+    const r = settingsStore.saveJson(FILE, all);
+    if (r.ok) { autodlCache = null; return true; }
+    console.error('[AUTODL] save failed:', r.code || '', r.message);
+    return false;
+}
+function getLastSaveError() { return settingsStore.lastError(); }
+// Save fail ho to user ko asal wajah (volume FULL waghera) uski language mein
+function saveFailReply(sender) {
+    const lang = langMod.getLang(sender);
+    const err = getLastSaveError();
+    if (err && err.code === 'ENOSPC') return langMod.t('save_failed_disk_full', lang);
+    return langMod.t('save_failed', lang, { code: (err && err.code) || 'ERROR' });
 }
 const isOnFor = (chat) => loadAll()[String(chat)] === true;
 function setOnFor(chat, value) { const all = loadAll(); all[String(chat)] = !!value; return saveAll(all); }
@@ -120,6 +133,8 @@ cmd({
     } catch (e) {
         console.warn('[MOVIEBOX]', e.message, e.details || '');
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
+        // FIX: film ki 1.5 GB limit ka alag message (aam "100 MB" wala nahi)
+        if (/TOO_BIG/.test(String(e.message || ''))) return reply(langMod.t('dl_too_big_movie', langMod.getLang(senderNumber)));
         await reply(failMsg(e, 'MovieBox', senderNumber));
     }
 });
@@ -137,11 +152,11 @@ cmd({
     if (!isCreator) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*');
     const a0 = String(args[0] || '').toLowerCase();
     if (a0 === 'on' || a0 === 'true') {
-        if (!setOnFor(from, true)) return reply('❌ Setting save nahi hui.');
+        if (!setOnFor(from, true)) return reply(saveFailReply(mek.key.participant || from));
         return reply('✅ *AutoDL ON*\nAb is chat mein jaisi hi koi download wali link aayegi (YouTube, TikTok, Instagram, Facebook, MediaFire, Terabox, MovieBox, ya direct video/file), bot khud download karke bhej dega.\nBand karne ke liye: .autodl off');
     }
     if (a0 === 'off' || a0 === 'false') {
-        if (!setOnFor(from, false)) return reply('❌ Setting save nahi hui.');
+        if (!setOnFor(from, false)) return reply(saveFailReply(mek.key.participant || from));
         return reply('❌ *AutoDL OFF*');
     }
     return reply(`⬇️ *AutoDL:* ${isOnFor(from) ? '✅ ON' : '❌ OFF'}\n\nChalu karne ke liye: .autodl on\nBand karne ke liye: .autodl off`);

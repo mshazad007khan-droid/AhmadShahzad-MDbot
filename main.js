@@ -51,6 +51,7 @@ function flushCredsToDb(n) {
     return Promise.resolve();
 }
 const events = require('./ahmadcore');
+const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { sms } = require('./lib/msg');
 const {
     connectdb,
@@ -611,8 +612,8 @@ const LOGICAL_SERVERS = Math.min(50, Math.max(1, Number(process.env.LOGICAL_SERV
 const LOGICAL_CAPACITY = Math.max(1, Number(process.env.LOGICAL_CAPACITY || 25));
 const shardOf = new Map();   // number -> '1'..'N'
 const shardFile = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'shards.json');
-try { for (const [n, sh] of Object.entries(JSON.parse(fs.readFileSync(shardFile, 'utf8')))) shardOf.set(n, String(sh)); } catch (_) {}
-function saveShardFile() { try { fs.writeFileSync(shardFile, JSON.stringify(Object.fromEntries(shardOf))); } catch (_) {} }
+for (const [n, sh] of Object.entries(settingsStore.loadJson(shardFile, {}))) shardOf.set(n, String(sh));
+function saveShardFile() { settingsStore.saveJson(shardFile, Object.fromEntries(shardOf)); }
 function validShard(v) { const n = parseInt(v, 10); return n >= 1 && n <= LOGICAL_SERVERS ? String(n) : null; }
 function assignShard(number, shard) {
     const sh = validShard(shard) || shardOf.get(number) || '1';
