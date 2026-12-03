@@ -51,11 +51,13 @@ function flushCredsToDb(n) {
 }
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
-const { quarantineStaleSession, ensureCredsBackup } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
+const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
-const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine } = require('./lib/session-conflict');   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
+const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
+const DG = require('./lib/disk-guard');   // 2026-12-03: volume full (ENOSPC) — auto safai + report
+const { useSafeAuthState } = require('./lib/safe-auth-state');   // 2026-12-03: atomic creds/key writes (disk full par corrupt nahi hoti)   // PAIR4: 401 conflict = logout nahi (live session wipe ka ilaaj)
 const HB = require('./lib/instance-heartbeat');   // PAIR4-B/P3: cross-instance heartbeat (doosra bot process pakdo)
 const { sms } = require('./lib/msg');
 const {
@@ -479,8 +481,16 @@ async function dropSocketAndWait(n, timeoutMs = 3000) {
 const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
+const count401 = new Map();         // number -> lagatar 401 closes (verify: 3 lagatar + disk theek = tab hi logout maana jata hai)
+const logoutConfirmed = new Set();  // numbers jinka logout confirm ho chuka (keeper dobara connect nahi karta, user dobara pair karega)
 const count403 = new Map();         // number -> lagatar 403 closes (PAIR5: 403-loop backoff, 8 par needsRepair)
 const selfhealAttachFailed = new Set();   // numbers jinke selfheal attach fail hua (keeper check, fix 16)
+// 2026-12-03 DISK GUARD: volume full (ENOSPC) = pairing fail + session save fail + logout quarantine fail. Auto safai + report.
+const DATA_ROOT = process.env.DATA_DIR || path.join(__dirname, 'data', 'db');
+const VOL_ROOT = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim() || (fs.existsSync('/data') ? '/data' : null);
+const diskOpts = { sessionRoot: SESSION_ROOT, dataDir: DATA_ROOT, volRoot: VOL_ROOT, isActive: (n) => activeSockets.has(n), log: (m, t) => ahmadLog(m, t) };
+const onEnospc = DG.makeEnospcHandler(diskOpts, 40);
+const isEnospcErr = (e) => !!(e && (e.code === 'ENOSPC' || /ENOSPC|no space left/i.test(String(e.message || ''))));
 
 // ===========================================================
 // SPEED & SAFETY HELPERS
@@ -820,9 +830,32 @@ async function resetNumberSession(n) {
     global['ahmad_lock_' + n] = false;
     await deleteSessionFromMongoDB(n).catch(() => {});
     await removeNumberFromMongoDB(n).catch(() => {});
-    await fs.remove(path.join(SESSION_ROOT, `session_${n}`)).catch(() => {});
+    // PAIR10: seedha delete nahi — `.reset-<ts>` rename (creds mehfooz); disk-guard 1 din baad / disk kam hone par khud hata deta hai.
+    try {
+        const _sp = path.join(SESSION_ROOT, `session_${n}`);
+        if (fs.existsSync(_sp)) {
+            DG.ensureSpace(diskOpts, 10);
+            const _dest = path.join(SESSION_ROOT, `session_${n}.reset-${Date.now()}`);
+            try { fs.renameSync(_sp, _dest); DG.slimDir(_dest); }
+            catch (e) { ahmadLog(`${n}: reset rename nahi hui (${e.message}) — purani dir hata raha hoon`, 'warning'); const _old = _sp; await fs.remove(_old).catch(() => {}); }
+        }
+    } catch (_) {}
     await UB.resetAll(n).catch(() => {});
     ahmadLog(`${n}: purana session saaf — naya pairing hoga`, 'info');
+}
+// 2026-12-03: logout CONFIRM (3 lagatar 401 / device_removed) ho chuka ho aur user dobara code maange to purani (revoked)
+// creds hata kar fresh pairing do. Quarantine fail hui thi (disk full) to bhi yahan saaf hoti hai.
+async function freshStartAfterLogout(n) {
+    try {
+        DG.ensureSpace(diskOpts, 30);
+        const sp = path.join(SESSION_ROOT, `session_${n}`);
+        if (fs.existsSync(path.join(sp, 'creds.json'))) {
+            const q = quarantineRegisteredSession(sp, n, ahmadLog, 'loggedout');
+            if (!q.quarantined) { const _old = sp; await fs.remove(_old).catch(() => {}); }   // logout confirm tha — revoked creds ka koi faida nahi
+        }
+    } catch (e) { ahmadLog(`${n}: logout ke baad fresh start tayyar nahi hua: ${e.message}`, 'warning'); }
+    logoutConfirmed.delete(n);
+    count401.delete(n);
 }
 // v8: ek banda (IP) ek waqt mein sirf MAX_PER_IP numbers laga sakta hai (default 3)
 const MAX_PER_IP = Math.max(1, Number(process.env.MAX_PER_IP || 3));
@@ -915,7 +948,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -992,7 +1025,10 @@ function setupAutoRestart(socket, number) {
             // connect — session dir / Mongo / settings ko HAATH NA LAGAO.
             // (Branch 1 ka baaki hissa — asli logout — sirf conflict NA hone
             // par chalta hai.)
-            if (isConflictClose(statusCode, errorMessage, lastDisconnect && lastDisconnect.error && lastDisconnect.error.data)) {
+            // 2026-12-03: <conflict type="device_removed"/> = phone se device hataya gaya = ASLI logout (takrao nahi).
+            const _errData = lastDisconnect && lastDisconnect.error && lastDisconnect.error.data;
+            const _deviceRemoved = isDeviceRemoved(_errData, errorMessage);
+            if (!_deviceRemoved && isConflictClose(statusCode, errorMessage, _errData)) {
                 dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
                 const cC = (count440.get(sanitizedNumber) || 0) + 1;
                 count440.set(sanitizedNumber, cC);
@@ -1006,6 +1042,30 @@ function setupAutoRestart(socket, number) {
                 blockedUntil.set(sanitizedNumber, Date.now() + waitC);
                 return scheduleReconnect(sanitizedNumber, waitC, 'conflict (401 stream error)');
             }
+            // PAIR10 + 2026-12-03: 401 = foran logout NAHI. Volume full (ENOSPC) ke dauran aadhi likhi creds / transient
+            // server 401 se bhi LIVE session quarantine ho jata tha (aur number ActiveNumber se hat kar band ho jata tha).
+            // Ab: pehle 30s, phir 60s ke gap par wahi creds se dobara LOGIN (verify). TEEN lagatar 401 + disk theek =
+            // tab hi asli logout. 'device_removed' (WhatsApp ka saaf signal) par foran. Verify ke dauran kuch delete /
+            // rename / Mongo change nahi hota.
+            if (!_deviceRemoved) {
+                let _free = DG.freeMB(SESSION_ROOT);
+                if (_free !== null && _free < 40) { const _r = DG.ensureSpace(diskOpts, 40); _free = _r.free; }
+                const _diskBad = _free !== null && _free < 8;   // disk ab bhi full — creds ka bharosa nahi, is 401 ko gino nahi
+                const _c401 = _diskBad ? (count401.get(sanitizedNumber) || 0) : (count401.get(sanitizedNumber) || 0) + 1;
+                count401.set(sanitizedNumber, _c401);
+                if (_diskBad || !shouldQuarantineOn401(_c401)) {
+                    const _waitV = _diskBad ? 60000 : verify401BackoffForAttempt(_c401);
+                    dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
+                    blockedUntil.set(sanitizedNumber, Date.now() + _waitV);
+                    ahmadLog(`Session ${sanitizedNumber}: 401 (${statusCode} ${errorMessage || ''}) — ${_diskBad ? `DISK FULL (${_free} MB khali), ye 401 gina nahi gaya` : `verify ${_c401}/3`}; session delete/quarantine NAHI, ${Math.round(_waitV / 1000)}s baad wahi creds se dobara connect karunga`, 'warning');
+                    return scheduleReconnect(sanitizedNumber, _waitV, '401 verify (pehli baar)');
+                }
+                count401.delete(sanitizedNumber);   // lagatar teesra 401 + disk theek: asli logout, neeche quarantine
+            } else {
+                count401.delete(sanitizedNumber);
+                ahmadLog(`Session ${sanitizedNumber}: WhatsApp ne device_removed bheja — user ne phone se linked device hata diya (asli logout)`, 'warning');
+            }
+            logoutConfirmed.add(sanitizedNumber);   // keeper is number ko dobara connect nahi karega; user khud dobara pair karega
             // PAIR4: asli 401 logout — DELETE NAHI, QUARANTINE. wasEverOpen
             // delete se PEHLE capture karo (pehle lastOpenAt.delete() backup
             // ke faisle se pehle chalta tha, is liye backup hamesha
@@ -1027,6 +1087,7 @@ function setupAutoRestart(socket, number) {
             // hai) — PAIR4: dest wasEverOpen se tay hota hai (pehle wali
             // ghalti: lastOpenAt.delete() ke baad check hamesha false tha).
             let backup401Ok = false;
+            try { DG.ensureSpace(diskOpts, 20); } catch (_) {}   // volume full ho to backup copy / rename dono fail hote the
             try {
                 const cf = path.join(SESSION_ROOT, `session_${sanitizedNumber}`, 'creds.json');
                 if (fs.existsSync(cf)) {
@@ -1040,7 +1101,11 @@ function setupAutoRestart(socket, number) {
             // phir bhi karo (pehle backup fail par folder delete rokne ka
             // faisla tha — ab delete hota hi nahi, is liye rokne ki zaroorat
             // nahi).
-            const qLogout = quarantineRegisteredSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, 'loggedout');
+            let qLogout = quarantineRegisteredSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, 'loggedout');
+            if (!qLogout.quarantined && qLogout.reason === 'error' && isEnospcErr({ message: qLogout.error })) {
+                try { DG.ensureSpace(diskOpts, 40); } catch (_) {}
+                qLogout = quarantineRegisteredSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, 'loggedout');
+            }
             if (qLogout.quarantined) ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par rakhi (${path.basename(qLogout.dest)}), backup ${backup401Ok ? 'mehfooz' : 'NAHI ban saka'}; dobara pair karne par fresh pairing hogi`, 'warning');
             else ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par NAHI rakhi ja saki (${qLogout.reason || 'unknown'}) — kuch delete nahi hua, haath se check karo`, 'error');
             // PAIR4: UB.resetAll NAHI — settings quarantine ke saath mehfooz
@@ -1234,6 +1299,18 @@ async function ahmadPair(number, res = null) {
     try {
         const sessionPath = path.join(SESSION_ROOT, `session_${sanitizedNumber}`);
 
+        // 2026-12-03: volume full (ENOSPC) hone par pairing / creds save fail hoti thi ("Pair error: ENOSPC") aur 401 par
+        // quarantine rename bhi. Har connect / pairing se pehle kam az kam 25 MB khali karo; phir bhi 3 MB se kam ho to
+        // saaf wajah batao (aur ENOSPC ki bajaye) — safai ke baad user dobara try kar sakta hai.
+        {
+            let _sp = DG.ensureSpace(diskOpts, 25);
+            if (!_sp.ok && _sp.free !== null && _sp.free < 3) {
+                ahmadLog(`${sanitizedNumber}: volume FULL (${_sp.free} MB khali) — safai ke baad bhi jagah nahi. Railway > Volume ka size barhao. ${DG.reportLine(DG.report(diskOpts))}`, 'error');
+                if (res && !res.headersSent) return res.status(507).json({ error: 'storage_full', message: 'Server ki storage full hai — owner ko batao (Railway volume barhana hai). Thori der baad dobara try karo.' });
+                return;
+            }
+        }
+
         // Same number ne dobara code manga aur pehla socket abhi zinda hai -> WAHI code wapas do.
         // (Pehle har click purana socket tod ke naya code banata tha, to user purana code dalta tha = "could not link device".)
         // PAIR FIX: WhatsApp pairing code sirf ~60 second mein expire hota hai — 100s purana
@@ -1395,7 +1472,7 @@ async function ahmadPair(number, res = null) {
             } catch (_) { return false; }
         };
         if (fs.existsSync(localCredsPath)) {
-            try { localRegistered = _resumable(JSON.parse(fs.readFileSync(localCredsPath, 'utf8'))); } catch (_) {}   // PAIR7-R3: account-only local creds "paired" nahi
+            { const _rc = readCredsWithRetry(localCredsPath); if (_rc.parsed) localRegistered = _resumable(_rc.creds); }   // PAIR7-R3: account-only local creds "paired" nahi — PAIR10: ek partial read par foran corrupt na maano
             // SESSION FIX (raat ko session urne ka ilaaj): volume full hone par
             // creds.json aadhi/corrupt likhi ja sakti hai. Pehle wo corrupt file
             // hi "no session" samajh kar POORA session folder delete kar deta
@@ -1478,7 +1555,8 @@ async function ahmadPair(number, res = null) {
         // Fresh pairing par creds paired nahi hoti, to ye no-op hai.
         ensureCredsBackup(sessionPath, sanitizedNumber, ahmadLog);
 
-        const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
+        // 2026-12-03: atomic writes (tmp + rename) — volume full par creds.json / keys aadhi nahi reh jati; ENOSPC par auto safai.
+        const { state, saveCreds, flushPending: flushAuthPending } = await useSafeAuthState(sessionPath, { log: ahmadLog, onEnospc: async () => { onEnospc(); } });
         const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'fatal' : 'debug' });
 
         const ahmadStore = createahmadStore();
@@ -1826,7 +1904,7 @@ async function ahmadPair(number, res = null) {
                     // PAIR-401: pairing socket par 401 aaye to "Session logged out." gumrah karta hai —
                     // user ne logout nahi kiya, pairing socket reject hua (asal wajah setupAutoRestart log karta hai).
                     const wasPaired = (conn.authState && conn.authState.creds && conn.authState.creds.registered === true) || lastOpenAt.has(sanitizedNumber);
-                    ahmadLog(wasPaired ? `Session logged out.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, 'error');
+                    ahmadLog(wasPaired ? `401 aaya (logout jaisa) — verify ho raha hai, session abhi delete nahi hui.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, 'error');
                 }
             }
           } catch (e) { ahmadLog(`connection.update (greeting) handler error for ${sanitizedNumber}: ${e.message}`, 'error'); }
@@ -2202,6 +2280,7 @@ async function ahmadPair(number, res = null) {
 
     } catch (err) {
         ahmadLog(`𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Pair error: ${err.message}`, 'error');
+        if (isEnospcErr(err)) { try { onEnospc(); } catch (_) {} if (res && !res.headersSent) return res.status(507).json({ error: 'storage_full', message: 'Server ki storage full thi — safai kar di gayi hai, 1 minute baad dobara code mangein.' }); return; }
         if (res && !res.headersSent) return res.status(500).json({ error: 'Internal Server Error', message: String((err && err.message) || err || 'Unknown error'), details: String((err && err.message) || err || '') });
     } finally {
         // RACE FIX: sirf lock ka malik use chhode (lockHeldByMe) — wait karne wali
@@ -2227,7 +2306,7 @@ router.get('/api/health', (req, res) => {
     // (warna restart loop hoga).
     const uptimeSec = Math.floor(process.uptime());
     let saved = 0;
-    try { saved = localRegisteredNumbers().length; } catch (_) {}
+    try { saved = localRegisteredNumbers().filter(n => !logoutConfirmed.has(n)).length; } catch (_) {}   // user ne khud logout kiya (confirm) wale number health 503 / restart loop na banayen
     const live = liveSessionNumbers().length;
     // FIX 14: sirf chhota cooldown (<=5 min) hi "recovering" hai — 411/500 ka 1h cooldown
     // recovering me gin kar health ok:true deta tha jabke bot dead tha.
@@ -2254,6 +2333,20 @@ const commandsInfo = (req, res) => {
 router.get('/api/commands', commandsInfo);
 router.get('/commands', commandsInfo);
 
+// 2026-12-03: panel (token) — volume ki poori tasveer + haath se safai. Header: x-panel-token
+router.get('/api/panel/disk', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { res.json({ ok: true, report: DG.report(diskOpts), line: DG.reportLine(DG.report(diskOpts)) }); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+router.post('/api/panel/disk/clean', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const level = Math.min(3, Math.max(1, Number((req.query && req.query.level) || (req.body && req.body.level)) || 2));
+        const r = DG.cleanup(diskOpts, level);
+        res.json({ ok: true, level, freedMB: Math.round(r.freedBytes / 104857.6) / 10, freeBefore: r.freeBefore, freeAfter: r.freeAfter, actions: r.actions });
+    } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
 router.get('/api/diag', (req, res) => {
     res.set('Cache-Control', 'no-store');
     const mem = process.memoryUsage();
@@ -2268,6 +2361,11 @@ router.get('/api/diag', (req, res) => {
         volume: process.env.RAILWAY_VOLUME_MOUNT_PATH || null, sessionDir: SESSION_ROOT, dataDir: process.env.DATA_DIR || null,
         sessionSizeMB: Math.round(dirSizeBytes(SESSION_ROOT) / 104857.6) / 10, sessions: sessionSizes,
         volumeFreeMB: (function () { try { const st = fs.statfsSync(SESSION_ROOT); return Math.round(st.bfree * st.bsize / 1048576); } catch (_) { return null; } })(),
+        // PAIR10: quarantine dirs (loggedout / corrupt / stale / reset / conflict) — gayab session yahan milta hai.
+        quarantinedSessions: listQuarantineDirs(SESSION_ROOT).slice(0, 30),
+        // 2026-12-03: 401 verify counters + confirmed logouts + disk guard summary
+        count401: Object.fromEntries(count401), logoutConfirmed: Array.from(logoutConfirmed),
+        disk: (function () { try { const r = DG.report(diskOpts); return { freeMB: r.freeMB, totalMB: r.totalMB, liveMB: r.liveMB, quarantineMB: r.quarantineMB, quarantineCount: r.quarantineCount, dataDirMB: r.dataDirMB, volumeTop: r.volumeTop }; } catch (_) { return null; } })(),
         sockets: activeSockets.size, connected: connectedCount(), liveSessions: liveSessionNumbers(), reconnectQueue: reconnectTimers.size,
         // PAIR4-B: count ke saath KAUNSE numbers queue mein hain bhi dikhao (16:41 diag mein
         // reconnectQueue 1 tha magar kaunsa number hai, ye pata nahi chal sakta tha).
@@ -2703,6 +2801,7 @@ router.get('/code', async (req, res) => {
     if (!loopback && !mine.includes(num) && mine.length >= MAX_PER_IP) {
         return res.status(429).json({ error: 'limit', message: `Ek waqt mein sirf ${MAX_PER_IP} numbers connect ho sakte hain. Pehle koi number WhatsApp se unlink karo ya thori der baad try karo.` });
     }
+    if (logoutConfirmed.has(num)) await freshStartAfterLogout(num);   // user ne pehle logout kiya tha — ab dobara pair kar raha hai
     // v8: pehle se saved par mara hua session (10 min se zyada disconnected) ho to saaf karke naya code do
     // v18.1: 3 min -> 10 min — 3 min 403-retry (5 min) se chhota tha, is liye be-sabra dobara click par
     // recoverable session delete ho jata tha aur user ko dobara pair karna parta tha.
@@ -2969,6 +3068,7 @@ async function sessionKeeperTick(label = 'watchdog') {
         totalKnown = numbers.length;
         for (const n of numbers) {
             if (isNumberAlreadyConnected(n)) continue;
+            if (logoutConfirmed.has(n)) continue;                            // user ne khud logout kiya (confirm) — dobara pair karega
             if (reconnectTimers.has(n)) continue;
             if (global[`ahmad_lock_${n}`]) continue;                       // connecting right now
             if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down
@@ -3017,6 +3117,13 @@ async function sessionKeeperTick(label = 'watchdog') {
     }
 }
 
+// 2026-12-03: disk guard — boot par halki safai + report (kis cheez ne volume bhara), phir har 5 min free check
+// (<150 MB L1, <60 MB L2, <25 MB L3 safai) aur din mein ek dafa halki safai.
+try {
+    DG.cleanup(diskOpts, 1);
+    ahmadLog(DG.reportLine(DG.report(diskOpts)), 'info');
+    DG.start(diskOpts);
+} catch (e) { ahmadLog(`disk-guard start failed: ${e.message}`, 'warning'); }
 // First pass shortly after boot (sessions come back after every update/restart)…
 setTimeout(() => { sessionKeeperTick('boot'); }, 3000);
 // …then keep watching. Anything registered but offline is brought back.

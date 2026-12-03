@@ -71,10 +71,10 @@ ok('PAIR10-a10 main.js: count401 map maujood', mainSrc.includes('const count401 
 ok('PAIR10-a11 main.js: open par count401 saaf', mainSrc.includes('count401.delete(sanitizedNumber);'));
 
 // ── (b) Lagatar doosra 401 -> quarantine ─────────────────────────────
-ok('PAIR10-b1 doosra 401: shouldQuarantineOn401(2) true', shouldQuarantineOn401(2) === true);
+ok('PAIR10-b1 doosra 401 (2026-12-03): shouldQuarantineOn401(2) ab bhi false — 3 lagatar chahiye', shouldQuarantineOn401(2) === false);
 ok('PAIR10-b2 teesra 401: shouldQuarantineOn401(3) true', shouldQuarantineOn401(3) === true);
-ok('PAIR10-b3 main.js: doosre 401 par counter saaf karke quarantine rasta chalta hai',
-    mainSrc.includes('count401.delete(sanitizedNumber);   // lagatar doosra 401'));
+ok('PAIR10-b3 main.js: teesre 401 par counter saaf karke quarantine rasta chalta hai',
+    mainSrc.includes('count401.delete(sanitizedNumber);   // lagatar teesra 401'));
 
 // ── (c) CB:failure 401 pehchana jaye ──────────────────────────────────
 ok('PAIR10-c1 failure shape: describe -> failure, reason 401',

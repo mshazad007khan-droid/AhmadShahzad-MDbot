@@ -69,6 +69,20 @@ if (vol) {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }
 
+// 2026-12-03 DISK GUARD (boot): main.js load hone se PEHLE volume mein jagah banao — volume full ho to pairing,
+// creds save aur 401-quarantine sab fail hote the ("ENOSPC"). Yahan sirf kachra (purani quarantine / orphan / tmp /
+// vo-cache, aur zarurat par regenerable sender-key files) hatta hai; paired creds / pre-keys kabhi nahi.
+try {
+    const DG = require('./lib/disk-guard');
+    const so = { sessionRoot: process.env.SESSION_DIR, dataDir: process.env.DATA_DIR, volRoot: vol || null, log: (m) => console.log(m) };
+    if (so.sessionRoot && fs.existsSync(so.sessionRoot)) {
+        DG.cleanup(so, 1);
+        const r = DG.ensureSpace(so, 60);
+        console.log(DG.reportLine(DG.report(so)));
+        if (!r.ok) console.log(`⚠️ DISK: safai ke baad bhi sirf ${r.free} MB khali — Railway > Volume ka size barhao!`);
+    }
+} catch (e) { console.log('disk-guard boot skipped:', e.message); }
+
 // FREE VOLUME FIX (fix 8): vo-cache prune `if (vol)` se bahar nikala — DATA_DIR jo bhi ho, prune chale.
 // Session (SESSION_DIR) ko haath nahi lagate — wo delete hui to dobara pair karna padega.
 // Free < 50 MB ho to aggressive prune (1h / 10 files / 20 MB).
