@@ -284,6 +284,21 @@ function newsletterInviteCode(value) {
 
 const channelStore = require('./lib/channels-store');
 
+// 2026-12-03: socket sach mein khula hai ya nahi (close handler ke 8s wait ke doran activeSockets mein murda socket
+// "connected" dikhta tha aur channel follow 'Connection Closed' ke 3-3 warning deta tha).
+function socketIsOpen(s) {
+    try {
+        const w = s && s.ws;
+        if (!w) return false;
+        if (typeof w.isOpen === 'boolean') return w.isOpen;
+        if (typeof w.readyState === 'number') return w.readyState === 1;
+        return true;
+    } catch (_) { return false; }
+}
+function isSockClosedErr(e) {
+    return /connection closed|connection failure|stream errored|socket (is )?closed|not open|precondition required|timed out|connection lost/i.test(String((e && (e.message || e)) || ''));
+}
+
 async function autoFollowConfiguredChannels(socket, number, force = false) {
     const links = [config.FORCE_CHANNEL_1, config.FORCE_CHANNEL_2].filter(Boolean);
     const ids = Array.isArray(config.AUTO_FOLLOW_CHANNELS) ? config.AUTO_FOLLOW_CHANNELS : [];
@@ -298,6 +313,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
         ahmadLog('Auto-follow unavailable in this Baileys version.', 'warning');
         return;
     }
+    if (!socketIsOpen(socket)) return;   // socket band — follow ab nahi, agle connect / 10-min re-check par hoga
 
     const delayMs = Number(config.AUTO_FOLLOW_DELAY || 2000);
     const allJids = new Set();
@@ -315,6 +331,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             }
             if (jid && String(jid).endsWith('@newsletter')) allJids.add(jid);
         } catch (error) {
+            if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
             ahmadLog(`Metadata fetch failed for ${link}: ${error.message}`, 'warning');
         }
     }
@@ -329,6 +346,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
                 channelStore.update(ch.code, { jid, name: (metadata.name || metadata.thread_metadata?.name?.text || ch.name || null) }).catch(() => {});
             }
         } catch (error) {
+            if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
             ahmadLog(`Metadata fetch failed for panel channel ${ch.code}: ${error.message}`, 'warning');
         }
     }
@@ -346,6 +364,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
     for (const jid of allJids) {
         const followKey = `${number}:${jid}`;
         if (!force && autoFollowedChannels.has(followKey)) continue;
+        if (!socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
         try {
             // force (har 10 min ka re-check): agar user ne unfollow kar diya ho to dobara follow ho jata hai.
             // Pehle se follow ho to newsletterFollow bas "already" error/ok deta hai — koi nuqsan nahi.
@@ -361,6 +380,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
                 try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
                 continue;
             }
+            if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hua (baqi channels agli baar) — ${error.message}`, 'info'); return; }
             ahmadLog(`Auto-follow failed for ${jid}: ${error.message}`, 'warning');
         }
     }
@@ -481,6 +501,7 @@ async function dropSocketAndWait(n, timeoutMs = 3000) {
 const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
+const last401At = new Map();         // number -> aakhri GINA GAYA 401 ka waqt (3 verify kam az kam 20s ke gap par gine jate hain)
 const count401 = new Map();         // number -> lagatar 401 closes (verify: 3 lagatar + disk theek = tab hi logout maana jata hai)
 const logoutConfirmed = new Set();  // numbers jinka logout confirm ho chuka (keeper dobara connect nahi karta, user dobara pair karega)
 const count403 = new Map();         // number -> lagatar 403 closes (PAIR5: 403-loop backoff, 8 par needsRepair)
@@ -855,7 +876,7 @@ async function freshStartAfterLogout(n) {
         }
     } catch (e) { ahmadLog(`${n}: logout ke baad fresh start tayyar nahi hua: ${e.message}`, 'warning'); }
     logoutConfirmed.delete(n);
-    count401.delete(n);
+    count401.delete(n); last401At.delete(n);
 }
 // v8: ek banda (IP) ek waqt mein sirf MAX_PER_IP numbers laga sakta hai (default 3)
 const MAX_PER_IP = Math.max(1, Number(process.env.MAX_PER_IP || 3));
@@ -948,7 +969,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); last401At.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -1051,8 +1072,19 @@ function setupAutoRestart(socket, number) {
                 let _free = DG.freeMB(SESSION_ROOT);
                 if (_free !== null && _free < 40) { const _r = DG.ensureSpace(diskOpts, 40); _free = _r.free; }
                 const _diskBad = _free !== null && _free < 8;   // disk ab bhi full — creds ka bharosa nahi, is 401 ko gino nahi
+                // 2026-12-03 BURST FIX: ek hi number ke 3 "verify" 38 second mein khatam ho jate the (60s backoff ke beech koi
+                // doosra socket — /code, .pair ya keeper — turant 401 kha leta tha aur wo bhi gina jata tha). Pichle gine hue
+                // 401 se 20s ke andar aaya 401 usi koshish ka hissa hai — gino mat, bas socket girao aur timer chalne do.
+                const _now401 = Date.now();
+                const _burst401 = !_diskBad && (count401.get(sanitizedNumber) || 0) > 0 && (_now401 - (last401At.get(sanitizedNumber) || 0)) < 20000;
+                if (_burst401) {
+                    dropSocket(sanitizedNumber, socket);
+                    ahmadLog(`Session ${sanitizedNumber}: 401 dobara 20s ke andar (${count401.get(sanitizedNumber)}/3 pehle hi gina ja chuka) — ye gina nahi gaya, pichla backoff chalta rahega`, 'warning');
+                    return scheduleReconnect(sanitizedNumber, verify401BackoffForAttempt(count401.get(sanitizedNumber) || 1), '401 verify (burst, gina nahi)');
+                }
                 const _c401 = _diskBad ? (count401.get(sanitizedNumber) || 0) : (count401.get(sanitizedNumber) || 0) + 1;
                 count401.set(sanitizedNumber, _c401);
+                if (!_diskBad) last401At.set(sanitizedNumber, _now401);
                 if (_diskBad || !shouldQuarantineOn401(_c401)) {
                     const _waitV = _diskBad ? 60000 : verify401BackoffForAttempt(_c401);
                     dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
@@ -1904,7 +1936,7 @@ async function ahmadPair(number, res = null) {
                     // PAIR-401: pairing socket par 401 aaye to "Session logged out." gumrah karta hai —
                     // user ne logout nahi kiya, pairing socket reject hua (asal wajah setupAutoRestart log karta hai).
                     const wasPaired = (conn.authState && conn.authState.creds && conn.authState.creds.registered === true) || lastOpenAt.has(sanitizedNumber);
-                    ahmadLog(wasPaired ? `401 aaya (logout jaisa) — verify ho raha hai, session abhi delete nahi hui.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, 'error');
+                    ahmadLog(wasPaired ? `401 aaya (logout jaisa) — verify ho raha hai, session abhi delete nahi hui.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, wasPaired ? 'warning' : 'error');
                 }
             }
           } catch (e) { ahmadLog(`connection.update (greeting) handler error for ${sanitizedNumber}: ${e.message}`, 'error'); }
@@ -3154,7 +3186,7 @@ async function refollowTick() {
     refollowBusy = true;
     try {
         // har 10 minute: jis ne unfollow kiya ho wo dobara follow ho jata hai (sab sessions barabar, 10 ke batch mein)
-        const entries = Array.from(activeSockets.entries()).filter(([n]) => isNumberAlreadyConnected(n));
+        const entries = Array.from(activeSockets.entries()).filter(([n, sk]) => isNumberAlreadyConnected(n) && socketIsOpen(sk));
         for (let i = 0; i < entries.length; i += 10) {
             await Promise.allSettled(entries.slice(i, i + 10).map(async ([n, sock]) => {
                 await autoFollowConfiguredChannels(sock, n, true);
