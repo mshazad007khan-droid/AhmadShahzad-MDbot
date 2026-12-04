@@ -89,6 +89,17 @@ const GROUPS = [
         doneIf: s => /ahmad-patch:pair-nonce/.test(s) ||
             /link_code_pairing_nonce['"]\s*,\s*attrs:\s*\{\s*\}\s*,\s*content:\s*(Buffer\.alloc\(1\)|new Uint8Array\(1\)|Buffer\.from\(\[\s*0\s*\]\))/.test(s),
         skip: () => process.env.BAILEYS_NONCE_PATCH === '0'
+    },
+    {
+        id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
+        // .wallpapergc (plugins2/wallpapergc.js): davexbaileys/plogme chat-theme message ke enc node par mediatype="chat_theme" lagate hain.
+        // rc14 ka getMediaType() is message ko '' deta hai, is liye function ke shuru mein ek check jodte hain. Band karna ho: BAILEYS_WALLPAPER_PATCH=0
+        edits: [[
+            /(const getMediaType\s*=\s*\(\s*message\s*\)\s*=>\s*\{)/,
+            "$1\n        if (message && message.protocolMessage && (message.protocolMessage.__chatThemeBytes || message.protocolMessage.chatThemeSetting)) { return 'chat_theme'; } /* ahmad-patch:chat-theme-mediatype */"
+        ]],
+        doneIf: s => /ahmad-patch:chat-theme-mediatype/.test(s),
+        skip: () => process.env.BAILEYS_WALLPAPER_PATCH === '0'
     }
 ];
 
