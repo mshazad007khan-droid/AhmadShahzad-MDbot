@@ -1,5 +1,7 @@
 const { cmd } = require('../ahmadcore')
-const { downloadContentFromMessage, downloadMediaMessage } = require('@whiskeysockets/baileys')
+const { downloadMediaMessage } = require('@whiskeysockets/baileys')
+// saaf helper (sirf official Baileys) — unwrap (3 view-once wrappers) + official downloadMediaMessage + reuploadRequest
+const { extractViewOnce, isViewOnceUnavailable, revealViewOnce } = require('../lib/viewonce-clean')
 const extras = require('../lib/extras-hooks')
 const settings = require('../lib/botsettings')
 const config = require('../config')
@@ -18,7 +20,9 @@ const config = require('../config')
 //    1) bot ka view-once cache (message aate hi memory + disk par save hota hai)
 //    2) reply ke quoted message se seedha
 //    3) bot ke message-store se
-//    4) downloadMediaMessage + re-upload request (link expire ho to dobara mangta hai)
+//    4) lib/viewonce-clean.js helper: official downloadMediaMessage + re-upload request (link expire ho to dobara mangta hai)
+//       image / video / audio(ptt) / document / sticker — teeno view-once wrapper (V1 / V2 / V2Extension) khulte hain
+//       khaali lifafa ya khaali mediaKey ho to jhooti success nahi — seedha sach (sirf phone par khulegi)
 //    5) quoted ke andar chhupe wrappers (ephemeral / document-caption) kholkar
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -43,7 +47,7 @@ global.__vvIsKeyword = isKeyword
 
 const WRAPPERS = ['viewOnceMessageV2', 'viewOnceMessageV2Extension', 'viewOnceMessage']
 const OTHER_WRAPPERS = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage']
-const MEDIA_RE = /^(image|video|audio)Message$/
+const MEDIA_RE = /^(image|video|audio|document|sticker)Message$/
 
 const unwrap = (message) => {
     let msg = message || {}
@@ -86,15 +90,24 @@ const formatBytes = (bytes) => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
 }
 
-async function streamToBuffer(src, kind) {
-    const stream = await downloadContentFromMessage(src, kind)
-    const chunks = []
-    for await (const c of stream) chunks.push(c)
-    return Buffer.concat(chunks)
+// Helper se download: revealViewOnce ko "pakadne wala" sock dete hain — wo official downloadMediaMessage (+ sock.updateMediaMessage
+// reuploadRequest) se bytes nikalta hai aur normal media content banata hai; bhejne ka kaam bot ka apna buildContent karta hai
+// (isi se bot ka design / caption / .vv2 DM / quote bilkul pehle jaisa rehta hai).
+async function downloadViaHelper(conn, key, message) {
+    const cap = {}
+    const sock = {
+        sendMessage: async (_jid, content) => { cap.content = content; return { captured: true } },
+        updateMediaMessage: (...a) => conn.updateMediaMessage(...a),
+    }
+    await revealViewOnce(sock, { key, message }, (key && key.remoteJid) || 'captured@s.whatsapp.net', { downloadMediaMessage, logger: console })
+    const c = cap.content || {}
+    const buffer = c.image || c.video || c.audio || c.document || c.sticker
+    if (!buffer || !buffer.length) { const e = new Error('empty download'); e.code = 'VIEW_ONCE_EMPTY_DOWNLOAD'; throw e }
+    return buffer
 }
 
 // 1..5 tareeqe: { buffer, kind, media, isVO } wapas deta hai ya error phenkta hai
-async function obtainMedia(conn, mek, from, quoted, ctxInfo) {
+async function obtainMedia(conn, mek, from, quoted, ctxInfo, { quiet = false } = {}) {
     const reasons = []
     const stanzaId = (quoted && (quoted.stanzaId || quoted.id)) || ctxInfo.stanzaId
     const qMessage = (quoted && quoted.message) || ctxInfo.quotedMessage || {}
@@ -140,38 +153,33 @@ async function obtainMedia(conn, mek, from, quoted, ctxInfo) {
     if (!type && stored) { msg = stored.msg; type = stored.type }
     if (!type) throw new Error('NOT_MEDIA')
     const isVO = viewOnce || (msg[type] && msg[type].viewOnce === true) || Boolean(stored && stored.vo)
+    // keyword / reaction sirf asli view-once par chalte hain — normal media (khaas kar document / sticker) ko download hi na karo
+    if (quiet && !isVO) throw new Error('NOT_VO')
     const kind = type.replace('Message', '')
 
-    const candidates = []
-    if (msg[type]) candidates.push({ label: 'quoted', src: msg[type] })
-    if (stored && stored.msg[stored.type]) candidates.push({ label: 'store', src: stored.msg[stored.type] })
+    // 2) + 3) + 4) quoted aur store dono se helper ke zariye download (official downloadMediaMessage + reuploadRequest).
+    // Khaali mediaKey wali copy (WhatsApp ne media bheji hi nahi) skip hoti hai; agar koi bhi copy kaam ki na ho aur
+    // view-once ho to VO_UNAVAILABLE (jhooti success kabhi nahi).
+    const keyed = []
+    if (msg[type]) keyed.push({ label: 'quoted', key: { remoteJid: from, id: stanzaId, participant, fromMe: false }, message: msg })
+    if (stored && stored.msg[stored.type]) keyed.push({ label: 'store', key: stored.key, message: stored.msg })
 
-    // 2) + 3) seedha download
-    for (const c of candidates) {
-        try {
-            const buffer = await streamToBuffer(c.src, kind)
-            if (buffer.length) return { buffer, kind, media: c.src, isVO }
-            reasons.push(c.label + ': empty')
-        } catch (e) { reasons.push(c.label + ': ' + (e.message || e)) }
-    }
-
-    // 4) re-upload request ke saath (expired link)
-    const keyed = [
-        stored && { key: stored.key, message: stored.message },
-        { key: { remoteJid: from, id: stanzaId, participant, fromMe: false }, message: { [type]: msg[type] } },
-    ].filter(Boolean)
+    let usable = 0
     for (const k of keyed) {
+        if (isViewOnceUnavailable({ key: k.key, message: k.message })) { reasons.push(k.label + ': empty media key'); continue }
+        usable++
         try {
-            const buffer = await downloadMediaMessage(k, 'buffer', {}, { reuploadRequest: conn.updateMediaMessage, logger: console })
-            if (buffer && buffer.length) return { buffer, kind, media: msg[type] || {}, isVO }
-        } catch (e) { reasons.push('reupload: ' + (e.message || e)) }
+            const buffer = await downloadViaHelper(conn, k.key, k.message)
+            return { buffer, kind, media: (k.message[type] || msg[type] || {}), isVO }
+        } catch (e) { reasons.push(k.label + ': ' + (e.message || e)) }
     }
 
-    // Quoted view-once ki mediaKey khaali ho (WhatsApp ne media bheji hi nahi) to download kabhi nahi chalega —
-    // ye `view_once_unavailable_fanout` wali shakal hai (upsert aaya hi nahi, is liye khaali-lifafe ka nishan bhi nahi).
-    const withheld = isVO && reasons.some(r => /empty media key|No valid media URL/i.test(String(r || '')))
+    const found = keyed.length ? extractViewOnce({ key: keyed[0].key, message: keyed[0].message }) : null
+    // koi bhi copy mein mediaKey nahi (ya download ne "empty media key / No valid media URL" kaha) => media bot tak aayi hi nahi
+    const withheld = isVO && (usable === 0 || reasons.some(r => /empty media key|No valid media URL/i.test(String(r || ''))))
     const err = new Error(withheld ? 'VO_UNAVAILABLE' : 'MEDIA_EMPTY')
     err.reasons = reasons
+    if (found) err.mediaType = found.mediaType
     throw err
 }
 
@@ -185,6 +193,9 @@ function buildContent({ buffer, kind, media }, fromText) {
 
     if (kind === 'image') return { content: { image: buffer, caption }, caption }
     if (kind === 'video') return { content: { video: buffer, caption, mimetype: (media && media.mimetype) || 'video/mp4' }, caption }
+    // document / sticker: sticker mein caption nahi hota — audio ki tarah info alag text mein jati hai (isAudio flag = "info alag bhejo")
+    if (kind === 'document') return { content: { document: buffer, caption, mimetype: (media && media.mimetype) || 'application/octet-stream', fileName: (media && media.fileName) || 'view-once-file' }, caption }
+    if (kind === 'sticker') return { content: { sticker: buffer, ...(media && media.mimetype ? { mimetype: media.mimetype } : {}) }, caption, isAudio: true }
     const audio = { audio: buffer, mimetype: (media && media.mimetype) || 'audio/mp4', ptt: Boolean(media && media.ptt) }
     if (media && media.seconds) audio.seconds = Number(media.seconds)
     if (media && media.waveform && media.waveform.length) audio.waveform = media.waveform
@@ -218,9 +229,10 @@ async function deliver(conn, mek, m, from, dest, quoteMek, { quiet, announce }) 
     }
 
     let got
-    try { got = await obtainMedia(conn, mek, from, quoted, ctxInfo) }
+    try { got = await obtainMedia(conn, mek, from, quoted, ctxInfo, { quiet }) }
     catch (e) {
         if (e.message === 'NOT_MEDIA') return { status: 'NOT_MEDIA' }
+        if (e.message === 'NOT_VO') return { status: 'NOT_VO' }
         if (e.message === 'VO_UNAVAILABLE') return { status: 'UNAVAILABLE' }
         return { status: 'FAILED', error: e }
     }
@@ -260,7 +272,7 @@ async function runVV(conn, mek, m, ctx, { toDM = false, quiet = false } = {}) {
         if (quiet) { if (r.status === 'FAILED') console.log('[VV-keyword]', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | ')); return }
         if (r.status === 'NO_REPLY') return reply('*🥺 KISI VIEW ONCE PHOTO / VIDEO / VOICE KO REPLY KARO*\n\n*Phir likho:* `.vv`  _(neeche aa jayegi)_\n*Apne inbox mein chahiye to:* `.vv2`\n*Ya sirf keyword:* nice / wow / ⚡ / 💜 (reply mein)')
         if (r.status === 'NOT_MEDIA') return reply('*❌ Ye view-once ya media message nahi hai* (sirf photo / video / voice / audio).')
-        if (r.status === 'UNAVAILABLE') return reply('*👁️ VIEW-ONCE NAHI KHUL SAKTI — WHATSAPP NE MEDIA BHEJI HI NAHI*\n\nWhatsApp ke naye update ke baad view-once photo/video/voice linked device (bot) ko nahi bheji jati, sirf khaali nishan aata hai. Is liye bot usay save bhi nahi kar sakta aur `.vv` bhi nahi khol sakta.\n\nJo view-once bot ke paas poori aayi ho, wo `.vv` se khul jati hai.');
+        if (r.status === 'UNAVAILABLE') return reply('*👁️ VIEW-ONCE NAHI KHUL SAKTI — WHATSAPP NE MEDIA BHEJI HI NAHI*\n\nWhatsApp ke naye update ke baad view-once photo/video/voice linked device (bot) ko nahi bheji jati, sirf khaali nishan aata hai. Is liye bot usay save bhi nahi kar sakta aur `.vv` bhi nahi khol sakta.\n\nYe view-once *sirf aap ke phone par* khulegi.\n\nJo view-once bot ke paas poori aayi ho, wo `.vv` se khul jati hai.');
         if (r.status === 'FAILED') {
             console.log('VV ERROR:', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | '))
             conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {})
