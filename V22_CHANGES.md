@@ -18,10 +18,11 @@
 ## .vv (view-once)
 - Koi badlav nahi — aap ka .vv / .vv2 / keyword / emoji-react / .antivv system dost wale se zyada mazboot hai.
 
-## v22.1 — VIEW-ONCE FIX (WhatsApp naya update)
-- Asal wajah: WhatsApp ab view-once media sirf **Android** linked device ko bhejta hai. Bot "Ubuntu Chrome" (web) ban kar link hota tha, is liye sirf khaali lifafa aata tha (Baileys issue #2930).
-- Ab NAYI pairing **Android identity** se hoti hai (`Browsers.android`). Identity creds mein save hoti hai aur reconnect par wahi use hoti hai (identity badalne se session girta tha).
-- **Purani paired session view-once nahi payegi** — WhatsApp > Linked devices se bot Log out karo aur dobara pair karo.
-- Env: `BOT_BROWSER=android` (default) | `ubuntu`. **WhatsApp Business** number Android linking qabool nahi karta — wahan `BOT_BROWSER=ubuntu` rakho (view-once phir bhi nahi milegi).
-- Logs mein har session ke liye likha aata hai: "linked-device identity = ANDROID / UBUNTU".
-- `.vv` ab saaf batata hai agar dobara pair karna zaroori hai.
+## v22.2
+- **Pairing wapas Ubuntu Chrome** (pehle jaisi) — Android identity par pairing code aata tha lekin link nahi hota tha. Purani sessions par koi asar nahi.
+- **.rs ki limit khatam** — `.rs 5000`, `.rs dog 20000` jitne marzi. Rokne ke liye `.rs stop`. WhatsApp rate-limit kare to bot ruk kar khud dobara chalta hai. (Chahein to env RS_MAX se apni limit laga sakte ho.)
+- **.play / .song / .video / .movie download fix**:
+  - Pehle 12+ APIs ek ek karke try hoti thin (har ek 25s) aur 60s budget pehli 2-3 dead APIs par khatam — achi APIs tak baari nahi aati thi. Ab SAB APIs ek saath chalti hain, jo pehle sahi link de wahi use hota hai.
+  - Dost ke bot wali APIs add: freeapi.pro, nntech, prexzyapis + Cobalt (env `COBALT_API_URL` agar apna Cobalt server ho).
+  - Server par YouTube cookies na hon to gaana yt-dlp aur APIs dono se ek saath try hota hai — jaldi milta hai.
+  - API ne HTML/error page bheja to usay gaana samajh kar nahi bhejta.
