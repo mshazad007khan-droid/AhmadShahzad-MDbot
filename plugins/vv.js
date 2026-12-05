@@ -260,10 +260,7 @@ async function runVV(conn, mek, m, ctx, { toDM = false, quiet = false } = {}) {
         if (quiet) { if (r.status === 'FAILED') console.log('[VV-keyword]', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | ')); return }
         if (r.status === 'NO_REPLY') return reply('*🥺 KISI VIEW ONCE PHOTO / VIDEO / VOICE KO REPLY KARO*\n\n*Phir likho:* `.vv`  _(neeche aa jayegi)_\n*Apne inbox mein chahiye to:* `.vv2`\n*Ya sirf keyword:* nice / wow / ⚡ / 💜 (reply mein)')
         if (r.status === 'NOT_MEDIA') return reply('*❌ Ye view-once ya media message nahi hai* (sirf photo / video / voice / audio).')
-        if (r.status === 'UNAVAILABLE') {
-            if (conn.__ahmadBrowser !== 'android') return reply('*👁️ VIEW-ONCE NAHI KHULI — BOT DOBARA PAIR KARO*\n\nWhatsApp ke naye update ke baad view-once sirf *Android* linked device ko milti hai. Aap ka bot abhi purani *Ubuntu/Web* identity se juda hai, is liye WhatsApp usay khaali lifafa bhejta hai.\n\n✅ *Hal:* WhatsApp → Linked devices se bot ko *Log out* karo, phir bot ko *dobara pair* karo. Nayi pairing khud Android identity se hogi aur `.vv` chal jayega.\n\n_(WhatsApp Business number Android linking qabool nahi karta.)_');
-            return reply('*👁️ VIEW-ONCE NAHI KHULI*\n\nBot Android identity par hai, phir bhi WhatsApp ne is view-once ki media nahi bheji. Ho sakta hai ye bot ke online hone se pehle aayi ho, ya aap ka number WhatsApp Business ho. Nayi view-once par dobara try karo.');
-        }
+        if (r.status === 'UNAVAILABLE') return reply('*👁️ VIEW-ONCE NAHI KHUL SAKTI — WHATSAPP NE MEDIA BHEJI HI NAHI*\n\nWhatsApp ke naye update ke baad view-once photo/video/voice linked device (bot) ko nahi bheji jati, sirf khaali nishan aata hai. Is liye bot usay save bhi nahi kar sakta aur `.vv` bhi nahi khol sakta.\n\nJo view-once bot ke paas poori aayi ho, wo `.vv` se khul jati hai.');
         if (r.status === 'FAILED') {
             console.log('VV ERROR:', r.error && r.error.message, (r.error && r.error.reasons || []).join(' | '))
             conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {})

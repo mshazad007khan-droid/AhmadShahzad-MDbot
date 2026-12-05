@@ -13,7 +13,7 @@
 //      .streact = .was (ek sticker react)  ·  .ss = .sts
 // v13: sticker ab message ke BORDER par chhote 'react' ki tarah lagte hain (quote-box wale bade reply ki tarah nahi).
 //      Env RS_MODE=native (default) | border | quoted
-// Env: RS_MAX (default 10000) = ek baar mein max stickers, RS_DELAY_MS (default 150) = do stickers ke beech gap.
+// Env: RS_MAX (default: koi limit nahi) = ek baar mein max stickers, RS_DELAY_MS (default 150) = do stickers ke beech gap.
 const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage, jidNormalizedUser } = require('@whiskeysockets/baileys');
@@ -23,7 +23,8 @@ const { cmd } = require('../ahmadcore');
 const { isSessionUser } = require('../lib/premium-check');
 
 const ROOT = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'stickers');
-const RS_MAX = Math.max(1, parseInt(process.env.RS_MAX || '10000', 10) || 10000);
+// v22.2: koi limit nahi — jitne marzi (RS_MAX env sirf tab lagta hai jab aap khud set karo). Rokne ke liye .rs stop
+const RS_MAX = Math.max(1, parseInt(process.env.RS_MAX || '0', 10) || Number.MAX_SAFE_INTEGER);
 const RS_MODE = String(process.env.RS_MODE || 'native').toLowerCase();
 const RS_DELAY = Math.max(0, parseInt(process.env.RS_DELAY_MS || (RS_MODE === 'native' ? '300' : '90'), 10) || 0);   // native mein har sticker upload hota hai — thora gap zaroori
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -326,7 +327,7 @@ async function fire(conn, from, target, picks, mek) {
         for (const buf of picks) {
             if (state.stop) break;
             try { await sendSticker(conn, from, target, buf); sent++; failed = 0; }
-            catch (e) { failed++; if (failed >= 5) throw e; await sleep(1000); }
+            catch (e) { failed++; if (failed >= 10) throw e; await sleep(Math.min(30000, 1500 * failed)); }   // WhatsApp rate-limit par ruk kar dobara
             if (RS_DELAY) await sleep(RS_DELAY);
         }
     } finally { if (running.get(from) === state) running.delete(from); }
@@ -387,7 +388,7 @@ cmd({
 
     const bufs = pool.map(n => readSticker(conn, n)).filter(Boolean);
     if (!bufs.length) return reply('❌ Saved sticker file nahi mili — dobara `.sts <name>` se save karo.');
-    const picks = Array.from({ length: times }, (_, i) => bufs[i % bufs.length]);   // baari baari (Mixup)
+    const picks = (function* () { for (let i = 0; i < times; i++) yield bufs[i % bufs.length]; })();   // baari baari (Mixup) — lazy, bari ginti par bhi memory nahi bharti
 
     if (times >= 200) await reply(`⚡ *${times}* stickers bhej raha hoon (~${Math.ceil(times * (RS_DELAY + 250) / 1000)}s)…\nRokne ke liye *${p}rs stop*`);
     try {
