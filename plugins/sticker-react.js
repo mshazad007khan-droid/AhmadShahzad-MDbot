@@ -9,8 +9,10 @@
 //        .rs stop          -> chalti hui reaction rok do
 //  .sts list  /  .sts del <name>  /  .sts clear
 //
+// v22: .rs ab dost wale bot ki tarah NATIVE sticker-reaction bhejta hai (messageAssociation type 11) — sticker message ke kone par lagta hai.
+//      .streact = .was (ek sticker react)  ·  .ss = .sts
 // v13: sticker ab message ke BORDER par chhote 'react' ki tarah lagte hain (quote-box wale bade reply ki tarah nahi).
-//      Env RS_MODE=border (default) | quoted  — agar aapke WhatsApp par border wala na dikhe to RS_MODE=quoted kar do.
+//      Env RS_MODE=native (default) | border | quoted
 // Env: RS_MAX (default 10000) = ek baar mein max stickers, RS_DELAY_MS (default 150) = do stickers ke beech gap.
 const fs = require('fs');
 const path = require('path');
@@ -22,8 +24,8 @@ const { isSessionUser } = require('../lib/premium-check');
 
 const ROOT = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'stickers');
 const RS_MAX = Math.max(1, parseInt(process.env.RS_MAX || '10000', 10) || 10000);
-const RS_MODE = String(process.env.RS_MODE || 'border').toLowerCase();
-const RS_DELAY = Math.max(0, parseInt(process.env.RS_DELAY_MS || '90', 10) || 90);
+const RS_MODE = String(process.env.RS_MODE || 'native').toLowerCase();
+const RS_DELAY = Math.max(0, parseInt(process.env.RS_DELAY_MS || (RS_MODE === 'native' ? '300' : '90'), 10) || 0);   // native mein har sticker upload hota hai — thora gap zaroori
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const running = new Map();   // chat jid -> { stop }
 
@@ -87,8 +89,10 @@ function quotedTarget(conn, mek, from) {
     const mineLid = numOf(conn.user && conn.user.lid);
     const part = ci.participant || '';
     const p = numOf(part);
+    // LID FIX: participant ke saath alt (PN/LID) bhi check karo
+    const alt = numOf(ci.participantAlt || ci.participantPn || '');
     return {
-        key: { remoteJid: from, id: ci.stanzaId, participant: part || undefined, fromMe: Boolean(p && (p === mine || p === mineLid)) },
+        key: { remoteJid: from, id: ci.stanzaId, participant: part || undefined, fromMe: Boolean((p && (p === mine || p === mineLid)) || (alt && (alt === mine || alt === mineLid))) },
         message: ci.quotedMessage
     };
 }
@@ -182,7 +186,7 @@ async (conn, mek, m, ctx) => {
 // ---------- .sts ----------
 cmd({
     pattern: 'sts',
-    alias: ['savesticker', 'stsave', 'addsticker'],
+    alias: ['savesticker', 'stsave', 'addsticker', 'ss'],
     desc: 'Sticker par reply karke save: .sts <name> | .sts list | .sts del <name> | .sts clear',
     category: 'sticker',
     react: '💾',
@@ -253,10 +257,56 @@ cmd({
 });
 
 
-// ---------- sticker bhejna: border-react ya quoted ----------
-// border: contextInfo mein sirf stanzaId + participant (quotedMessage NAHI) — WhatsApp sticker ko us message se jod kar
-// uske kinare par chhota dikhata hai, upar quote-box nahi banta. Fail ho to apne aap quoted mode.
+// ---------- sticker bhejna: NATIVE sticker-reaction (dost wale bot ka tareeqa) ----------
+// v22: WhatsApp ka asli "sticker reaction" = stickerMessage + messageContextInfo.messageAssociation
+//      { associationType: 11 (STICKER_ANNOTATION), parentMessageKey }. Is se sticker message ke KONE par
+//      reaction ki tarah chipakta hai (reply/quote-box nahi banta). Har sticker FRESH upload hota hai —
+//      purana prepared sticker dobara relay karo to WhatsApp chup-chaap drop kar deta hai.
+//      Native fail ho (purana Baileys proto / server error) to apne aap purana border -> quoted tareeqa.
+// Env RS_MODE = native (default) | border | quoted
+let _nativeOk = null;
+function nativeSupported() {
+    if (_nativeOk !== null) return _nativeOk;
+    try {
+        const { proto } = require('@whiskeysockets/baileys');
+        const f = proto && proto.MessageContextInfo && proto.MessageContextInfo.fields;
+        _nativeOk = Boolean(proto && proto.MessageAssociation) || Boolean(f && f.messageAssociation);
+        if (!_nativeOk) {
+            // proto shakal alag ho to encode karke dekh lo ke field bachta hai ya nahi
+            const enc = proto.MessageContextInfo.encode({ messageAssociation: { associationType: 11, parentMessageKey: { id: 'X' } } }).finish();
+            _nativeOk = enc && enc.length > 0;
+        }
+    } catch (_) { _nativeOk = false; }
+    return _nativeOk;
+}
+
+// Parent message ki key — LID-safe (dost wale srParentKey jaisa): bot ke apne message ka participant LID ho
+// to fromMe false reh jata tha aur sticker ghalat key par lagta (phone par nazar hi nahi aata).
+function parentKey(conn, from, target) {
+    const k = target.key;
+    const key = { remoteJid: from, fromMe: Boolean(k.fromMe), id: k.id };
+    if (String(from).endsWith('@g.us') && k.participant) key.participant = k.participant;
+    return key;
+}
+
+async function sendNative(conn, from, target, buf) {
+    const { prepareWAMessageMedia } = require('@whiskeysockets/baileys');
+    const animated = isAnimatedWebp(buf);
+    const prepared = await prepareWAMessageMedia({ sticker: buf, isAnimated: animated }, { upload: conn.waUploadToServer });
+    const stickerMsg = prepared && prepared.stickerMessage;
+    if (!stickerMsg || !stickerMsg.directPath || !stickerMsg.mediaKey) throw new Error('sticker upload nahi hua');
+    stickerMsg.isAnimated = animated;
+    return conn.relayMessage(from, {
+        messageContextInfo: { messageAssociation: { associationType: 11, parentMessageKey: parentKey(conn, from, target) } },
+        stickerMessage: stickerMsg
+    }, {});
+}
+
 async function sendSticker(conn, from, target, buf) {
+    if (RS_MODE === 'native' && nativeSupported()) {
+        try { return await sendNative(conn, from, target, buf); }
+        catch (e) { console.log('[RS] native sticker-reaction fail, fallback:', e && e.message); }
+    }
     if (RS_MODE !== 'quoted') {
         try {
             const me = jidNormalizedUser((conn.user && conn.user.id) || '');
@@ -348,7 +398,7 @@ cmd({
 
 cmd({
     pattern: 'was',
-    alias: ['wasticker', 'singlesticker'],
+    alias: ['wasticker', 'singlesticker', 'streact', 'freact', 'stickreact'],
     desc: 'Message par ek single sticker reaction: .was [name]',
     category: 'sticker',
     react: '🎯',
