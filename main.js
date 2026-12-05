@@ -1297,7 +1297,10 @@ function setupAutoRestart(socket, number) {
         restartCounts.set(sanitizedNumber, attempts);
         // 515 FIX: pehle har 515 par sirf 1s wait tha — server baar-baar 515 de to 1s ka reconnect
         // storm banta tha. Ab 515 par bhi backoff (5s se 30s tak).
-        const wait = statusCode === DisconnectReason.restartRequired
+        const _jp = global.__justPaired && global.__justPaired.get(sanitizedNumber);
+        const wait = (statusCode === DisconnectReason.restartRequired && _jp && Date.now() - _jp < 120000)
+            ? 1500   // v22.3: pairing ke foran baad wala 515 — der karne se WhatsApp pairing cancel kar deta hai
+            : statusCode === DisconnectReason.restartRequired
             ? Math.min(5000 * Math.pow(2, Math.min(attempts - 1, 3)), 30000) + Math.floor(Math.random() * 1000)
             : Math.min(3000 * Math.pow(2, Math.min(attempts - 1, 4)), 45000) + Math.floor(Math.random() * 2000)   // v13.5: max 45s (pehle 5 minute tak);
         scheduleReconnect(sanitizedNumber, wait, `attempt ${attempts}`);
@@ -1684,6 +1687,30 @@ async function ahmadPair(number, res = null) {
                         // FIX 27: pehli paired Mongo flush par 5s race timeout (chain 30-60s stall na ho)
                         await Promise.race([flushCredsToDb(sanitizedNumber), delay(5000)]);
                         ahmadLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
+                        // v22.3 PAIR-KICK: pair-success ke baad WhatsApp ko 515 (restart) bhejna hota hai, phir bot
+                        // naye login se 'open' hota hai. Kabhi 515 aata hi nahi — socket ~2 min latka rehta hai
+                        // (isNumberAlreadyConnected usay "connected" samajhta hai, watchdog chhedta nahi), aur jab
+                        // TCP marta hai tab tak WhatsApp pairing cancel kar chuka hota = login par 401, user ko
+                        // dobara pair karna parta. Ab: 6s mein open/close na ho to khud wahi restart karo.
+                        try {
+                            const pairedAt = Date.now();
+                            if (!global.__justPaired) global.__justPaired = new Map();
+                            global.__justPaired.set(sanitizedNumber, pairedAt);
+                            setTimeout(async () => {
+                                try {
+                                    if (activeSockets.get(sanitizedNumber) !== conn) return;          // 515 aa chuka / naya socket
+                                    if ((lastOpenAt.get(sanitizedNumber) || 0) >= pairedAt) return;   // open ho chuka
+                                    if (reconnectTimers.has(sanitizedNumber)) return;
+                                    ahmadLog(`🔁 ${sanitizedNumber}: pair-success ke baad WhatsApp ka restart (515) nahi aaya — khud dobara login kar raha hu`, 'warning');
+                                    try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(5000)]); } catch (_) {}
+                                    if (typeof flushAuthPending === 'function') { try { await flushAuthPending(); } catch (_) {} }
+                                    if (!global.__pairRestartPending) global.__pairRestartPending = {};
+                                    global.__pairRestartPending[sanitizedNumber] = Date.now();
+                                    dropSocket(sanitizedNumber, conn);
+                                    scheduleReconnect(sanitizedNumber, 1500, 'post-pair restart (515 nahi aaya)');
+                                } catch (e) { ahmadLog(`post-pair restart ${sanitizedNumber}: ${e.message}`, 'warning'); }
+                            }, 6000);
+                        } catch (_) {}
                     } else if (!credsTimers.has(sanitizedNumber)) {
                         credsTimers.set(sanitizedNumber, setTimeout(() => { credsTimers.delete(sanitizedNumber); flushCredsToDb(sanitizedNumber); }, 4000));
                     }
@@ -3101,6 +3128,7 @@ async function sessionKeeperTick(label = 'watchdog') {
         for (const n of numbers) {
             if (isNumberAlreadyConnected(n)) continue;
             if (logoutConfirmed.has(n)) continue;                            // user ne khud logout kiya (confirm) — dobara pair karega
+            if (global.__justPaired && Date.now() - (global.__justPaired.get(n) || 0) < 60000) continue;   // v22.3: abhi pair hua — post-pair restart khud sambhalta hai
             if (reconnectTimers.has(n)) continue;
             if (global[`ahmad_lock_${n}`]) continue;                       // connecting right now
             if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down

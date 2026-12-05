@@ -18,6 +18,14 @@
 ## .vv (view-once)
 - Koi badlav nahi — aap ka .vv / .vv2 / keyword / emoji-react / .antivv system dost wale se zyada mazboot hai.
 
+## v22.3 — PAIRING FIX (pehli baar pair nahi hota tha, doosri baar hota tha)
+- Code dalne par WhatsApp "pair-success" bhejta hai, phir restart (515) — bot ko foran dobara login karna hota hai.
+  Kabhi 515 aata hi nahi tha: socket ~2 minute latka rehta, phir jab watchdog login karta tab tak WhatsApp pairing cancel
+  kar chuka hota = 401 Connection Failure, user ko dobara pair karna parta.
+- Ab: pair-success ke 6 second mein connect na ho to bot khud dobara login karta hai (log: "🔁 ... khud dobara login kar raha hu").
+- Pairing ke foran baad wala 515 ab 1.5s mein reconnect hota hai (pehle 5-30s).
+- Watchdog abhi-abhi pair hue number ko 60s tak nahi chhedta (do connection takra kar 401 na aaye).
+
 ## v22.2
 - **Pairing wapas Ubuntu Chrome** (pehle jaisi) — Android identity par pairing code aata tha lekin link nahi hota tha. Purani sessions par koi asar nahi.
 - **.rs ki limit khatam** — `.rs 5000`, `.rs dog 20000` jitne marzi. Rokne ke liye `.rs stop`. WhatsApp rate-limit kare to bot ruk kar khud dobara chalta hai. (Chahein to env RS_MAX se apni limit laga sakte ho.)
