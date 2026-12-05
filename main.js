@@ -1596,6 +1596,34 @@ async function ahmadPair(number, res = null) {
         const waVersion = await getWaVersion(!isPairedCreds(state.creds));   // PAIR3-C: nayi pairing = fresh live version; reconnect = cache
         ahmadLog(`v18 connect: WA version ${waVersion.join('.')} (${waVersionCache.src || 'fallback'})`, 'info');
 
+        // v22 VIEW-ONCE FIX: WhatsApp (Nov 2026 update) view-once media sirf ANDROID companion ko bhejta hai —
+        // web (Ubuntu Chrome) wale linked device ko sirf khaali lifafa milta hai (Baileys issue #2930).
+        // Is liye NAYI pairing ab Android identity se hoti hai (env BOT_BROWSER=android default | ubuntu).
+        // Identity creds ke andar (ahmadBrowser) + session folder mein save hoti hai, aur reconnect par WAHI
+        // use hoti hai — pairing aur reconnect ki identity badalne se WhatsApp session gira deta hai (v18.1).
+        // Purani (pehle se paired) sessions ubuntu hi rehti hain — unhein view-once ke liye ek dafa dobara pair karna hoga.
+        // WhatsApp BUSINESS number Android companion ko reject karta hai -> BOT_BROWSER=ubuntu rakho.
+        const browserTuple = (kind) => {
+            if (kind === 'android') {
+                try { if (Browsers && typeof Browsers.android === 'function') return Browsers.android('13'); } catch (_) {}
+                return ['13', 'Android', ''];
+            }
+            return Browsers.ubuntu('Chrome');
+        };
+        const browserFile = path.join(sessionPath, 'browser-identity.json');
+        let browserKind;
+        if (isPairedCreds(state.creds)) {
+            browserKind = state.creds.ahmadBrowser;
+            if (!browserKind) { try { browserKind = JSON.parse(fs.readFileSync(browserFile, 'utf8')).kind; } catch (_) {} }
+            if (browserKind !== 'android') browserKind = 'ubuntu';          // purani session = jis se pair hui thi (ubuntu)
+        } else {
+            browserKind = String(process.env.BOT_BROWSER || 'android').toLowerCase() === 'ubuntu' ? 'ubuntu' : 'android';
+            state.creds.ahmadBrowser = browserKind;
+            try { fs.writeFileSync(browserFile, JSON.stringify({ kind: browserKind, at: Date.now() })); } catch (_) {}
+        }
+        if (!state.creds.ahmadBrowser) state.creds.ahmadBrowser = browserKind;
+        ahmadLog(`📱 ${sanitizedNumber}: linked-device identity = ${browserKind === 'android' ? 'ANDROID (view-once milegi)' : 'UBUNTU CHROME (view-once NAHI milegi — dobara pair karo)'}`, browserKind === 'android' ? 'info' : 'warning');
+
         const conn = makeWASocket({
             auth: {
                 creds: state.creds,
@@ -1617,13 +1645,15 @@ async function ahmadPair(number, res = null) {
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
-            browser: Browsers.ubuntu('Chrome'),   // v18.1: HAMESHA Ubuntu Chrome — pehle naya pairing macOS tha, reconnect Ubuntu: linked-device identity badalti thi aur WhatsApp session gira deta tha (3-4 ghante mein disconnect / dobara pair)
+            browser: browserTuple(browserKind),   // v22: pairing wali identity hi (android/ubuntu). v18.1: HAMESHA Ubuntu Chrome — pehle naya pairing macOS tha, reconnect Ubuntu: linked-device identity badalti thi aur WhatsApp session gira deta tha (3-4 ghante mein disconnect / dobara pair)
             getMessage: async (key) => {
                 const msg = await ahmadStore.loadMessage(key.remoteJid, key.id);
                 // unknown message -> undefined (a fake placeholder text here was re-sent to chats on every retry = spam)
                 return msg && msg.message ? msg.message : undefined;
             }
         });
+
+        try { conn.__ahmadBrowser = browserKind; } catch (_) {}
 
         // PAIR9 (ASAL FIX — 428 / WS 1006 pairing par): Baileys ka requestPairingCode PEHLE creds.me set karta hai.
         // Handshake (validateConnection) server-hello ke baad `if (!creds.me) registration else login` chunta hai.
