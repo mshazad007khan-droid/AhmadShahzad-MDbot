@@ -786,9 +786,9 @@ global.ahmadLog = ahmadLog;   // v16: lib files (view-once cache etc.) bhi panel
 const { handleGroupParticipants } = require('./lib/welcome');
 const { getBotPic } = require('./lib/botpic');
 // Load Plugins
-// v11.3: plugins ab 2 folders mein hain (plugins + plugins2) taake GitHub upload mein 100 files ki limit na aaye.
+// v11.3 / v23.1: plugins ab 3 folders mein hain (plugins + plugins3 + plugins2 — is order se load sequence pehle jaisa hi rehta hai) taake GitHub upload mein 100 files ki limit na aaye.
 // Dono folders ki files ek saath A-Z sort hoti hain, isliye load order pehle jaisa hi rehta hai.
-const pluginDirs = ['plugins', 'plugins2'].map(d => path.join(__dirname, d));
+const pluginDirs = ['plugins', 'plugins3', 'plugins2'].map(d => path.join(__dirname, d));
 if (!fs.existsSync(pluginDirs[0])) fs.mkdirSync(pluginDirs[0], { recursive: true });
 const pluginFiles = [];
 for (const dir of pluginDirs) {
@@ -1729,6 +1729,14 @@ async function ahmadPair(number, res = null) {
         setupAutoRestart(conn, number);
         // v13.5: zombie (half-dead) socket pakadna — bot ruk jaye to 1-2 minute mein khud reconnect (pehle 10-15 minute lagte the)
         try { const SH = require('./lib/selfheal'); SH.attach(conn, sanitizedNumber, { log: ahmadLog, reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); } }); selfhealAttachFailed.delete(sanitizedNumber); SH.startMonitors(ahmadLog); } catch (e) { selfhealAttachFailed.add(sanitizedNumber); ahmadLog(`selfheal attach failed: ${e.message} — socket bina ping ke chalega, keeper nazar rakhega`, 'warning'); }
+        conn.__flushAuthPending = flushAuthPending;   // v23: shutdown par RAM mein ruki keys disk par likhne ke liye
+        // v23: Bad MAC / decrypt-fail self-heal — "bot login hai magar commands kaam nahi karte" ka ilaaj (lib/decrypt-heal.js)
+        try {
+            require('./lib/decrypt-heal').attach(conn, sanitizedNumber, {
+                log: ahmadLog, sessionDir: sessionPath,
+                reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); },
+            });
+        } catch (e) { ahmadLog(`decrypt-heal attach failed: ${e.message}`, 'warning'); }
         // PAIR4-B/P4 (diagnostic, koi behavior change nahi): raw WS close code/reason
         // record karo — 428 ka matlab sirf "WS band hua" hai; code batata hai kis ne
         // band kiya: 1000 = server ne clean close frame bheja (WhatsApp ka faisla),
@@ -3249,6 +3257,9 @@ let shuttingDown = false;
 async function gracefulShutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
+    // v23: asli platform signal (SIGTERM/SIGINT = redeploy/stop) par exit 0; apni marzi ka restart (uncaught-storm, RAM guard)
+    // par exit 1 — taake Railway/supervisor use "kamyab khatam (Completed)" na samjhe aur dobara uthaye.
+    const exitCode = (signal === 'SIGTERM' || signal === 'SIGINT') && !global.__selfRestart ? 0 : 1;
     ahmadLog(`${signal} received — closing sockets, sessions are kept`, 'warning');
     try { reconnectTimers.forEach(t => clearTimeout(t)); } catch (_) {}
     // FIX 11: pending creds flushes ko Promise.allSettled se max ~2s await karo, phir exit
@@ -3257,8 +3268,15 @@ async function gracefulShutdown(signal) {
         for (const n of Array.from(credsLatest.keys())) { const p = flushCredsToDb(n); if (p && typeof p.then === 'function') flushes.push(p); }
         if (flushes.length) await Promise.race([Promise.allSettled(flushes), delay(2000)]);
     } catch (_) {}
+    // v23: disk full ke dauran RAM mein ruki Signal keys (pending) bhi band hone se pehle disk par likh do — warna restart par
+    // session ratchet peeche reh jata hai aur wohi contact "Bad MAC" dene lagta hai.
+    try {
+        const fl = [];
+        activeSockets.forEach((sk) => { try { if (sk && typeof sk.__flushAuthPending === 'function') fl.push(Promise.resolve(sk.__flushAuthPending()).catch(() => {})); } catch (_) {} });
+        if (fl.length) await Promise.race([Promise.allSettled(fl), delay(2000)]);
+    } catch (_) {}
     activeSockets.forEach((socket) => { try { socket.ws.close(); } catch (_) {} });
-    setTimeout(() => process.exit(0), 2500).unref();
+    setTimeout(() => process.exit(exitCode), 2500).unref();
 }
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
@@ -3269,14 +3287,18 @@ function __noteCrash(kind, err) {
     const msg = err && err.message ? err.message : String(err);
     const stack = err && err.stack ? String(err.stack).split('\n').slice(0, 10).join('\n') : '';
     ahmadLog(`${kind}: ${msg}${stack ? '\n' + stack : ''}`, 'error');
+    // v23: network / WhatsApp / libsignal ke aam, be-zarar errors (connection toot gaya, timeout, Bad MAC, rate-limit)
+    // "storm" mein na ginein — pehle inhi se poora bot (sab users) restart ho kar "Completed" ho jata tha.
+    if (/Bad MAC|any known session|Connection Closed|Connection Failure|Connection Terminated|Timed Out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|rate-overlimit|Stream Errored|Precondition Required|No sessions|MessageCounterError|Key used already|Invalid PreKey|not-acceptable|item-not-found|forbidden/i.test(msg + ' ' + stack)) return;
     const now = Date.now();
     __crashTimes.push(now);
     while (__crashTimes.length && now - __crashTimes[0] > 60000) __crashTimes.shift();
-    // UNCAUGHT-STORM FIX: aik-do errors theek hain (log hi kaafi), lekin 60s mein 5+ uncaught
-    // errors ka matlab hai state kharab hai — zinda process + dead bot (zombie) se behtar hai
-    // saaf restart (Railway restartPolicy ALWAYS se wapas uthega, sessions mehfooz rehti hain).
-    if (__crashTimes.length >= 5) {
+    // UNCAUGHT-STORM FIX: aik-do errors theek hain (log hi kaafi); 60s mein 25+ asli (code ke) errors ka matlab hai
+    // state kharab hai — tab saaf restart (supervisor / Railway wapas uthayega, sessions mehfooz rehti hain).
+    // (v23: pehle 5 par hi poora bot restart hota tha — ek kharab plugin 5 baar fail ho to sab users ka bot gir jata tha.)
+    if (__crashTimes.length >= Math.max(10, Number(process.env.CRASH_STORM_MAX || 25))) {
         ahmadLog(`Uncaught error storm (${__crashTimes.length}/60s) — restarting process`, 'error');
+        global.__selfRestart = true;
         gracefulShutdown('uncaught-storm');
     }
 }

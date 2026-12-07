@@ -1,3 +1,20 @@
+// v23 SUPERVISOR: bot ko "Completed" / 502 se bachao. `node index.js` pehle supervisor ban kar bot ko CHILD process
+// (AHMAD_CHILD=1) mein chalata hai; child kisi bhi wajah se (exit 0/1, crash, RAM guard, OOM) mare to khud dobara
+// start hota hai, aur hang (ping jawab na de) hone par bhi restart. Platform ka asli SIGTERM (redeploy) saaf band karta hai.
+// Band karna ho to env AHMAD_NO_SUPERVISOR=1.
+if (process.env.AHMAD_CHILD !== '1' && process.env.AHMAD_NO_SUPERVISOR !== '1' && require.main === module) {
+    const { startSupervisor } = require('./lib/supervisor');
+    const sup = startSupervisor({
+        script: __filename,
+        args: process.argv.slice(2),
+        health: { port: Number(process.env.PORT || 8000), path: '/ping', graceMs: 180000, everyMs: 30000, timeoutMs: 10000, maxFails: 6 },
+    });
+    for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => sup.stop(sig));
+    sup.finished.then(() => process.exit(0));
+    return;   // supervisor yahin ruk jata hai — neeche ka code sirf child mein chalta hai
+}
+// v23: libsignal ka "Session error: Bad MAC" shor logs se hatao (ginti + 60s summary rehti hai) — sab se pehle, baileys load hone se pehle.
+try { require('./lib/signal-noise').install(); } catch (_) {}
 // FIX 34: crash handlers EARLY register karo — require('./main') se pehle bhi,
 // taake boot ke dauran ka uncaught error bhi stack ke saath log ho.
 process.on('uncaughtException', (err) => { console.error('[early] Uncaught exception:', err && err.stack ? String(err.stack).split('\n').slice(0, 10).join('\n') : err); });
