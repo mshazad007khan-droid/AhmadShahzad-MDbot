@@ -5,6 +5,7 @@
 //   A) companion-refresh  (QR pairing)       upstream #2765 + #2749 + #2602   -> "Couldn't link device" (QR)
 //   B) pair-nonce         (PAIRING CODE)     upstream #2872                   -> code milta hai magar phone "could not link device" deta hai
 //   C) pair-spoof-id      (PAIRING CODE)     Android identity par code link karwana -> WhatsApp id 9 reject karta hai, id 1 accept karta hai
+//   D) pair-web-identity  (PAIRING CODE)     fork (@pontalabs) jaisi WEB-consistent registration -> Android code link karwana; DEFAULT OFF (BAILEYS_PAIR_WEB_IDENTITY=1)
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -105,6 +106,33 @@ const GROUPS = [
         ]],
         doneIf: s => /ahmad-patch:pair-spoof-id/.test(s),
         skip: () => process.env.BAILEYS_PAIR_SPOOF_ID === '0'
+    },
+    {
+        id: 'pair-web-identity', file: 'lib/Utils/validate-connection.js', legacy: false,
+        // pair-web-identity (EXPERIMENT, DEFAULT OFF): pair-spoof-id (pairing-code id '1') ke baad bhi Android code link nahi hua.
+        // Deep fork-diff se pata chala ke kaam karne wali fork (@pontalabs) registration ke HAR machine-readable field mein WEB dikhti hai
+        // (UA platform WEB, webInfo hamesha maujood, DeviceProps CHROME) — sirf pairing-code id '1' karna kaafi nahi tha; WhatsApp shayad
+        // registration ke Android markers par gate karta hai. Ye patch validate-connection.js mein teeno jagah Android hata deta hai,
+        // jabke Android tuple aur display string waise hi rehte hain, aur pair-spoof-id patch bhi ON rehta hai. historySyncConfig aur
+        // version {10,15,7} companion object mein waise hi rehte hain (chhede nahi gaye). Chalu karna ho: env BAILEYS_PAIR_WEB_IDENTITY=1
+        // (default OFF). HONEST LIMIT: agar code link ho gaya to session WEB-class hoga, is liye .vv shayad PHIR BHI nahi khulega —
+        // pairing aur .vv ka test alag-alag karna hoga.
+        edits: [
+            [
+                "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : proto.ClientPayload.UserAgent.Platform.WEB,",
+                "        platform: proto.ClientPayload.UserAgent.Platform.WEB, /* ahmad-patch:pair-web-identity */"
+            ],
+            [
+                "    if (!config.browser[1].toLocaleLowerCase().includes('android')) {\n        payload.webInfo = getWebInfo(config);\n    }",
+                "    payload.webInfo = getWebInfo(config); /* ahmad-patch:pair-web-identity */"
+            ],
+            [
+                "    if (platformType === 'ANDROID') {\n        return proto.DeviceProps.PlatformType.ANDROID_PHONE;\n    }",
+                "    /* ahmad-patch:pair-web-identity */"
+            ]
+        ],
+        doneIf: s => /ahmad-patch:pair-web-identity/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_WEB_IDENTITY !== '1'
     },
     {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
