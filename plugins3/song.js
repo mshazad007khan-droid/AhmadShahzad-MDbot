@@ -250,14 +250,12 @@ async function searchSong(query) {
     const key = query.toLowerCase();
     const cached = cachedSearch(key);
     if (cached) return cached;
-    // yt-search fail ho to yt-dlp search try karo — scraping band hone par bhi aksar chalta hai.
-    // Dono fail hon to hi SEARCH_TIMEOUT.
-    try {
-        const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
-        if (r?.videos?.length) { cacheSearch(key, r.videos[0]); return r.videos[0]; }
-    } catch (_) { /* neeche yt-dlp search */ }
-    const viaDl = await mediaDl.searchViaYtDlp(query);
-    if (viaDl) { cacheSearch(key, viaDl); return viaDl; }
+    // Cookies-first search (lib/media-dl.js searchYouTube): cookies lagi hon to
+    // yt-dlp search pehle (cookies ke saath — yt-search scraping IP block par
+    // 15s zaya karke fail hota hai), warna purana order (yt-search pehle).
+    // Kuch na mile to SEARCH_TIMEOUT.
+    const results = await mediaDl.searchYouTube(query);
+    if (results && results.length) { cacheSearch(key, results[0]); return results[0]; }
     throw new Error('SEARCH_TIMEOUT');
 }
 
@@ -367,7 +365,13 @@ cmd({
         if (error.message === 'ALL_AUDIO_APIS_FAILED') {
             const why = String(error.localReason || localReason || '');
             let hint = '';
-            if (/sign in to confirm|not a bot|cookies/i.test(why)) hint = t('song_hint_ipblock');
+            if (/sign in to confirm|not a bot|cookies/i.test(why)) {
+                // Bot-block + cookies nahi lagi to sirf generic hint na do —
+                // asli wajah (MISSING / INVALID_FORMAT / NO_AUTH_COOKIE /
+                // PATH_NOT_FOUND) bhi dikhao. Cookies lagi hon to purani hint.
+                const cs = mediaDl.cookiesStatus();
+                hint = cs.found ? t('song_hint_ipblock') : t('song_hint_ipblock_reason', { reason: cs.reason });
+            }
             else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = t('song_hint_network');
             else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = t('song_hint_ytdlp');
             else if (/ffmpeg|ffprobe/i.test(why)) hint = t('song_hint_ffmpeg');

@@ -4,6 +4,7 @@
 //
 //   A) companion-refresh  (QR pairing)       upstream #2765 + #2749 + #2602   -> "Couldn't link device" (QR)
 //   B) pair-nonce         (PAIRING CODE)     upstream #2872                   -> code milta hai magar phone "could not link device" deta hai
+//   C) pair-spoof-id      (PAIRING CODE)     Android identity par code link karwana -> WhatsApp id 9 reject karta hai, id 1 accept karta hai
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -91,6 +92,21 @@ const GROUPS = [
         skip: () => process.env.BAILEYS_NONCE_PATCH === '0'
     },
     {
+        id: 'pair-spoof-id', file: 'lib/Utils/companion-reg-client-utils.js', legacy: false,
+        // Android pairing code: WhatsApp link_code_companion_reg mein companion platform id 9 (OTHER_WEB_CLIENT) reject kar deta hai,
+        // jabke id 1 (CHROME) accept karta hai. Dusre MD bots Android identity par bhi code link karwate hain — ye patch pairing code
+        // bhejte waqt sirf Android tuple ke liye id '9' ko '1' kar deta hai; socket identity Android hi rehti hai (DeviceProps
+        // ANDROID_PHONE, display "Android (Chrome)"), taake view-once media aaye. Handshake spoofing hai — server maan gaya to code
+        // link hoga, na mana to code pehle jaisa hi nahi lagega (koi session nahi banta jab tak code link na ho). Band karna ho:
+        // env BAILEYS_PAIR_SPOOF_ID=0
+        edits: [[
+            "export const getCompanionPlatformId = (browser) => {\n    return getCompanionWebClientType(browser).toString();\n};",
+            "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return '1'; } /* ahmad-patch:pair-spoof-id */\n    return id;\n};"
+        ]],
+        doneIf: s => /ahmad-patch:pair-spoof-id/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_SPOOF_ID === '0'
+    },
+    {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
         // .wallpapergc (plugins2/wallpapergc.js): davexbaileys/plogme chat-theme message ke enc node par mediatype="chat_theme" lagate hain.
         // rc14 ka getMediaType() is message ko '' deta hai, is liye function ke shuru mein ek check jodte hain. Band karna ho: BAILEYS_WALLPAPER_PATCH=0
@@ -150,7 +166,7 @@ function run(opts = {}) {
     return result;
 }
 
-module.exports = { run };
+module.exports = { run, GROUPS };
 if (require.main === module) {
     try { run(); } catch (e) { console.error(e.message); process.exit(1); }
 }
