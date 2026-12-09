@@ -478,6 +478,7 @@ function dropSocket(n, expected) {
     // zinda rehta tha aur dead conn ko probe karta rehta tha (terminal drop: 401/reset/disconnect
     // par timer kabhi nahi rukta tha, kyunke close-listener pehle hi hata diya jata tha).
     try { require('./lib/selfheal').detach(n); } catch (_) {}
+    try { require('./lib/inbound-watchdog').detach(n); } catch (_) {}
     activeSockets.delete(n);
     socketCreationTime.delete(n);
     flushCredsToDb(n);   // v12.1: pending creds MongoDB mein likh do
@@ -1737,6 +1738,14 @@ async function ahmadPair(number, res = null) {
                 reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); },
             });
         } catch (e) { ahmadLog(`decrypt-heal attach failed: ${e.message}`, 'warning'); }
+        // v24: "bot online hai magar commands kaam nahi karte (6-7 ghante baad)" — message-processing stall pakadna + har ~5h taaza socket (lib/inbound-watchdog.js)
+        try {
+            require('./lib/inbound-watchdog').attach(conn, sanitizedNumber, {
+                log: ahmadLog,
+                reconnect: (n, why) => { if (activeSockets.get(n) !== conn) return; dropSocket(n); scheduleReconnect(n, 1500, why); },
+                onStorm: () => { global.__selfRestart = true; gracefulShutdown('inbound-stall-storm'); },
+            });
+        } catch (e) { ahmadLog(`inbound-watchdog attach failed: ${e.message}`, 'warning'); }
         // PAIR4-B/P4 (diagnostic, koi behavior change nahi): raw WS close code/reason
         // record karo — 428 ka matlab sirf "WS band hua" hai; code batata hai kis ne
         // band kiya: 1000 = server ne clean close frame bheja (WhatsApp ka faisla),
@@ -2453,6 +2462,7 @@ router.get('/api/diag', (req, res) => {
         mongoReadyState: (() => { try { return require('mongoose').connection.readyState; } catch (_) { return null; } })(),
         lastOpenSecAgo: Object.fromEntries(Array.from(lastOpenAt.entries()).map(([n, t]) => [n, Math.round((Date.now() - t) / 1000)])),
         ping: (function () { const o = {}; try { const SH = require('./lib/selfheal'); for (const n of activeSockets.keys()) { const s = SH.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
+        inbound: (function () { const o = {}; try { const IW = require('./lib/inbound-watchdog'); for (const n of activeSockets.keys()) { const s = IW.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
         savedSessions: localRegisteredNumbers().length, node: process.version,
         instanceId: INSTANCE_ID, pid: process.pid, deployment: process.env.RAILWAY_DEPLOYMENT_ID || null,
         // PAIR8: fixed-code mode on hai ya nahi — SIRF boolean, code ki value kabhi nahi.
