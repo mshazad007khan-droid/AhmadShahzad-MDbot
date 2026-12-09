@@ -6,6 +6,8 @@
 //   B) pair-nonce         (PAIRING CODE)     upstream #2872                   -> code milta hai magar phone "could not link device" deta hai
 //   C) pair-spoof-id      (PAIRING CODE)     Android identity par code link karwana -> WhatsApp id 9 reject karta hai, id 1 accept karta hai
 //   D) pair-web-identity  (PAIRING CODE)     fork (@pontalabs) jaisi WEB-consistent registration -> Android code link karwana; DEFAULT OFF (BAILEYS_PAIR_WEB_IDENTITY=1)
+//   E) pair-display       (PAIRING CODE)     Android pairing display 'Chrome (Android)' (stablebail jaisa; stock 'Android (Chrome)' server reject karta hai)
+//   F) pair-ua-device     (PAIRING CODE)     Android UA device 'Android' (stock hamesha 'Desktop' bhejta hai)
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -133,6 +135,33 @@ const GROUPS = [
         ],
         doneIf: s => /ahmad-patch:pair-web-identity/.test(s),
         skip: () => process.env.BAILEYS_PAIR_WEB_IDENTITY !== '1'
+    },
+    {
+        id: 'pair-display', file: 'lib/Socket/socket.js', legacy: false,
+        // Pairing display: stock rc14 hamesha `${browser[1]} (${browser[0]})` bhejta hai = 'Android (Chrome)'.
+        // @qadeer-xtech/stablebail ke mutabiq server Android par ye order reject karta hai — uska display
+        // Android-aware hai: `${browser[0]} (${browser[1]})` = 'Chrome (Android)'. Ye patch sirf display
+        // badalta hai (id, nonce, stage, node order waise hi rehte hain); non-Android par kuch nahi badalta.
+        // Band karna ho: env BAILEYS_PAIR_DISPLAY=0
+        edits: [[
+            "                            content: `${browser[1]} (${browser[0]})`",
+            "                            content: browser[1].toLocaleLowerCase().includes('android') ? `${browser[0]} (${browser[1]})` : `${browser[1]} (${browser[0]})` /* ahmad-patch:pair-display */"
+        ]],
+        doneIf: s => /ahmad-patch:pair-display/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_DISPLAY === '0'
+    },
+    {
+        id: 'pair-ua-device', file: 'lib/Utils/validate-connection.js', legacy: false,
+        // UA device: stock rc14 getUserAgent() hamesha device 'Desktop' bhejta hai, chahe identity Android ho.
+        // stablebail Android par device 'Android' bhejta hai. Ye patch sirf device field badalta hai (platform,
+        // osVersion, osBuildNumber aur baaki sab waise hi rehte hain); non-Android par 'Desktop' hi rehta hai.
+        // Band karna ho: env BAILEYS_UA_DEVICE=0
+        edits: [[
+            "        device: 'Desktop',",
+            "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : 'Desktop', /* ahmad-patch:pair-ua-device */"
+        ]],
+        doneIf: s => /ahmad-patch:pair-ua-device/.test(s),
+        skip: () => process.env.BAILEYS_UA_DEVICE === '0'
     },
     {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
