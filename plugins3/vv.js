@@ -4,6 +4,7 @@ const { downloadMediaMessage } = require('@whiskeysockets/baileys')
 const { extractViewOnce, isViewOnceUnavailable, revealViewOnce } = require('../lib/viewonce-clean')
 const extras = require('../lib/extras-hooks')
 const settings = require('../lib/botsettings')
+const userAntivv = require('../lib/user-antivv')   // per-user .antivv (har user ka apna DM)
 const config = require('../config')
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -15,6 +16,8 @@ const config = require('../config')
 //    reaction       -> view-once par apne phone se KOI BHI emoji react karo = aap ke DM mein save (.vvreact on/off)
 //
 //    .vvkeywords · .addkeyword <lafz> · .removekeyword <lafz> · .vvreact on|off · .antivv on|off
+//    .antivv: owner ke liye GLOBAL (har view-once owner ke DM mein); baqi har user ke liye PER-USER
+//    (jisne on kiya ho, har view-once uske APNE DM mein) — lib/user-antivv.js
 //
 //  Media nikalne ke 5 tareeqe (jo pehle chal jaye):
 //    1) bot ka view-once cache (message aate hi memory + disk par save hota hai)
@@ -415,19 +418,33 @@ cmd({
     return reply(`❌ "${word}" hata diya. Total: ${list.length}`)
 })
 
-// .antivv on/off — har view-once khud-ba-khud owner ke DM mein save (default OFF)
+// .antivv on/off — owner: har view-once khud-ba-khud owner ke DM mein save (GLOBAL, default OFF)
+//                  baqi users: har view-once us user ke APNE DM mein save (PER-USER, default OFF)
 cmd({
     pattern: 'antivv',
     alias: ['autovv', 'antiviewonce'],
-    desc: 'Har view-once ko khud owner ke DM mein bhejo (on/off)',
+    desc: 'Har view-once khud-ba-khud apne DM mein save (on/off)',
     category: 'owner',
     filename: __filename
-}, async (conn, mek, m, { isCreator, reply, args }) => {
-    if (!isCreator) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*')
+}, async (conn, mek, m, { isCreator, reply, args, senderNumber, sender, senderAlt }) => {
     const a = String((args && args[0]) || '').toLowerCase()
-    if (['on', 'enable'].includes(a)) { settings.set(conn, 'antivv', true); return reply('👁️ *ANTI VIEW-ONCE ON*\nAb har view-once aate hi aapke DM mein save ho jayegi.\nBand: `.antivv off`') }
-    if (['off', 'disable'].includes(a)) { settings.set(conn, 'antivv', false); return reply('👁️ *ANTI VIEW-ONCE OFF*') }
-    return reply(`👁️ Abhi: *${settings.get(conn, 'antivv', false) ? 'ON' : 'OFF'}*\n\`.antivv on\` / \`.antivv off\`\nYa kisi view-once par reply karke \`.vv\``)
+    // Owner ka purana global toggle — bilkul pehle jaisa
+    if (isCreator) {
+        if (['on', 'enable'].includes(a)) { settings.set(conn, 'antivv', true); return reply('👁️ *ANTI VIEW-ONCE ON*\nAb har view-once aate hi aapke DM mein save ho jayegi.\nBand: `.antivv off`') }
+        if (['off', 'disable'].includes(a)) { settings.set(conn, 'antivv', false); return reply('👁️ *ANTI VIEW-ONCE OFF*') }
+        return reply(`👁️ Abhi: *${settings.get(conn, 'antivv', false) ? 'ON' : 'OFF'}*\n\`.antivv on\` / \`.antivv off\`\nYa kisi view-once par reply karke \`.vv\``)
+    }
+    // Baqi users: sirf apne liye — har view-once (photo / video / voice) unke APNE DM (IB) mein
+    const who = { senderNumber, sender, senderAlt }
+    if (['on', 'enable'].includes(a)) {
+        if (!userAntivv.set(who, true)) return reply('❌ Setting save nahi hui — dobara try karo.')
+        return reply('👁️ *ANTI VIEW-ONCE ON*\nAb har view-once (photo / video / voice) aate hi aapke apne DM mein save ho jayegi.\nBand: `.antivv off`')
+    }
+    if (['off', 'disable'].includes(a)) {
+        if (!userAntivv.set(who, false)) return reply('❌ Setting save nahi hui — dobara try karo.')
+        return reply('👁️ *ANTI VIEW-ONCE OFF*')
+    }
+    return reply(`👁️ Aapka Anti View-Once: *${userAntivv.isOn(who) ? 'ON' : 'OFF'}*\n\`.antivv on\` / \`.antivv off\``)
 })
 
 module.exports = { unwrap, findCtx, obtainMedia, isKeyword }

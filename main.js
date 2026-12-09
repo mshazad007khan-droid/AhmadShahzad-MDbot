@@ -860,7 +860,22 @@ async function resetNumberSession(n) {
             DG.ensureSpace(diskOpts, 10);
             const _dest = path.join(SESSION_ROOT, `session_${n}.reset-${Date.now()}`);
             try { fs.renameSync(_sp, _dest); DG.slimDir(_dest); }
-            catch (e) { ahmadLog(`${n}: reset rename nahi hui (${e.message}) — purani dir hata raha hoon`, 'warning'); const _old = _sp; await fs.remove(_old).catch(() => {}); }
+            catch (e) {
+                // PART E: rename fail par seedha fs.remove purani dir ke saath
+                // .bak bhi mita deta tha. Pehle creds + .bak bahar copy kar lo
+                // (naam aisa jo auto-restore kabhi na parhe — sirf haath se
+                // recovery ke liye), phir hi dir hatao.
+                try {
+                    for (const _cf of ['creds.json', 'creds.json.bak']) {
+                        const _src = path.join(_sp, _cf);
+                        if (fs.existsSync(_src)) {
+                            const _dst = path.join(SESSION_ROOT, `creds-backup-${n}.reset-kept-${Date.now()}.${_cf === 'creds.json' ? 'json' : 'bak.json'}`);
+                            if (!fs.existsSync(_dst)) fs.copyFileSync(_src, _dst);
+                        }
+                    }
+                } catch (_) {}
+                ahmadLog(`${n}: reset rename nahi hui (${e.message}) — purani dir hata raha hoon`, 'warning'); const _old = _sp; await fs.remove(_old).catch(() => {});
+            }
         }
     } catch (_) {}
     await UB.resetAll(n).catch(() => {});
@@ -1558,6 +1573,18 @@ async function ahmadPair(number, res = null) {
                         const dest = path.join(SESSION_ROOT, pairedBak ? `creds-backup-${sanitizedNumber}.json` : `creds-backup-${sanitizedNumber}.suspect.json`);
                         if (!fs.existsSync(dest)) fs.copyFileSync(bakPath, dest);
                     }
+                    // PART E: partial-quarantine ki bachi hui creds
+                    // (creds.json.<kind>-<ts>, rename fail par dir ke andar reh
+                    // jati hain) bhi bahar copy kar lo — warna folder delete ke
+                    // saath recoverable creds mit jati hain. Naam aisa jo
+                    // auto-restore kabhi na parhe (sirf haath se recovery).
+                    try {
+                        for (const f of fs.readdirSync(sessionPath)) {
+                            if (!/^creds\.json\.(loggedout|conflict|corrupt|stale|reset)-\d+$/.test(f)) continue;
+                            const dest2 = path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.${f.slice('creds.json.'.length)}.kept.json`);
+                            if (!fs.existsSync(dest2)) fs.copyFileSync(path.join(sessionPath, f), dest2);
+                        }
+                    } catch (_) {}
                 } catch (e) { ahmadLog(`Session ${sanitizedNumber}: .bak bahar copy nahi ho saka (${e.message}) — folder phir bhi delete ho raha hai`, 'warning'); }
                 if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
             } else {
@@ -1949,7 +1976,7 @@ async function ahmadPair(number, res = null) {
                             let sentInteractive = false;
                             // Connect par: pehle chhota CONNECTED message, phir EK lambi VIP list mein saari commands
                             try { await conn.sendMessage(userJid, { image: getBotPic(conn), caption: greetText }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
-                            try { await conn.sendMessage(userJid, { text: require('./plugins/carousel-menu').fullListText(require('./lib/language').getLang(sanitizedNumber)) }); }
+                            try { await conn.sendMessage(userJid, { text: require('./plugins3/carousel-menu').fullListText(require('./lib/language').getLang(sanitizedNumber)) }); }
                             catch (e) { ahmadLog(`Full command list failed: ${e.message}`, 'warning'); }
                             sentInteractive = true;
                             greeted = true;
@@ -2066,7 +2093,7 @@ async function ahmadPair(number, res = null) {
                         // hook (~line 1634) tak kabhi pahunchte hi nahi the. Autoreact ki
                         // tarah hook return se pehle chala do. body abhi compute nahi hui —
                         // selfBody hi body hai.
-                        try { require('./plugins/universal-dl').maybeAutoDownload(conn, mek, { isCmd: false, body: selfBody }); } catch (_) {}
+                        try { require('./plugins3/universal-dl').maybeAutoDownload(conn, mek, { isCmd: false, body: selfBody }); } catch (_) {}
                         return;
                     }
                 }
@@ -2231,7 +2258,7 @@ async function ahmadPair(number, res = null) {
                 // link messages (externalAdReply) and returns early, which used to
                 // swallow .autodl downloads in groups where antibot is on.
                 try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd, type }); } catch (_) {}
-                try { require('./plugins/universal-dl').maybeAutoDownload(conn, mek, { isCmd, type, body }); } catch (_) {}
+                try { require('./plugins3/universal-dl').maybeAutoDownload(conn, mek, { isCmd, type, body }); } catch (_) {}
 
                 // 🛡️ ANTIBOT: group mein kisi ka bot dikhe to pehle warn, dobara dikhe to remove
                 if (isGroup && !isMe) {
@@ -2244,7 +2271,7 @@ async function ahmadPair(number, res = null) {
                 if (userConfig.AUTO_TYPING === 'true') conn.sendPresenceUpdate('composing', from).catch(() => {});
                 if (userConfig.AUTO_RECORDING === 'true') conn.sendPresenceUpdate('recording', from).catch(() => {});
                 try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd, type }); } catch (_) {}
-                try { require('./plugins/universal-dl').maybeAutoDownload(conn, mek, { isCmd, type, body }); } catch (_) {}
+                try { require('./plugins3/universal-dl').maybeAutoDownload(conn, mek, { isCmd, type, body }); } catch (_) {}
 
                 const myquoted = {
                     key: { remoteJid: 'status@broadcast', participant: '13135550002@s.whatsapp.net', fromMe: false, id: createSerial(16).toUpperCase() },
