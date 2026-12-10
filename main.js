@@ -1761,6 +1761,18 @@ async function ahmadPair(number, res = null) {
                         // FIX 27: pehli paired Mongo flush par 5s race timeout (chain 30-60s stall na ho)
                         await Promise.race([flushCredsToDb(sanitizedNumber), delay(5000)]);
                         ahmadLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
+                        // R0-MARK FIX (2026-12-11): fresh pairing kamyab hote hi purana logout mark
+                        // SA AF KARO — 'open' ka intezar mat karo. Mark ka kaam sirf itna tha ke
+                        // revoked creds se dobara LOGIN na ho; nayi paired creds disk par
+                        // mehfooz hain (.bak bhi likha ja chuka hai), is liye mark ab bekaar hai.
+                        // Agar mark rehne diya jaye to 516 restart / 401 verify ke baad aane wala
+                        // ahmadPair (reconnect timer ya keeper) usi mark ko dekh kar TAZA paired
+                        // creds bhi purge kar deta hai aur naya code bana deta hai ("bin bulaya
+                        // code") — pehli registration mar jati hai aur number kabhi 'open' tak
+                        // nahi pahunchta (923401571917: 00:19:33 register -> 00:19:45 401 ->
+                        // ~00:20:15 doosra code). Baad mein 401 aaye to quarantine naya mark
+                        // bana dega — logout-marking logic untouched.
+                        try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {}
                         // v22.3 PAIR-KICK: pair-success ke baad WhatsApp ko 515 (restart) bhejna hota hai, phir bot
                         // naye login se 'open' hota hai. Kabhi 515 aata hi nahi — socket ~2 min latka rehta hai
                         // (isNumberAlreadyConnected usay "connected" samajhta hai, watchdog chhedta nahi), aur jab
