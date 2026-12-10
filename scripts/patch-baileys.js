@@ -8,6 +8,7 @@
 //   D) pair-web-identity  (PAIRING CODE)     fork (@pontalabs) jaisi WEB-consistent registration -> Android code link karwana; DEFAULT OFF (BAILEYS_PAIR_WEB_IDENTITY=1)
 //   E) pair-display       (PAIRING CODE)     Android pairing display 'Chrome (Android)' (stablebail jaisa; stock 'Android (Chrome)' server reject karta hai)
 //   F) pair-ua-device     (PAIRING CODE)     Android UA device 'Android' (stock hamesha 'Desktop' bhejta hai)
+//   G) mex-nonjson        (CHANNELS)         mex.js: bare JSON.parse non-JSON server jawab par crash karta hai -> clear error + payload preview
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -173,6 +174,20 @@ const GROUPS = [
         ]],
         doneIf: s => /ahmad-patch:chat-theme-mediatype/.test(s),
         skip: () => process.env.BAILEYS_WALLPAPER_PATCH === '0'
+    },
+    {
+        id: 'mex-nonjson', file: 'lib/Socket/mex.js', legacy: false,
+        // mex.js executeWMexQuery: stock rc14 bare JSON.parse karta hai — server jab
+        // non-JSON result bheje (channel metadata invite lookup: 'Bz12036340...' jaisa
+        // jawab), to SyntaxError 'Unexpected token' aata hai aur asal payload nazar
+        // nahi aata. Ye patch sirf error ko saaf karta hai (preview ke saath) — lookup
+        // ka behavior nahi badalta. Band karna ho: env BAILEYS_MEX_NONJSON=0
+        edits: [[
+            "        const data = JSON.parse(child.content.toString());",
+            "        let data; try { data = JSON.parse(child.content.toString()); } catch (e) { throw new Boom('newsletter metadata: server returned non-JSON result: ' + String(child.content.toString()).slice(0, 200), { statusCode: 400, data: { preview: String(child.content.toString()).slice(0, 200) } }); } /* ahmad-patch:mex-nonjson */"
+        ]],
+        doneIf: s => /ahmad-patch:mex-nonjson/.test(s),
+        skip: () => process.env.BAILEYS_MEX_NONJSON === '0'
     }
 ];
 

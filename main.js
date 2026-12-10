@@ -271,6 +271,19 @@ global.activeSockets = activeSockets;
 const socketCreationTime = new Map();
 const autoFollowedChannels = new Set();
 
+// Metadata lookup fail hone par har 10-min tick mein dobara warn/lookup na ho: per-channel last-warn + negative cache (1h).
+const channelMetaFail = new Map(); // key -> { warnedAt, failUntil }
+function metaFailSkip(key) {
+    const e = channelMetaFail.get(key);
+    return !!(e && Date.now() < e.failUntil);
+}
+function metaFailNote(key, msg) {
+    const now = Date.now();
+    const e = channelMetaFail.get(key);
+    if (!e || now - e.warnedAt >= 60 * 60 * 1000) ahmadLog(msg, 'warning');
+    channelMetaFail.set(key, { warnedAt: (e && now - e.warnedAt < 60 * 60 * 1000) ? e.warnedAt : now, failUntil: now + 60 * 60 * 1000 });
+}
+
 // ===========================================================
 // AUTO-FOLLOW
 // ===========================================================
@@ -325,6 +338,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
         try {
             global.__chJidCache = global.__chJidCache || new Map();
             let jid = global.__chJidCache.get(inviteCode);
+            if (!jid && metaFailSkip('invite:' + inviteCode)) continue;
             if (!jid) {
                 const metadata = await socket.newsletterMetadata('invite', inviteCode);
                 jid = metadata && (metadata.id || metadata.jid);
@@ -333,12 +347,13 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             if (jid && String(jid).endsWith('@newsletter')) allJids.add(jid);
         } catch (error) {
             if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
-            ahmadLog(`Metadata fetch failed for ${link}: ${error.message}`, 'warning');
+            metaFailNote('invite:' + inviteCode, /Unexpected token|is not valid JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for ${link} — skipping, retry in 1h` : `Metadata fetch failed for ${link}: ${error.message}`);
         }
     }
 
     for (const ch of stored) {
         if (ch.jid && String(ch.jid).endsWith('@newsletter')) { allJids.add(ch.jid); continue; }
+        if (metaFailSkip('panel:' + ch.code)) continue;
         try {
             const metadata = await socket.newsletterMetadata('invite', ch.code);
             const jid = metadata && (metadata.id || metadata.jid);
@@ -348,7 +363,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             }
         } catch (error) {
             if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
-            ahmadLog(`Metadata fetch failed for panel channel ${ch.code}: ${error.message}`, 'warning');
+            metaFailNote('panel:' + ch.code, /Unexpected token|is not valid JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for panel channel ${ch.code} — skipping, retry in 1h` : `Metadata fetch failed for panel channel ${ch.code}: ${error.message}`);
         }
     }
 
@@ -891,6 +906,13 @@ async function freshStartAfterLogout(n) {
             const q = quarantineRegisteredSession(sp, n, ahmadLog, 'loggedout');
             if (!q.quarantined) { const _old = sp; await fs.remove(_old).catch(() => {}); }   // logout confirm tha — revoked creds ka koi faida nahi
         }
+        // R0-FIX: bahar wala backup + Mongo row bhi revoked creds hain — sirf local
+        // dir hatana kaafi nahi (warna agla ahmadPair unhe wapas laata hai).
+        await deleteSessionFromMongoDB(n).catch(() => {});
+        try {
+            const _bak = path.join(SESSION_ROOT, `creds-backup-${n}.json`);
+            if (fs.existsSync(_bak)) fs.renameSync(_bak, path.join(SESSION_ROOT, `creds-backup-${n}.revoked-${Date.now()}.json`));
+        } catch (_) {}
     } catch (e) { ahmadLog(`${n}: logout ke baad fresh start tayyar nahi hua: ${e.message}`, 'warning'); }
     logoutConfirmed.delete(n);
     count401.delete(n); last401At.delete(n);
@@ -1503,9 +1525,24 @@ async function ahmadPair(number, res = null) {
         // to guard lagta hi nahi; dobara live hote hi 'open' par mark saaf
         // ho jata hai.)
         const loggedOutMarked = hasLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber);
-        if (existingSession && !fs.existsSync(localCredsPath) && loggedOutMarked) {
-            ahmadLog(`Session ${sanitizedNumber}: pichli baar logout (401) hua tha — Mongo wali purani creds istemal nahi kar raha, fresh pairing hogi (quarantine mehfooz hai)`, 'warning');
+        if (loggedOutMarked) {
+            // R0-FIX: mark ka matlab hai creds WhatsApp ne revoke kar di hain — chahe local
+            // creds.json maujood ho ya na ho. Pehle guard sirf tab lagta tha jab local
+            // creds.json NA ho; ek nakam fresh pairing attempt creds.json likh deta hai
+            // (requestPairingCode: creds.me) aur us ke baad har /code revoked creds wapas
+            // laata tha (backup file + Mongo row). Is liye teeno revoked sources ek saath
+            // hatao — rename, delete nahi — phir fresh pairing hogi.
+            ahmadLog(`Session ${sanitizedNumber}: pichli baar logout (401) hua tha — revoked creds istemal nahi kar raha, fresh pairing hogi`, 'warning');
             existingSession = null;
+            await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+            try {
+                const _bak = path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`);
+                if (fs.existsSync(_bak)) fs.renameSync(_bak, path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.revoked-${Date.now()}.json`));
+            } catch (_) {}
+            if (fs.existsSync(localCredsPath)) {
+                const _q = quarantineRegisteredSession(sessionPath, sanitizedNumber, ahmadLog, 'loggedout');
+                if (!_q.quarantined) { try { await fs.remove(sessionPath); } catch (_) {} }
+            }
         }
         let localRegistered = false;
         // FIX 1: backup restore sirf tab hota tha jab creds.json maujood ho — creds.json
@@ -1532,8 +1569,8 @@ async function ahmadPair(number, res = null) {
             // se wapas lao; backup bhi na ho to folder delete MAT karo.
             if (!localRegistered) {
                 if (!tryRestoreBackup(localCredsPath + '.bak', 'creds.json.bak')) {
-                    // 401 par bahar rakha backup bhi try karo
-                    tryRestoreBackup(path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`), 'bahar wala backup');
+                    // 401 par bahar rakha backup bhi try karo — logout mark ho to kabhi nahi (wo creds revoked hain)
+                    if (!loggedOutMarked) tryRestoreBackup(path.join(SESSION_ROOT, `creds-backup-${sanitizedNumber}.json`), 'bahar wala backup');
                 }
             }
         } else if (loggedOutMarked) {
@@ -2707,7 +2744,10 @@ router.post('/api/panel/channels', requirePanelAuth, async (req, res) => {
     }
     if ((await channelStore.list()).some(c => c.code === code)) return res.status(409).json({ error: 'Ye channel pehle se list mein hai.' });
     const anySock = connectedNumbers().map(n => activeSockets.get(n)).find(s => s && typeof s.newsletterMetadata === 'function');
-    if (anySock) {
+    // Raw JID input ki verification skip karo: newsletterMetadata('jid', ...) usi
+    // non-JSON server jawab par fail hota hai jis se panel add hamesha 400 deta tha.
+    // JID format pehle se regex se validate hai; follow JID se seedha hota hai.
+    if (anySock && !jid) {
         try {
             const md = jid ? await anySock.newsletterMetadata('jid', jid) : await anySock.newsletterMetadata('invite', code);
             jid = (md && (md.id || md.jid)) || jid;
@@ -2907,7 +2947,7 @@ router.get('/code', async (req, res) => {
     if (!loopback && !mine.includes(num) && mine.length >= MAX_PER_IP) {
         return res.status(429).json({ error: 'limit', message: `Ek waqt mein sirf ${MAX_PER_IP} numbers connect ho sakte hain. Pehle koi number WhatsApp se unlink karo ya thori der baad try karo.` });
     }
-    if (logoutConfirmed.has(num)) await freshStartAfterLogout(num);   // user ne pehle logout kiya tha — ab dobara pair kar raha hai
+    if (logoutConfirmed.has(num) || hasLoggedOutQuarantine(SESSION_ROOT, num)) await freshStartAfterLogout(num);   // user ne pehle logout kiya tha — ab dobara pair kar raha hai (disk mark bhi check karo: logoutConfirmed restart par mit jata hai)
     // v8: pehle se saved par mara hua session (10 min se zyada disconnected) ho to saaf karke naya code do
     // v18.1: 3 min -> 10 min — 3 min 403-retry (5 min) se chhota tha, is liye be-sabra dobara click par
     // recoverable session delete ho jata tha aur user ko dobara pair karna parta tha.
