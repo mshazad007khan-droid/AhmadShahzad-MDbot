@@ -916,6 +916,13 @@ async function freshStartAfterLogout(n) {
     } catch (e) { ahmadLog(`${n}: logout ke baad fresh start tayyar nahi hua: ${e.message}`, 'warning'); }
     logoutConfirmed.delete(n);
     count401.delete(n); last401At.delete(n);
+    // R0-FIX 2: pairing-failure streak bhi saaf karo — wo streak REVOKED creds
+    // ki wajah se bani thi (401/428), aur creds ab purge ho chuke hain. Saaf na
+    // karo to /code ka pairFailureBackoffMs check (300s cap) naya code rok kar
+    // 429 'pairing_cooldown' de deta hai, jabke dobara koshish ki koi wajah nahi
+    // bachi. Antispam barkarar hai: code milte hi 20s pairCodeCooldown lagta hai,
+    // aur nayi pairing ke fail hone par recordPairFailure streak dobara banata hai.
+    clearPairFailures(n);
 }
 // v8: ek banda (IP) ek waqt mein sirf MAX_PER_IP numbers laga sakta hai (default 3)
 const MAX_PER_IP = Math.max(1, Number(process.env.MAX_PER_IP || 3));
