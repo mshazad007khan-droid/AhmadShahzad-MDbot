@@ -972,7 +972,11 @@ function scheduleReconnect(number, wait, reason) {
         // ye rasta bhi band hai, lekin timer ko pairing se door hi rakho.)
         // Pairing ka faisla /code ya close handler karega, reconnect timer nahi.
         const _pairSock = activeSockets.get(n);
-        if (_pairSock && !(_pairSock.authState && isPairedCreds(_pairSock.authState.creds))) return;
+        // PAIR-STAGE-516: adhoori pairing (registered-only/account-only) bhi
+        // pairing-phase hai — isPairedCreds (registered || account) use
+        // "paired" maan kar timer ko ahmadPair (LOGIN 401 / bin bulaya code)
+        // tak jaane deta tha. Sakht tareef: registered+account ya open.
+        if (_pairSock && isPairingPhase(_pairSock.authState && _pairSock.authState.creds, lastOpenAt.has(n))) return;
         try {
             const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
             await ahmadPair(n, mockRes);
@@ -1252,6 +1256,25 @@ function setupAutoRestart(socket, number) {
             if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];
             pairCodeCooldown.delete(sanitizedNumber);
             dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
+            // PAIR-STAGE-516 FIX (2026-12-11): adhoori pairing (registered-only
+            // ya account-only, kabhi open nahi) par server 516/428 jaisi bandish
+            // de to sirf socket girana kaafi nahi — adhoori creds disk + Mongo
+            // mein reh jati thin, knownPaired bhi laga rehta tha, aur keeper /
+            // reconnect timer unhen "paired" samajh kar dobara LOGIN (401) ya
+            // bin bulaya fresh code bana sakta tha. 401 branch aur PAIR-KICK
+            // 90s cap wala hi end-state rakho: Mongo row delete, dir rename
+            // (quarantine, delete nahi), knownPaired saaf, failure record —
+            // na reconnect, na login, na naya code. Agla /code fresh hoga.
+            // (Pre-registration socket — na registered na account — is se
+            // bahar hai: uski state retry ke liye rehne do, jaisa pehle tha.)
+            const _ic = socket.authState && socket.authState.creds;
+            if (_ic && ((_ic.registered && !_ic.account) || (_ic.account && !_ic.registered))) {
+                knownPaired.delete(sanitizedNumber);
+                if (statusCode !== 428 && statusCode !== 405) recordPairFailure(sanitizedNumber);   // 428/405 upar gin chuke
+                await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+                const qInc = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
+                ahmadLog(`⚠️ ${sanitizedNumber}: pairing adhoori thi (${_ic.registered ? 'registered-only, pair-success nahi aaya' : 'account-only, registered nahi'}) aur server ne ${statusCode} se socket band kar diya — login nahi bhej raha (401 aata)${qInc.quarantined ? `, adhoori auth state side par rakhi (${path.basename(qInc.dest)})` : ''}. Dobara fresh code lo.`, 'error');
+            }
             return;
         }
 
@@ -1831,6 +1854,16 @@ async function ahmadPair(number, res = null) {
                         } catch (_) {}
                     } else if (!credsTimers.has(sanitizedNumber)) {
                         credsTimers.set(sanitizedNumber, setTimeout(() => { credsTimers.delete(sanitizedNumber); flushCredsToDb(sanitizedNumber); }, 4000));
+                    }
+                    // PAIR-STAGE-516 diagnostic: pair-success (account) aane ka
+                    // saaf saboot log mein rakho — is ke baghair 516/401 wale
+                    // logs se pata hi nahi chalta tha ke pairing mukammal hui
+                    // thi ya adhoori (923401571917, 2026-12-11 12:21 attempt).
+                    // Sirf taaza pairing (justPaired 2 min ke andar) par, ek
+                    // baar per socket — purani session ke reconnect par nahi.
+                    if (creds.account && !conn.__pairSuccessLogged && global.__justPaired && Date.now() - (global.__justPaired.get(sanitizedNumber) || 0) < 120000) {
+                        conn.__pairSuccessLogged = true;
+                        ahmadLog(`✅ ${sanitizedNumber}: pair-success mil gaya (account aa gaya) — ab 515 restart / open ka intezar hai`, 'success');
                     }
                 } catch (e) { ahmadLog(`creds sync ${sanitizedNumber}: ${e.message}`, 'warning'); }
             };
@@ -3246,7 +3279,7 @@ async function sessionKeeperTick(label = 'watchdog') {
                     // milta tha aur user ki agli /code koshish se race karta tha.
                     // Mari hui pairing ka faisla close handler kar chuka hota hai
                     // (401 par dobara pair nahi hota) — sirf socket girao.
-                    const pairingSocket = !(sock.authState && isPairedCreds(sock.authState.creds));
+                    const pairingSocket = isPairingPhase(sock.authState && sock.authState.creds, lastOpenAt.has(n));   // PAIR-STAGE-516: registered-only bhi pairing hai, dead-sweep reconnect na kare
                     dropSocket(n);
                     if (!pairingSocket) scheduleReconnect(n, 2000, 'dead socket');
                     else ahmadLog(`keeper: ${n} ki pairing socket mari hui — dobara pair nahi kar raha (user dobara code mangega)`, 'warning');
@@ -3285,7 +3318,7 @@ async function sessionKeeperTick(label = 'watchdog') {
                 // jo user ko kabhi dikhta hi nahi tha (purana code invalid). Pairing
                 // socket ko 10 minute do; uske baad sirf gira do (dobara pair nahi karte —
                 // user dobara code mangega to fresh milega).
-                if (sk && !(sk.authState && isPairedCreds(sk.authState.creds))) {
+                if (sk && isPairingPhase(sk.authState && sk.authState.creds, lastOpenAt.has(n))) {   // PAIR-STAGE-516: adhoori pairing ko 10-min pairing rule do, 2-min stuck-restart nahi
                     if (age < 10 * 60 * 1000) continue;
                     ahmadLog(`keeper: ${n} ki adhoori pairing 10 min se atki hui — socket gira raha hu (naya code dobara mangna hoga)`, 'warning');
                     dropSocket(n);
