@@ -9,6 +9,7 @@
 //   E) pair-display       (PAIRING CODE)     Android pairing display 'Chrome (Android)' (stablebail jaisa; stock 'Android (Chrome)' server reject karta hai)
 //   F) pair-ua-device     (PAIRING CODE)     Android UA device 'Android' (stock hamesha 'Desktop' bhejta hai)
 //   G) mex-nonjson        (CHANNELS)         mex.js: bare JSON.parse non-JSON server jawab par crash karta hai -> clear error + payload preview
+//   H) pair-dynamic-macos-ua (PAIRING CODE)  WA_DYNAMIC_PAIR=1 experiment: Safari-pair socket par MACOS UA; DEFAULT OFF
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -163,6 +164,38 @@ const GROUPS = [
         ]],
         doneIf: s => /ahmad-patch:pair-ua-device/.test(s),
         skip: () => process.env.BAILEYS_UA_DEVICE === '0'
+    },
+    {
+        id: 'pair-dynamic-macos-ua', file: 'lib/Utils/validate-connection.js', legacy: false,
+        // Dynamic-pair experiment (DEFAULT OFF, WA_DYNAMIC_PAIR=1): unregistered
+        // socket Safari/macOS tuple se pair hoti hai, lekin stock rc14 us par
+        // UA platform WEB + device Desktop + osVersion/build 0.1 bhejta hai.
+        // Stablebail wali Safari presentation MACOS / Mac / 14.4.1 / 23E224 hai;
+        // ye patch sirf wahi UA fields badalta hai. Runtime condition bhi env
+        // + exact Safari tuple dono check karti hai, is liye patch node_modules
+        // mein reh bhi jaye to gate OFF par purana UA behavior hi rahega.
+        // Genuinely paired socket Android tuple leti hai, us par ye no-op hai.
+        // pair-web-identity ke saath incompatible hai — dono ek saath ON mat karo.
+        edits: [
+            [
+                "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : proto.ClientPayload.UserAgent.Platform.WEB,",
+                "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari')\n                ? proto.ClientPayload.UserAgent.Platform.MACOS /* ahmad-patch:pair-dynamic-macos-ua */\n                : proto.ClientPayload.UserAgent.Platform.WEB,"
+            ],
+            [
+                "        osVersion: '0.1',",
+                "        osVersion: (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '14.4.1' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
+            ],
+            [
+                /        device: (?:'Desktop'|config\.browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? 'Android' : 'Desktop'),(?: \/\* ahmad-patch:pair-ua-device \*\/)?/,
+                "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : ((process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? 'Mac' : 'Desktop'), /* ahmad-patch:pair-dynamic-macos-ua */"
+            ],
+            [
+                "        osBuildNumber: '0.1',",
+                "        osBuildNumber: (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '23E224' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
+            ]
+        ],
+        doneIf: s => /ahmad-patch:pair-dynamic-macos-ua/.test(s),
+        skip: () => process.env.WA_DYNAMIC_PAIR !== '1' || process.env.BAILEYS_PAIR_WEB_IDENTITY === '1'
     },
     {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,

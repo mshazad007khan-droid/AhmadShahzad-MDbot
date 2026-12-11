@@ -24,7 +24,7 @@ function stubBaileys() {
 function unStub() { Module._load = origLoad; }
 
 stubBaileys();
-const { getSocketBrowser, resolveIdentity } = require('../lib/socket-identity');
+const { getSocketBrowser, resolveIdentity, isDynamicPairEnabled, selectSocketIdentity } = require('../lib/socket-identity');
 unStub();
 
 function withEnv(value, fn) {
@@ -35,6 +35,24 @@ function withEnv(value, fn) {
   try { fn(); } finally {
     if (had) process.env.WA_IDENTITY = prev;
     else delete process.env.WA_IDENTITY;
+  }
+}
+
+function withEnvs(values, fn) {
+  const prev = {};
+  for (const [key, value] of Object.entries(values)) {
+    prev[key] = {
+      had: Object.prototype.hasOwnProperty.call(process.env, key),
+      value: process.env[key],
+    };
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try { fn(); } finally {
+    for (const [key, old] of Object.entries(prev)) {
+      if (old.had) process.env[key] = old.value;
+      else delete process.env[key];
+    }
   }
 }
 
@@ -71,6 +89,71 @@ test('explicit arg env se upar (case-insensitive)', () => {
     assert.equal(resolveIdentity('UBUNTU'), 'ubuntu');
     assert.deepEqual(getSocketBrowser('Ubuntu'), ['Ubuntu', 'Chrome', '22.04.4']);
   });
+});
+
+test('dynamic gate OFF = purana WA_IDENTITY path bilkul waisa hi', () => {
+  withEnvs({ WA_DYNAMIC_PAIR: undefined, WA_IDENTITY: undefined }, () => {
+    assert.equal(isDynamicPairEnabled(), false);
+    assert.deepEqual(selectSocketIdentity({ genuinelyPaired: false }), {
+      dynamic: false,
+      identity: 'android',
+      browser: ['Chrome', 'Android', ''],
+      reason: 'gate-off',
+    });
+  });
+  withEnvs({ WA_DYNAMIC_PAIR: '0', WA_IDENTITY: 'ubuntu' }, () => {
+    assert.equal(isDynamicPairEnabled(), false);
+    assert.deepEqual(selectSocketIdentity({ genuinelyPaired: false }), {
+      dynamic: false,
+      identity: 'ubuntu',
+      browser: ['Ubuntu', 'Chrome', '22.04.4'],
+      reason: 'gate-off',
+    });
+  });
+});
+
+test('dynamic gate ON + unregistered = Safari pair tuple', () => {
+  withEnvs({ WA_DYNAMIC_PAIR: '1', WA_IDENTITY: undefined }, () => {
+    assert.equal(isDynamicPairEnabled(), true);
+    assert.deepEqual(selectSocketIdentity({ genuinelyPaired: false }), {
+      dynamic: true,
+      identity: 'safari-pair',
+      browser: ['Mac OS', 'Safari', '14.4.1'],
+      reason: 'unregistered',
+    });
+  });
+});
+
+test('dynamic gate ON + genuinely paired = hamesha Android (session switch nahi)', () => {
+  withEnvs({ WA_DYNAMIC_PAIR: '1', WA_IDENTITY: 'ubuntu' }, () => {
+    assert.deepEqual(selectSocketIdentity({ genuinelyPaired: true }), {
+      dynamic: true,
+      identity: 'android',
+      browser: ['Chrome', 'Android', ''],
+      reason: 'paired',
+    });
+  });
+});
+
+test('MACOS UA patch group sirf dynamic gate par chalta hai', () => {
+  const { GROUPS } = require('../scripts/patch-baileys');
+  const group = GROUPS.find((g) => g.id === 'pair-dynamic-macos-ua');
+  assert.ok(group, 'pair-dynamic-macos-ua group maujood ho');
+  withEnvs({ WA_DYNAMIC_PAIR: undefined, BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
+    assert.equal(group.skip(), true);
+  });
+  withEnvs({ WA_DYNAMIC_PAIR: '1', BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
+    assert.equal(group.skip(), false);
+  });
+  withEnvs({ WA_DYNAMIC_PAIR: '1', BAILEYS_PAIR_WEB_IDENTITY: '1' }, () => {
+    assert.equal(group.skip(), true, 'pair-web-identity ke saath incompatible');
+  });
+  const patchText = group.edits.map(([, to]) => to).join('\n');
+  assert.match(patchText, /Platform\.MACOS/);
+  assert.match(patchText, /'Mac'/);
+  assert.match(patchText, /14\.4\.1/);
+  assert.match(patchText, /23E224/);
+  assert.match(patchText, /process\.env\.WA_DYNAMIC_PAIR === '1'/);
 });
 
 test('asal rc14 package ke tuples stub se milte hain (jab resolvable ho)', (t) => {

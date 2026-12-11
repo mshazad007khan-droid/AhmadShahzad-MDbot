@@ -52,9 +52,9 @@ function flushCredsToDb(n) {
 const events = require('./ahmadcore');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
-const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
+const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
-const { getSocketBrowser, resolveIdentity } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback
+const { resolveIdentity, selectSocketIdentity } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF)
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
 const DG = require('./lib/disk-guard');   // 2026-12-03: volume full (ENOSPC) — auto safai + report
@@ -1696,7 +1696,20 @@ async function ahmadPair(number, res = null) {
 
         const waVersion = await getWaVersion(!isPairedCreds(state.creds));   // PAIR3-C: nayi pairing = fresh live version; reconnect = cache
         ahmadLog(`v18 connect: WA version ${waVersion.join('.')} (${waVersionCache.src || 'fallback'})`, 'info');
-        ahmadLog(`Socket identity: ${resolveIdentity()} (WA_IDENTITY env: android/ubuntu/macos)`, 'info');
+        // Dynamic-pair experiment (WA_DYNAMIC_PAIR=1, default OFF): identity
+        // sirf socket-creation par chuni jati hai. Genuinely paired session
+        // (everOpened ya registered+account) hamesha Android rahegi; sirf
+        // unregistered/adhoori pairing Safari tuple se pair hogi, phir
+        // pair-success ke baad agli socket full Android identity legi.
+        const socketIdentity = selectSocketIdentity({
+            genuinelyPaired: isGenuinelyPaired(state.creds, lastOpenAt.has(sanitizedNumber)),
+        });
+        if (socketIdentity.dynamic) {
+            ahmadLog(`Socket identity: ${socketIdentity.identity} (WA_DYNAMIC_PAIR=1)`, 'info');
+            ahmadLog(`Dynamic pair: identity=${socketIdentity.identity === 'safari-pair' ? 'safari' : socketIdentity.identity} (${socketIdentity.reason})`, 'info');
+        } else {
+            ahmadLog(`Socket identity: ${resolveIdentity()} (WA_IDENTITY env: android/ubuntu/macos)`, 'info');
+        }
 
         const conn = makeWASocket({
             auth: {
@@ -1719,7 +1732,7 @@ async function ahmadPair(number, res = null) {
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
-            browser: getSocketBrowser(),   // ANDROID default (view-once khulti hai) — WA_IDENTITY=ubuntu se wapas Ubuntu Chrome. NOTE: identity badalne par har number ko EK BAAR dobara pair karna hoga — purani Ubuntu session nayi identity par nahi chalegi (WhatsApp session gira deta hai; v18.1/v22.2 ka tajarba). Pairing code ka Android par chalna unverified hai — pehle EK test number pair karo.
+            browser: socketIdentity.browser,   // ANDROID default (view-once khulti hai) — WA_IDENTITY=ubuntu se wapas Ubuntu Chrome. WA_DYNAMIC_PAIR=1 par sirf unregistered socket Safari tuple leti hai; genuinely paired hamesha Android. NOTE: identity badalne par har number ko EK BAAR dobara pair karna hoga — purani Ubuntu session nayi identity par nahi chalegi (WhatsApp session gira deta hai; v18.1/v22.2 ka tajarba).
             getMessage: async (key) => {
                 const msg = await ahmadStore.loadMessage(key.remoteJid, key.id);
                 // unknown message -> undefined (a fake placeholder text here was re-sent to chats on every retry = spam)
