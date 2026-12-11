@@ -12,6 +12,8 @@
 //   H) pair-dynamic-macos-ua (PAIRING CODE)  WA_DYNAMIC_PAIR=1 experiment: Safari-pair socket par MACOS UA; DEFAULT OFF
 //   I) pair-android-safari-display/-id       WA_ANDROID_SAFARI_DISPLAY=1 experiment: Android registration, pairing display
 //      (PAIRING CODE)                        'Safari (Mac OS)' + platform id '6' (WA_ANDROID_SAFARI_ID=1 se id '1'); DEFAULT OFF
+//   J) pair-android-safari-class/-display/-id WA_ANDROID_SAFARI_CLASS=1 experiment B3: Android tuple/UA, DeviceProps
+//      (PAIRING CODE)                        SAFARI + os 'Mac OS', display 'Safari (Mac OS)' + id '6'; DEFAULT OFF
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -110,7 +112,7 @@ const GROUPS = [
             "export const getCompanionPlatformId = (browser) => {\n    return getCompanionWebClientType(browser).toString();\n};",
             "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return '1'; } /* ahmad-patch:pair-spoof-id */\n    return id;\n};"
         ]],
-        doneIf: s => /ahmad-patch:pair-spoof-id/.test(s) || /ahmad-patch:pair-android-safari-id/.test(s),
+        doneIf: s => /ahmad-patch:pair-spoof-id/.test(s) || /ahmad-patch:pair-android-safari-id/.test(s) || /ahmad-patch:pair-android-safari-class-id/.test(s),
         skip: () => process.env.BAILEYS_PAIR_SPOOF_ID === '0'
     },
     {
@@ -153,7 +155,7 @@ const GROUPS = [
         ]],
         // safari-display marker bhi done mana jata hai: us expression ke andar
         // stock substring maujood hai, dobara replace karne se wo bigad jayega.
-        doneIf: s => /ahmad-patch:pair-display/.test(s) || /ahmad-patch:pair-android-safari-display/.test(s),
+        doneIf: s => /ahmad-patch:pair-display/.test(s) || /ahmad-patch:pair-android-safari-display/.test(s) || /ahmad-patch:pair-android-safari-class-display/.test(s),
         skip: () => process.env.BAILEYS_PAIR_DISPLAY === '0'
     },
     {
@@ -219,7 +221,7 @@ const GROUPS = [
             /content: (?:`\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`|browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? `\$\{browser\[0\]\} \(\$\{browser\[1\]\}\)` : `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`(?: \/\* ahmad-patch:pair-display \*\/)?)/,
             "content: browser[1].toLocaleLowerCase().includes('android') ? (process.env.WA_ANDROID_SAFARI_DISPLAY === '1' ? 'Safari (Mac OS)' : (process.env.BAILEYS_PAIR_DISPLAY === '0' ? `${browser[1]} (${browser[0]})` : `${browser[0]} (${browser[1]})`)) : `${browser[1]} (${browser[0]})` /* ahmad-patch:pair-android-safari-display */"
         ]],
-        doneIf: s => /ahmad-patch:pair-android-safari-display/.test(s),
+        doneIf: s => /ahmad-patch:pair-android-safari-display/.test(s) || /ahmad-patch:pair-android-safari-class-display/.test(s),
         skip: () => process.env.WA_ANDROID_SAFARI_DISPLAY !== '1'
     },
     {
@@ -237,8 +239,68 @@ const GROUPS = [
             /export const getCompanionPlatformId = \(browser\) => \{\n(?:    return getCompanionWebClientType\(browser\)\.toString\(\);\n|    const id = getCompanionWebClientType\(browser\)\.toString\(\);\n    if \(browser && browser\[1\] === 'Android' && id === '9'\) \{ return '1'; \}(?: \/\* ahmad-patch:pair-spoof-id \*\/)?\n    return id;\n)\};/,
             "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return process.env.WA_ANDROID_SAFARI_DISPLAY === '1' ? (process.env.WA_ANDROID_SAFARI_ID === '1' ? '1' : '6') : (process.env.BAILEYS_PAIR_SPOOF_ID === '0' ? id : '1'); } /* ahmad-patch:pair-android-safari-id */\n    return id;\n};"
         ]],
-        doneIf: s => /ahmad-patch:pair-android-safari-id/.test(s),
+        doneIf: s => /ahmad-patch:pair-android-safari-id/.test(s) || /ahmad-patch:pair-android-safari-class-id/.test(s),
         skip: () => process.env.WA_ANDROID_SAFARI_DISPLAY !== '1'
+    },
+    {
+        id: 'pair-android-safari-class', file: 'lib/Utils/validate-connection.js', legacy: false,
+        // B3 experiment (DEFAULT OFF, WA_ANDROID_SAFARI_CLASS=1): B1 sirf
+        // display/id badal kar live fail hua (516 -> 401; Linked Devices
+        // naam 'Android Chrome' hi raha = rendered naam DeviceProps se
+        // banta hai). Jawad MD rendered 'Safari (Mac OS)' + .vv chalta hai
+        // => DeviceProps platformType SAFARI (enum 5) + os 'Mac OS', lekin
+        // tuple ['Chrome','Android',''] wahi, is liye UA ANDROID/Android
+        // aur webInfo nahi (view-once bundle). Ye patch SIRF registration
+        // companion object ke os/platformType pin karta hai (Android tuple
+        // par hi); historySyncConfig/version/requireFullSync waise hi.
+        // LOGIN: DeviceProps login node mein jata hi nahi (sirf UA), is
+        // liye maujooda paired Android sessions par gate ON se kuch nahi
+        // badalta; asar sirf nayi registrations par hai. Runtime env
+        // check: patch reh bhi jaye to gate OFF par aaj wali exact
+        // presentation (os browser[0]='Chrome', ANDROID_PHONE) hi jayegi.
+        // pair-web-identity ke saath incompatible — dono ON mat karo.
+        edits: [
+            [
+                "        os: config.browser[0],",
+                "        os: (process.env.WA_ANDROID_SAFARI_CLASS === '1' && config.browser[1] === 'Android') ? 'Mac OS' : config.browser[0], /* ahmad-patch:pair-android-safari-class */"
+            ],
+            [
+                "        platformType: getPlatformType(config.browser[1]),",
+                "        platformType: (process.env.WA_ANDROID_SAFARI_CLASS === '1' && config.browser[1] === 'Android') ? proto.DeviceProps.PlatformType.SAFARI : getPlatformType(config.browser[1]), /* ahmad-patch:pair-android-safari-class */"
+            ]
+        ],
+        doneIf: s => /ahmad-patch:pair-android-safari-class(?!-)/.test(s),
+        skip: () => process.env.WA_ANDROID_SAFARI_CLASS !== '1' || process.env.BAILEYS_PAIR_WEB_IDENTITY === '1'
+    },
+    {
+        id: 'pair-android-safari-class-display', file: 'lib/Socket/socket.js', legacy: false,
+        // B3 ka display hissa: B3 gate AKELA poori presentation deta hai
+        // (B1 gate zaroori nahi). Android tuple par display
+        // 'Safari (Mac OS)' jab DISPLAY ya CLASS gate ON ho; dono OFF hon
+        // to aaj wala exact display ('Chrome (Android)', ya
+        // BAILEYS_PAIR_DISPLAY=0 ho to stock order). Non-Android tuple
+        // (dynamic Safari-pair samet) par stock display — no-op.
+        // Anchor stock / pair-display / B1 teeno shaklein qabool karta hai.
+        edits: [[
+            /content: (?:`\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`|browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? `\$\{browser\[0\]\} \(\$\{browser\[1\]\}\)` : `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`(?: \/\* ahmad-patch:pair-display \*\/)?|browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? \(process\.env\.WA_ANDROID_SAFARI_DISPLAY === '1' \? 'Safari \(Mac OS\)' : \(process\.env\.BAILEYS_PAIR_DISPLAY === '0' \? `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)` : `\$\{browser\[0\]\} \(\$\{browser\[1\]\}\)`\)\) : `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`(?: \/\* ahmad-patch:pair-android-safari-display \*\/)?)/,
+            "content: browser[1].toLocaleLowerCase().includes('android') ? ((process.env.WA_ANDROID_SAFARI_DISPLAY === '1' || process.env.WA_ANDROID_SAFARI_CLASS === '1') ? 'Safari (Mac OS)' : (process.env.BAILEYS_PAIR_DISPLAY === '0' ? `${browser[1]} (${browser[0]})` : `${browser[0]} (${browser[1]})`)) : `${browser[1]} (${browser[0]})` /* ahmad-patch:pair-android-safari-class-display */"
+        ]],
+        doneIf: s => /ahmad-patch:pair-android-safari-class-display/.test(s),
+        skip: () => process.env.WA_ANDROID_SAFARI_CLASS !== '1'
+    },
+    {
+        id: 'pair-android-safari-class-id', file: 'lib/Utils/companion-reg-client-utils.js', legacy: false,
+        // B3 ka platform-id hissa: Android tuple par id '6' (SAFARI) jab
+        // DISPLAY ya CLASS gate ON ho; WA_ANDROID_SAFARI_ID=1 se id '1'
+        // force. Dono gate OFF hon to aaj wala exact behavior ('1', ya
+        // BAILEYS_PAIR_SPOOF_ID=0 ho to stock id). Anchor stock /
+        // pair-spoof-id / B1 teeno shaklein qabool karta hai.
+        edits: [[
+            /export const getCompanionPlatformId = \(browser\) => \{\n(?:    return getCompanionWebClientType\(browser\)\.toString\(\);\n|    const id = getCompanionWebClientType\(browser\)\.toString\(\);\n    if \(browser && browser\[1\] === 'Android' && id === '9'\) \{ return '1'; \}(?: \/\* ahmad-patch:pair-spoof-id \*\/)?\n    return id;\n|    const id = getCompanionWebClientType\(browser\)\.toString\(\);\n    if \(browser && browser\[1\] === 'Android' && id === '9'\) \{ return process\.env\.WA_ANDROID_SAFARI_DISPLAY === '1' \? \(process\.env\.WA_ANDROID_SAFARI_ID === '1' \? '1' : '6'\) : \(process\.env\.BAILEYS_PAIR_SPOOF_ID === '0' \? id : '1'\); \}(?: \/\* ahmad-patch:pair-android-safari-id \*\/)?\n    return id;\n)\};/,
+            "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return (process.env.WA_ANDROID_SAFARI_DISPLAY === '1' || process.env.WA_ANDROID_SAFARI_CLASS === '1') ? (process.env.WA_ANDROID_SAFARI_ID === '1' ? '1' : '6') : (process.env.BAILEYS_PAIR_SPOOF_ID === '0' ? id : '1'); } /* ahmad-patch:pair-android-safari-class-id */\n    return id;\n};"
+        ]],
+        doneIf: s => /ahmad-patch:pair-android-safari-class-id/.test(s),
+        skip: () => process.env.WA_ANDROID_SAFARI_CLASS !== '1'
     },
     {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,

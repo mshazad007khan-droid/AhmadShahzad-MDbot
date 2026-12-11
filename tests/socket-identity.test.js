@@ -24,7 +24,7 @@ function stubBaileys() {
 function unStub() { Module._load = origLoad; }
 
 stubBaileys();
-const { getSocketBrowser, resolveIdentity, isDynamicPairEnabled, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation } = require('../lib/socket-identity');
+const { getSocketBrowser, resolveIdentity, isDynamicPairEnabled, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation, isAndroidSafariClassEnabled, androidSafariClassPresentation } = require('../lib/socket-identity');
 unStub();
 
 function withEnv(value, fn) {
@@ -212,6 +212,72 @@ test('android-safari patch groups sirf gate par chalte hain, runtime env check k
     .edits.map(([, to]) => to).join('\n');
   assert.match(idText, /WA_ANDROID_SAFARI_ID === '1' \? '1' : '6'/);
   assert.match(idText, /BAILEYS_PAIR_SPOOF_ID === '0'/, 'gate OFF par aaj wala id fallback');
+});
+
+
+test('android-safari-class B3 gate OFF = presentation null (aaj wala behavior)', () => {
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: undefined, WA_ANDROID_SAFARI_ID: undefined }, () => {
+    assert.equal(isAndroidSafariClassEnabled(), false);
+    assert.equal(androidSafariClassPresentation(), null);
+  });
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: '0', WA_ANDROID_SAFARI_ID: '1' }, () => {
+    assert.equal(isAndroidSafariClassEnabled(), false);
+    assert.equal(androidSafariClassPresentation(), null);
+  });
+});
+
+test('android-safari-class B3 gate ON = SAFARI class + Mac OS os + Safari display, id 6', () => {
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: '1', WA_ANDROID_SAFARI_ID: undefined, WA_ANDROID_SAFARI_DISPLAY: undefined }, () => {
+    assert.equal(isAndroidSafariClassEnabled(), true);
+    // B3 akela poori presentation deta hai — B1 gate zaroori nahi
+    assert.deepEqual(androidSafariClassPresentation(), {
+      display: 'Safari (Mac OS)',
+      platformId: '6',
+      devicePropsPlatformType: 'SAFARI',
+      devicePropsOs: 'Mac OS',
+    });
+  });
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: '1', WA_ANDROID_SAFARI_ID: '1' }, () => {
+    assert.equal(androidSafariClassPresentation().platformId, '1');
+  });
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: '1', WA_ANDROID_SAFARI_ID: 'bogus' }, () => {
+    assert.equal(androidSafariClassPresentation().platformId, '6');
+  });
+});
+
+test('android-safari-class patch groups sirf gate par chalte hain, runtime env check ke saath', () => {
+  const { GROUPS } = require('../scripts/patch-baileys');
+  for (const id of ['pair-android-safari-class', 'pair-android-safari-class-display', 'pair-android-safari-class-id']) {
+    const group = GROUPS.find((g) => g.id === id);
+    assert.ok(group, `${id} group maujood ho`);
+    withEnvs({ WA_ANDROID_SAFARI_CLASS: undefined, BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
+      assert.equal(group.skip(), true, `${id} gate OFF par skip`);
+    });
+    withEnvs({ WA_ANDROID_SAFARI_CLASS: '1', BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
+      assert.equal(group.skip(), false, `${id} gate ON par chale`);
+    });
+    const patchText = group.edits.map(([, to]) => to).join('\n');
+    assert.match(patchText, /process\.env\.WA_ANDROID_SAFARI_CLASS === '1'/, `${id} runtime check`);
+  }
+  // web-identity ke saath class group incompatible hai
+  const classGroup = GROUPS.find((g) => g.id === 'pair-android-safari-class');
+  withEnvs({ WA_ANDROID_SAFARI_CLASS: '1', BAILEYS_PAIR_WEB_IDENTITY: '1' }, () => {
+    assert.equal(classGroup.skip(), true);
+  });
+  const classText = classGroup.edits.map(([, to]) => to).join('\n');
+  assert.match(classText, /PlatformType\.SAFARI/);
+  assert.match(classText, /'Mac OS'/);
+  assert.match(classText, /config\.browser\[0\]/, 'gate OFF par aaj wala os fallback');
+  assert.match(classText, /getPlatformType\(config\.browser\[1\]\)/, 'gate OFF par aaj wala platformType fallback');
+  const displayText = GROUPS.find((g) => g.id === 'pair-android-safari-class-display')
+    .edits.map(([, to]) => to).join('\n');
+  assert.match(displayText, /'Safari \(Mac OS\)'/);
+  assert.match(displayText, /WA_ANDROID_SAFARI_DISPLAY === '1' \|\| process\.env\.WA_ANDROID_SAFARI_CLASS === '1'/, 'B1 ya B3 dono se display');
+  assert.match(displayText, /BAILEYS_PAIR_DISPLAY === '0'/, 'dono gate OFF par aaj wala display fallback');
+  const idText = GROUPS.find((g) => g.id === 'pair-android-safari-class-id')
+    .edits.map(([, to]) => to).join('\n');
+  assert.match(idText, /WA_ANDROID_SAFARI_ID === '1' \? '1' : '6'/);
+  assert.match(idText, /BAILEYS_PAIR_SPOOF_ID === '0'/, 'dono gate OFF par aaj wala id fallback');
 });
 
 test('asal rc14 package ke tuples stub se milte hain (jab resolvable ho)', (t) => {

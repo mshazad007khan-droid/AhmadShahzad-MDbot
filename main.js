@@ -54,7 +54,7 @@ const settingsStore = require('./lib/settings-store');   // shards.json bhi ab a
 const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
-const { resolveIdentity, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF); WA_ANDROID_SAFARI_DISPLAY=1 = Android registration + Safari pairing display experiment (default OFF)
+const { resolveIdentity, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation, isAndroidSafariClassEnabled, androidSafariClassPresentation } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF); WA_ANDROID_SAFARI_DISPLAY=1 = Android registration + Safari pairing display experiment B1 (default OFF); WA_ANDROID_SAFARI_CLASS=1 = B3: Android tuple/UA + DeviceProps SAFARI/'Mac OS' (default OFF)
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
 const DG = require('./lib/disk-guard');   // 2026-12-03: volume full (ENOSPC) — auto safai + report
@@ -1716,6 +1716,14 @@ async function ahmadPair(number, res = null) {
         if (socketIdentity.dynamic && isAndroidSafariDisplayEnabled()) {
             ahmadLog('⚠️ WA_DYNAMIC_PAIR aur WA_ANDROID_SAFARI_DISPLAY dono ON hain — unregistered pairing Safari registration se hogi (dynamic jeetega), Safari-display experiment is pairing par nahi lagega', 'warning');
         }
+        // B3 (WA_ANDROID_SAFARI_CLASS=1) par bhi dynamic unregistered par
+        // jeetti hai. B1+B3 ek saath hon to koi conflict nahi — B3
+        // presentation B1 ki superset hai (display/id wahi, class/os extra).
+        // Genuinely paired Android session par B3 ka login par koi asar
+        // nahi (DeviceProps login mein jata hi nahi, UA Android rehta hai).
+        if (socketIdentity.dynamic && isAndroidSafariClassEnabled()) {
+            ahmadLog('⚠️ WA_DYNAMIC_PAIR aur WA_ANDROID_SAFARI_CLASS dono ON hain — unregistered pairing Safari registration se hogi (dynamic jeetega), Safari-class experiment is pairing par nahi lagega', 'warning');
+        }
 
         const conn = makeWASocket({
             auth: {
@@ -2017,8 +2025,15 @@ async function ahmadPair(number, res = null) {
                 // foran haar — fail par saaf Urdu error, kabhi hang nahi.
                 // Android-Safari-display experiment diagnostic: pairing hello
                 // mein asal mein kya display/id ja raha hai, log mein saaf dikhe.
+                const safariClass = androidSafariClassPresentation();
                 const safariDisplay = androidSafariDisplayPresentation();
-                if (safariDisplay) {
+                if (safariClass) {
+                    if (socketIdentity.identity === 'safari-pair') {
+                        ahmadLog('Android-Safari-class: dynamic Safari registration chal rahi hai — class experiment is pairing par nahi lagega (display Safari (Mac OS), id 6, registration Safari class, UA MACOS)', 'info');
+                    } else {
+                        ahmadLog(`Android-Safari-class experiment B3: Android tuple/UA (webInfo nahi), DeviceProps platformType ${safariClass.devicePropsPlatformType}, os '${safariClass.devicePropsOs}', pairing display '${safariClass.display}', companion platform id '${safariClass.platformId}'`, 'info');
+                    }
+                } else if (safariDisplay) {
                     if (socketIdentity.identity === 'safari-pair') {
                         ahmadLog('Android-Safari-display: dynamic Safari registration chal rahi hai — display experiment is pairing par nahi lagega (display Safari (Mac OS), id 6, registration Safari class)', 'info');
                     } else {
