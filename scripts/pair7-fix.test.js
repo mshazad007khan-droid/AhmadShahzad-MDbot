@@ -173,12 +173,16 @@ ok('R2-7 release: ghalat IP par false, crash nahi', releaseIpSlot(ipMapWith([[A,
     ok('R2-10 release: aakhri number hatne par IP key bhi saaf', m.has(IP) === false);
 }
 
-// ================= R3: genuinely paired / restart marker / resumable (18 assertions) =================
-const registeredCreds = { registered: true };
+// ================= R3: genuinely paired / restart marker / resumable (22 assertions) =================
+// PAIR-STAGE (2026-12-11): mukammal pairing = registered + account dono.
+// Sirf registered (companion_finish hua, pair-success/account abhi nahi) bhi
+// adhoora hai — aisi creds se LOGIN primary identity ka login ban kar 401 khata hai.
+const registeredCreds = { registered: true, account: {}, me: { id: '923401571917:5@s.whatsapp.net' } };   // mukammal pairing
+const registeredOnly = { registered: true, me: { id: '923401571917@s.whatsapp.net' } };   // companion_finish hua, pair-success nahi aaya
 const accountOnly = { registered: false, account: {} };   // pair-success mila, registered abhi false
 const noAccount = { registered: false };
-const stringRegistered = { registered: 'true' };   // sakht === true, string nahi
-ok('R3-1 genuinely paired: registered===true', isGenuinelyPaired(registeredCreds, false) === true);
+const stringRegistered = { registered: 'true', account: {} };   // sakht === true, string nahi
+ok('R3-1 genuinely paired: registered+account', isGenuinelyPaired(registeredCreds, false) === true);
 ok('R3-2 NOT paired: registered false, kabhi open nahi', isGenuinelyPaired(noAccount, false) === false);
 ok('R3-3 NOT paired: account-only, kabhi open nahi (asal bug)', isGenuinelyPaired(accountOnly, false) === false);
 ok('R3-4 genuinely paired: account-only + kabhi open hua', isGenuinelyPaired(accountOnly, true) === true);
@@ -192,9 +196,13 @@ ok('R3-11 marker: TTL + 1s purana marker stale', isPairRestartPending(T0 - PAIR_
 ok('R3-12 resumable: account-only + taaza 515 marker (restart mehfooz)', isResumableCreds(accountOnly, false, T0 - 60 * 1000, T0) === true);
 ok('R3-13 NOT resumable: account-only + 6 min purana marker (asal bug — fresh pairing hogi)', isResumableCreds(accountOnly, false, T0 - 6 * 60 * 1000, T0) === false);
 ok('R3-14 NOT resumable: account-only + koi marker nahi', isResumableCreds(accountOnly, false, 0, T0) === false);
-ok('R3-15 resumable: registered + koi marker nahi (genuine reconnect mehfooz)', isResumableCreds(registeredCreds, false, 0, T0) === true);
+ok('R3-15 resumable: registered+account + koi marker nahi (genuine reconnect mehfooz)', isResumableCreds(registeredCreds, false, 0, T0) === true);
 ok('R3-16 resumable: account-only + kabhi open hua + koi marker nahi', isResumableCreds(accountOnly, true, 0, T0) === true);
 ok('R3-17 NOT resumable: creds null', isResumableCreds(null, false, T0 - 1000, T0) === false);
 ok('R3-18 NOT resumable: account nahi + taaza marker (marker sirf account-only ko bachata hai)', isResumableCreds(noAccount, false, T0 - 1000, T0) === false);
+ok('R3-19 NOT paired: registered-only, kabhi open nahi (PAIR-STAGE asal bug)', isGenuinelyPaired(registeredOnly, false) === false);
+ok('R3-20 NOT resumable: registered-only + koi marker nahi (fresh pairing hogi)', isResumableCreds(registeredOnly, false, 0, T0) === false);
+ok('R3-21 NOT resumable: registered-only + taaza marker (marker account ke baghair nahi bachata)', isResumableCreds(registeredOnly, false, T0 - 1000, T0) === false);
+ok('R3-22 genuinely paired: registered-only + kabhi open hua', isGenuinelyPaired(registeredOnly, true) === true);
 
-console.log(`\nPAIR7: ${passed}/44 assertions passed`);
+console.log(`\nPAIR7: ${passed}/48 assertions passed`);

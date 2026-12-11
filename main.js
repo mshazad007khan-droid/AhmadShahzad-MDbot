@@ -1047,13 +1047,15 @@ function setupAutoRestart(socket, number) {
             // failure record karo taake agle code ke saath user ko wajah batayi ja sake;
             // session files rehne do taake retry wahi creds se ho sake.
             // PAIR2 FIX: wasPaired sirf tab jab session waqai link hua ho —
-            // registered===true ya kabhi 'open' hua ho. Sirf `account` (pair-success
-            // dekha, registered abhi false, kabhi open nahi hua) logout NAHI hai:
-            // server ne is identity ko 401 se giraya hai, is liye isay "paired"
-            // maan kar dobara login karna har baar 401 dega. Neeche account-only
+            // registered+account dono, ya kabhi 'open' hua ho. Sirf `account`
+            // (pair-success dekha, registered abhi false, kabhi open nahi hua)
+            // ya sirf `registered` (companion_finish hua, pair-success/account
+            // abhi nahi aaya — PAIR-STAGE 2026-12-11) logout NAHI hai: server ne
+            // is adhoori identity ko 401 se giraya hai, is liye isay "paired"
+            // maan kar dobara login karna har baar 401 dega. Neeche adhoori
             // state ko quarantine + Mongo se saaf karo taake agla /code fresh ho.
             const _pc = socket.authState && socket.authState.creds;
-            const wasPaired = (_pc && _pc.registered === true) || lastOpenAt.has(sanitizedNumber);
+            const wasPaired = (_pc && _pc.registered === true && _pc.account) || lastOpenAt.has(sanitizedNumber);
             if (!wasPaired) {
                 { const t = reconnectTimers.get(sanitizedNumber); if (t) { clearTimeout(t); reconnectTimers.delete(sanitizedNumber); } }
                 blockedUntil.delete(sanitizedNumber);
@@ -1070,14 +1072,14 @@ function setupAutoRestart(socket, number) {
                 }
                 recordPairFailure(sanitizedNumber);   // PAIR3-C: tez-retry antispam guard ke liye gino
                 ahmadLog(`Pairing 401 for ${sanitizedNumber}: WhatsApp ne pairing ke doran socket band kiya — code bhi mar gaya (user ne logout NAHI kiya, session delete NAHI hui). Dobara fresh code lo.`, 'error');
-                // PAIR2 FIX: account-only (pair-success mila, registered false,
-                // kabhi open nahi hua) + server 401 = ye identity server par
-                // poori nahi hui. Mongo mein ye record `account` ki wajah se
+                // PAIR2 FIX: adhoori pairing state (account-only ya
+                // registered-only, kabhi open nahi hua) + server 401 = ye
+                // identity server par poori nahi hui. Mongo mein ye record
                 // "paired" mana jata aur har retry dobara LOGIN bhej kar 401
-                // khata; local dir bhi quarantine se bach jata (wahi `account`
-                // check). Is liye Mongo record hatao aur local dir side par
-                // rakho (rename, delete nahi) — agla /code fresh pairing karega.
-                if (_pc && _pc.account && !_pc.registered) {
+                // khata; local dir bhi quarantine se bach jata. Is liye Mongo
+                // record hatao aur local dir side par rakho (rename, delete
+                // nahi) — agla /code fresh pairing karega.
+                if (_pc && ((_pc.account && !_pc.registered) || (_pc.registered && !_pc.account))) {
                     await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
                     const q401 = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
                     if (q401.quarantined) ahmadLog(`Session ${sanitizedNumber}: 401 wali adhoori (account-only) auth state side par rakhi (${path.basename(q401.dest)}) — agla code fresh pairing se aayega`, 'warning');
@@ -1778,15 +1780,44 @@ async function ahmadPair(number, res = null) {
                         // (isNumberAlreadyConnected usay "connected" samajhta hai, watchdog chhedta nahi), aur jab
                         // TCP marta hai tab tak WhatsApp pairing cancel kar chuka hota = login par 401, user ko
                         // dobara pair karna parta. Ab: 6s mein open/close na ho to khud wahi restart karo.
+                        // PAIR-STAGE FIX (2026-12-11, 923401571917): ye timer pehli paired save par lagta hai,
+                        // aur pairing-code flow mein pehli paired save companion_finish par hoti hai
+                        // (registered=true) — pair-success (account + device wala me.id) us ke BAAD aata hai.
+                        // Server pair-success mein 6s se zyada lagaye to purana kick usi socket ko maar deta
+                        // tha jis par pair-success aana tha; phir login device-less creds se ja kar 401 khata
+                        // tha aur verify loop usi adhoori creds ko 3 baar retry kar ke quarantine kar deta tha.
+                        // Ab: account (pair-success) aane tak kick nahi — har 5s dobara check, kul 90s tak.
+                        // Account aa jaye magar 515/open 6s mein na aaye to purana restart. 90s mein
+                        // pair-success hi na aaye to pairing server par adhoori hai: login bhejna 401 dega,
+                        // is liye socket gira kar adhoori state side par rakho (rename, delete nahi) taake
+                        // agla /code fresh pairing kare — keeper bhi dobara nahi uthayega (dir rename +
+                        // Mongo row delete = knownNumbers se bahar, bin bulaya code nahi banega).
                         try {
                             const pairedAt = Date.now();
                             if (!global.__justPaired) global.__justPaired = new Map();
                             global.__justPaired.set(sanitizedNumber, pairedAt);
-                            setTimeout(async () => {
+                            let accountAt = (conn.authState && conn.authState.creds && conn.authState.creds.account) ? pairedAt : 0;
+                            const kickCheck = async () => {
                                 try {
                                     if (activeSockets.get(sanitizedNumber) !== conn) return;          // 515 aa chuka / naya socket
                                     if ((lastOpenAt.get(sanitizedNumber) || 0) >= pairedAt) return;   // open ho chuka
                                     if (reconnectTimers.has(sanitizedNumber)) return;
+                                    const _kc = conn.authState && conn.authState.creds;
+                                    if (!(_kc && _kc.account)) {
+                                        if (Date.now() - pairedAt < 90000) { setTimeout(kickCheck, 5000); return; }   // pair-success ka intezar
+                                        ahmadLog(`⚠️ ${sanitizedNumber}: pair-success 90s mein nahi aaya — pairing server par adhoori reh gayi, login nahi bhej raha (401 aata). Dobara fresh code lo.`, 'error');
+                                        try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(5000)]); } catch (_) {}
+                                        knownPaired.delete(sanitizedNumber);
+                                        if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];
+                                        pairCodeCooldown.delete(sanitizedNumber);
+                                        recordPairFailure(sanitizedNumber);
+                                        dropSocket(sanitizedNumber, conn);
+                                        await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
+                                        const qCap = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
+                                        if (qCap.quarantined) ahmadLog(`Session ${sanitizedNumber}: adhoori pairing auth state side par rakhi (${path.basename(qCap.dest)}) — agla code fresh pairing se aayega`, 'warning');
+                                        return;
+                                    }
+                                    if (!accountAt) { accountAt = Date.now(); setTimeout(kickCheck, 6000); return; }   // pair-success abhi aaya — 515 ko 6s do
                                     ahmadLog(`🔁 ${sanitizedNumber}: pair-success ke baad WhatsApp ka restart (515) nahi aaya — khud dobara login kar raha hu`, 'warning');
                                     try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(5000)]); } catch (_) {}
                                     if (typeof flushAuthPending === 'function') { try { await flushAuthPending(); } catch (_) {} }
@@ -1795,7 +1826,8 @@ async function ahmadPair(number, res = null) {
                                     dropSocket(sanitizedNumber, conn);
                                     scheduleReconnect(sanitizedNumber, 1500, 'post-pair restart (515 nahi aaya)');
                                 } catch (e) { ahmadLog(`post-pair restart ${sanitizedNumber}: ${e.message}`, 'warning'); }
-                            }, 6000);
+                            };
+                            setTimeout(kickCheck, 6000);
                         } catch (_) {}
                     } else if (!credsTimers.has(sanitizedNumber)) {
                         credsTimers.set(sanitizedNumber, setTimeout(() => { credsTimers.delete(sanitizedNumber); flushCredsToDb(sanitizedNumber); }, 4000));
@@ -2064,7 +2096,7 @@ async function ahmadPair(number, res = null) {
                 if (reason === DisconnectReason.loggedOut) {
                     // PAIR-401: pairing socket par 401 aaye to "Session logged out." gumrah karta hai —
                     // user ne logout nahi kiya, pairing socket reject hua (asal wajah setupAutoRestart log karta hai).
-                    const wasPaired = (conn.authState && conn.authState.creds && conn.authState.creds.registered === true) || lastOpenAt.has(sanitizedNumber);
+                    const wasPaired = (conn.authState && conn.authState.creds && conn.authState.creds.registered === true && conn.authState.creds.account) || lastOpenAt.has(sanitizedNumber);
                     ahmadLog(wasPaired ? `401 aaya (logout jaisa) — verify ho raha hai, session abhi delete nahi hui.` : `Pairing socket closed (401) — code mar gaya, dobara fresh code lo.`, wasPaired ? 'warning' : 'error');
                 }
             }
@@ -3156,7 +3188,12 @@ function localRegisteredNumbers() {
             if (!m) continue;
             try {
                 const creds = JSON.parse(fs.readFileSync(path.join(base, dir, 'creds.json'), 'utf8'));
-                if (isPairedCreds(creds)) out.push(m[1]);
+                // PAIR-STAGE FIX (2026-12-11): sirf mukammal pairing (registered
+                // + account) keeper ke liye "known" hai. Adhoori creds
+                // (registered-only / account-only) known maan kar keeper
+                // ahmadPair bulata tha, jo fresh pairing mein bin bulaya code
+                // bana deta tha. Adhoori state agle /code par fresh hogi.
+                if (creds && creds.registered === true && creds.account) out.push(m[1]);
             } catch (_) { /* unreadable session */ }
         }
     } catch (_) {}
