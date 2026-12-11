@@ -54,7 +54,7 @@ const settingsStore = require('./lib/settings-store');   // shards.json bhi ab a
 const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
-const { resolveIdentity, selectSocketIdentity } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF)
+const { resolveIdentity, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF); WA_ANDROID_SAFARI_DISPLAY=1 = Android registration + Safari pairing display experiment (default OFF)
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
 const DG = require('./lib/disk-guard');   // 2026-12-03: volume full (ENOSPC) — auto safai + report
@@ -1710,6 +1710,12 @@ async function ahmadPair(number, res = null) {
         } else {
             ahmadLog(`Socket identity: ${resolveIdentity()} (WA_IDENTITY env: android/ubuntu/macos)`, 'info');
         }
+        // Dono experiments ek saath ON hon to unregistered socket par dynamic
+        // (Safari REGISTRATION) jeetti hai; Android-Safari-display sirf
+        // Android pairing hello par lagta hai, Safari tuple par no-op hai.
+        if (socketIdentity.dynamic && isAndroidSafariDisplayEnabled()) {
+            ahmadLog('⚠️ WA_DYNAMIC_PAIR aur WA_ANDROID_SAFARI_DISPLAY dono ON hain — unregistered pairing Safari registration se hogi (dynamic jeetega), Safari-display experiment is pairing par nahi lagega', 'warning');
+        }
 
         const conn = makeWASocket({
             auth: {
@@ -2009,6 +2015,16 @@ async function ahmadPair(number, res = null) {
                 // 45s mein haar chuke hote hain). Ab: poori koshish ki deadline
                 // (default 40s), har attempt ka timeout, aur mara hua socket dekh kar
                 // foran haar — fail par saaf Urdu error, kabhi hang nahi.
+                // Android-Safari-display experiment diagnostic: pairing hello
+                // mein asal mein kya display/id ja raha hai, log mein saaf dikhe.
+                const safariDisplay = androidSafariDisplayPresentation();
+                if (safariDisplay) {
+                    if (socketIdentity.identity === 'safari-pair') {
+                        ahmadLog('Android-Safari-display: dynamic Safari registration chal rahi hai — display experiment is pairing par nahi lagega (display Safari (Mac OS), id 6, registration Safari class)', 'info');
+                    } else {
+                        ahmadLog(`Android-Safari-display experiment: Android registration, pairing display '${safariDisplay.display}', companion platform id '${safariDisplay.platformId}'`, 'info');
+                    }
+                }
                 const got = await requestPairingCodeWithDeadline(conn, sanitizedNumber, {
                     log: ahmadLog, activeSockets, customCode: buildCustomPairCode,
                 });

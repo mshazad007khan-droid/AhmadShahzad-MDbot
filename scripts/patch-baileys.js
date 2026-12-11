@@ -10,6 +10,8 @@
 //   F) pair-ua-device     (PAIRING CODE)     Android UA device 'Android' (stock hamesha 'Desktop' bhejta hai)
 //   G) mex-nonjson        (CHANNELS)         mex.js: bare JSON.parse non-JSON server jawab par crash karta hai -> clear error + payload preview
 //   H) pair-dynamic-macos-ua (PAIRING CODE)  WA_DYNAMIC_PAIR=1 experiment: Safari-pair socket par MACOS UA; DEFAULT OFF
+//   I) pair-android-safari-display/-id       WA_ANDROID_SAFARI_DISPLAY=1 experiment: Android registration, pairing display
+//      (PAIRING CODE)                        'Safari (Mac OS)' + platform id '6' (WA_ANDROID_SAFARI_ID=1 se id '1'); DEFAULT OFF
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -108,7 +110,7 @@ const GROUPS = [
             "export const getCompanionPlatformId = (browser) => {\n    return getCompanionWebClientType(browser).toString();\n};",
             "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return '1'; } /* ahmad-patch:pair-spoof-id */\n    return id;\n};"
         ]],
-        doneIf: s => /ahmad-patch:pair-spoof-id/.test(s),
+        doneIf: s => /ahmad-patch:pair-spoof-id/.test(s) || /ahmad-patch:pair-android-safari-id/.test(s),
         skip: () => process.env.BAILEYS_PAIR_SPOOF_ID === '0'
     },
     {
@@ -149,7 +151,9 @@ const GROUPS = [
             "                            content: `${browser[1]} (${browser[0]})`",
             "                            content: browser[1].toLocaleLowerCase().includes('android') ? `${browser[0]} (${browser[1]})` : `${browser[1]} (${browser[0]})` /* ahmad-patch:pair-display */"
         ]],
-        doneIf: s => /ahmad-patch:pair-display/.test(s),
+        // safari-display marker bhi done mana jata hai: us expression ke andar
+        // stock substring maujood hai, dobara replace karne se wo bigad jayega.
+        doneIf: s => /ahmad-patch:pair-display/.test(s) || /ahmad-patch:pair-android-safari-display/.test(s),
         skip: () => process.env.BAILEYS_PAIR_DISPLAY === '0'
     },
     {
@@ -196,6 +200,45 @@ const GROUPS = [
         ],
         doneIf: s => /ahmad-patch:pair-dynamic-macos-ua/.test(s),
         skip: () => process.env.WA_DYNAMIC_PAIR !== '1' || process.env.BAILEYS_PAIR_WEB_IDENTITY === '1'
+    },
+    {
+        id: 'pair-android-safari-display', file: 'lib/Socket/socket.js', legacy: false,
+        // Android-Safari-display experiment (DEFAULT OFF, WA_ANDROID_SAFARI_DISPLAY=1):
+        // registration poori Android rehti hai (view-once phone-class), sirf
+        // pairing hello ka companion display 'Chrome (Android)' ki jagah
+        // 'Safari (Mac OS)' jata hai. Hypothesis: Android-class registration
+        // + Safari display presentation pairing gate ko zyada numbers par
+        // pass karti hai ("Jawad MD" observation: display Safari/macOS,
+        // pairing bhi, .vv bhi). Runtime env check hai — patch node_modules
+        // mein reh bhi jaye to gate OFF par aaj wali exact presentation
+        // ('Chrome (Android)', ya BAILEYS_PAIR_DISPLAY=0 ho to stock order)
+        // hi jayegi. Non-Android tuple (dynamic Safari-pair samet) par
+        // stock display hi rehta hai — wahan ye no-op hai.
+        // Anchor stock aur pair-display-patched dono shaklein qabool karta hai.
+        edits: [[
+            /content: (?:`\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`|browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? `\$\{browser\[0\]\} \(\$\{browser\[1\]\}\)` : `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`(?: \/\* ahmad-patch:pair-display \*\/)?)/,
+            "content: browser[1].toLocaleLowerCase().includes('android') ? (process.env.WA_ANDROID_SAFARI_DISPLAY === '1' ? 'Safari (Mac OS)' : (process.env.BAILEYS_PAIR_DISPLAY === '0' ? `${browser[1]} (${browser[0]})` : `${browser[0]} (${browser[1]})`)) : `${browser[1]} (${browser[0]})` /* ahmad-patch:pair-android-safari-display */"
+        ]],
+        doneIf: s => /ahmad-patch:pair-android-safari-display/.test(s),
+        skip: () => process.env.WA_ANDROID_SAFARI_DISPLAY !== '1'
+    },
+    {
+        id: 'pair-android-safari-id', file: 'lib/Utils/companion-reg-client-utils.js', legacy: false,
+        // Upar wale experiment ka platform-id hissa: Android tuple par stock
+        // id '9' ki jagah aaj pair-spoof-id se '1' jata hai. Experiment ON ho
+        // to id display ke saath consistent '6' (SAFARI) jata hai;
+        // WA_ANDROID_SAFARI_ID=1 se id '1' (CHROME) force kar sakte ho —
+        // dono variants test ke liye document kiye gaye hain, default '6'.
+        // Runtime env check: gate OFF par aaj wala exact behavior ('1', ya
+        // BAILEYS_PAIR_SPOOF_ID=0 ho to stock id) hi rahega, patch reh bhi
+        // jaye to. Anchor stock aur pair-spoof-id-patched dono shaklein
+        // qabool karta hai.
+        edits: [[
+            /export const getCompanionPlatformId = \(browser\) => \{\n(?:    return getCompanionWebClientType\(browser\)\.toString\(\);\n|    const id = getCompanionWebClientType\(browser\)\.toString\(\);\n    if \(browser && browser\[1\] === 'Android' && id === '9'\) \{ return '1'; \}(?: \/\* ahmad-patch:pair-spoof-id \*\/)?\n    return id;\n)\};/,
+            "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return process.env.WA_ANDROID_SAFARI_DISPLAY === '1' ? (process.env.WA_ANDROID_SAFARI_ID === '1' ? '1' : '6') : (process.env.BAILEYS_PAIR_SPOOF_ID === '0' ? id : '1'); } /* ahmad-patch:pair-android-safari-id */\n    return id;\n};"
+        ]],
+        doneIf: s => /ahmad-patch:pair-android-safari-id/.test(s),
+        skip: () => process.env.WA_ANDROID_SAFARI_DISPLAY !== '1'
     },
     {
         id: 'chat-theme-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,

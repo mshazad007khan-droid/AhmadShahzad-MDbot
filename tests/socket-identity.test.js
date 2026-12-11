@@ -24,7 +24,7 @@ function stubBaileys() {
 function unStub() { Module._load = origLoad; }
 
 stubBaileys();
-const { getSocketBrowser, resolveIdentity, isDynamicPairEnabled, selectSocketIdentity } = require('../lib/socket-identity');
+const { getSocketBrowser, resolveIdentity, isDynamicPairEnabled, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation } = require('../lib/socket-identity');
 unStub();
 
 function withEnv(value, fn) {
@@ -154,6 +154,64 @@ test('MACOS UA patch group sirf dynamic gate par chalta hai', () => {
   assert.match(patchText, /14\.4\.1/);
   assert.match(patchText, /23E224/);
   assert.match(patchText, /process\.env\.WA_DYNAMIC_PAIR === '1'/);
+});
+
+test('android-safari-display gate OFF = presentation null (aaj wala behavior)', () => {
+  withEnvs({ WA_ANDROID_SAFARI_DISPLAY: undefined, WA_ANDROID_SAFARI_ID: undefined }, () => {
+    assert.equal(isAndroidSafariDisplayEnabled(), false);
+    assert.equal(androidSafariDisplayPresentation(), null);
+  });
+  withEnvs({ WA_ANDROID_SAFARI_DISPLAY: '0', WA_ANDROID_SAFARI_ID: '1' }, () => {
+    assert.equal(isAndroidSafariDisplayEnabled(), false);
+    assert.equal(androidSafariDisplayPresentation(), null);
+  });
+});
+
+test('android-safari-display gate ON = Safari display, default id 6 (display-consistent)', () => {
+  withEnvs({ WA_ANDROID_SAFARI_DISPLAY: '1', WA_ANDROID_SAFARI_ID: undefined }, () => {
+    assert.equal(isAndroidSafariDisplayEnabled(), true);
+    assert.deepEqual(androidSafariDisplayPresentation(), {
+      display: 'Safari (Mac OS)',
+      platformId: '6',
+    });
+  });
+});
+
+test('WA_ANDROID_SAFARI_ID=1 = id 1 force; bogus value = default 6', () => {
+  withEnvs({ WA_ANDROID_SAFARI_DISPLAY: '1', WA_ANDROID_SAFARI_ID: '1' }, () => {
+    assert.deepEqual(androidSafariDisplayPresentation(), {
+      display: 'Safari (Mac OS)',
+      platformId: '1',
+    });
+  });
+  withEnvs({ WA_ANDROID_SAFARI_DISPLAY: '1', WA_ANDROID_SAFARI_ID: 'bogus' }, () => {
+    assert.equal(androidSafariDisplayPresentation().platformId, '6');
+  });
+});
+
+test('android-safari patch groups sirf gate par chalte hain, runtime env check ke saath', () => {
+  const { GROUPS } = require('../scripts/patch-baileys');
+  for (const id of ['pair-android-safari-display', 'pair-android-safari-id']) {
+    const group = GROUPS.find((g) => g.id === id);
+    assert.ok(group, `${id} group maujood ho`);
+    withEnvs({ WA_ANDROID_SAFARI_DISPLAY: undefined }, () => {
+      assert.equal(group.skip(), true, `${id} gate OFF par skip`);
+    });
+    withEnvs({ WA_ANDROID_SAFARI_DISPLAY: '1' }, () => {
+      assert.equal(group.skip(), false, `${id} gate ON par chale`);
+    });
+    const patchText = group.edits.map(([, to]) => to).join('\n');
+    // Runtime check: patch reh bhi jaye to gate OFF par purana behavior
+    assert.match(patchText, /process\.env\.WA_ANDROID_SAFARI_DISPLAY === '1'/);
+  }
+  const displayText = GROUPS.find((g) => g.id === 'pair-android-safari-display')
+    .edits.map(([, to]) => to).join('\n');
+  assert.match(displayText, /'Safari \(Mac OS\)'/);
+  assert.match(displayText, /BAILEYS_PAIR_DISPLAY === '0'/, 'gate OFF par aaj wala display fallback');
+  const idText = GROUPS.find((g) => g.id === 'pair-android-safari-id')
+    .edits.map(([, to]) => to).join('\n');
+  assert.match(idText, /WA_ANDROID_SAFARI_ID === '1' \? '1' : '6'/);
+  assert.match(idText, /BAILEYS_PAIR_SPOOF_ID === '0'/, 'gate OFF par aaj wala id fallback');
 });
 
 test('asal rc14 package ke tuples stub se milte hain (jab resolvable ho)', (t) => {
