@@ -22,7 +22,7 @@ module.exports = {
     OWNER_NUMBERS: ["923264931117"],   // sirf yehi owner (env se badalna band)
 
     DEFAULT_COUNTRY_CODE: process.env.DEFAULT_COUNTRY_CODE || "92",
-    FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029VbECaFY3GJOpTccc5c0c",
+    FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029VbERUbuDzgTD9suSvE3h",
     FORCE_CHANNEL_2: "https://whatsapp.com/channel/0029VbCx2Sb5q08a3fe3KZ42",
     BOT_NAME: process.env.BOT_NAME || "𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃",
     OWNER_NAME: process.env.OWNER_NAME || "᯽𓆩͛ꜛ𝜦𝑯𝑴𝜦𝑫𝑺𝑯𝜦𝑯𝒁𝜦𝑫ꜛ𓆪᯽",
@@ -70,7 +70,7 @@ module.exports = {
     CONNECT_VIDEO: process.env.CONNECT_VIDEO || require("path").join(__dirname, "data", "assets", "connect.mp4"),
     IMAGE_PATH: process.env.IMAGE_PATH || require("path").join(__dirname, "data", "assets", "banner.jpg"),
     OWNER_IMAGE_PATH: process.env.OWNER_IMAGE_PATH || require("path").join(__dirname, "data", "assets", "owner.jpg"),
-    CHANNEL_LINK: "https://whatsapp.com/channel/0029VbECaFY3GJOpTccc5c0c",
+    CHANNEL_LINK: "https://whatsapp.com/channel/0029VbERUbuDzgTD9suSvE3h",
 
     // ===========================================================
     // 8. EXTERNAL API (Optionnel)

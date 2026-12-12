@@ -301,6 +301,7 @@ function newsletterInviteCode(value) {
 }
 
 const channelStore = require('./lib/channels-store');
+const nlResolve = require('./lib/nlresolve');   // v27: channel JID non-JSON jawab se bhi nikal leta hai
 
 // 2026-12-03: socket sach mein khula hai ya nahi (close handler ke 8s wait ke doran activeSockets mein murda socket
 // "connected" dikhta tha aur channel follow 'Connection Closed' ke 3-3 warning deta tha).
@@ -344,14 +345,14 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             let jid = global.__chJidCache.get(inviteCode);
             if (!jid && metaFailSkip('invite:' + inviteCode)) continue;
             if (!jid) {
-                const metadata = await socket.newsletterMetadata('invite', inviteCode);
-                jid = metadata && (metadata.id || metadata.jid);
+                jid = nlResolve.peek(inviteCode);
+                if (!jid) { const r = await nlResolve.resolveInvite(socket, inviteCode); jid = r && r.jid; }
                 if (jid) global.__chJidCache.set(inviteCode, jid);
             }
             if (jid && String(jid).endsWith('@newsletter')) allJids.add(jid);
         } catch (error) {
             if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
-            metaFailNote('invite:' + inviteCode, /Unexpected token|is not valid JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for ${link} — skipping, retry in 1h` : `Metadata fetch failed for ${link}: ${error.message}`);
+            metaFailNote('invite:' + inviteCode, /Unexpected token|is not valid JSON|non-JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for ${link} — skipping, retry in 1h` : `Metadata fetch failed for ${link}: ${error.message}`);
         }
     }
 
@@ -359,15 +360,15 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
         if (ch.jid && String(ch.jid).endsWith('@newsletter')) { allJids.add(ch.jid); continue; }
         if (metaFailSkip('panel:' + ch.code)) continue;
         try {
-            const metadata = await socket.newsletterMetadata('invite', ch.code);
-            const jid = metadata && (metadata.id || metadata.jid);
+            const r = await nlResolve.resolveInvite(socket, ch.code);
+            const jid = r && r.jid;
             if (jid && String(jid).endsWith('@newsletter')) {
                 allJids.add(jid);
-                channelStore.update(ch.code, { jid, name: (metadata.name || metadata.thread_metadata?.name?.text || ch.name || null) }).catch(() => {});
+                channelStore.update(ch.code, { jid, name: (r.name || ch.name || null) }).catch(() => {});
             }
         } catch (error) {
             if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
-            metaFailNote('panel:' + ch.code, /Unexpected token|is not valid JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for panel channel ${ch.code} — skipping, retry in 1h` : `Metadata fetch failed for panel channel ${ch.code}: ${error.message}`);
+            metaFailNote('panel:' + ch.code, /Unexpected token|is not valid JSON|non-JSON/i.test(error.message) ? `Channel metadata unavailable (server returned non-JSON result) for panel channel ${ch.code} — skipping, retry in 1h` : `Metadata fetch failed for panel channel ${ch.code}: ${error.message}`);
         }
     }
 
@@ -401,6 +402,12 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
                 continue;
             }
             if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hua (baqi channels agli baar) — ${error.message}`, 'info'); return; }
+            // v27: WhatsApp kabhi follow ka jawab bhi non-JSON bhejta hai (action ho jata hai, sirf jawab parse nahi hota) — warning nahi, 10-min check dobara dekh lega
+            if (/non-JSON|Unexpected token|is not valid JSON/i.test(String(error && error.message))) {
+                autoFollowedChannels.add(followKey);
+                try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
+                continue;
+            }
             ahmadLog(`Auto-follow failed for ${jid}: ${error.message}`, 'warning');
         }
     }
@@ -2861,7 +2868,8 @@ const groupInviteCode = (s) => { const m = String(s || '').trim().match(/^https?
 async function autoJoinPanelGroups(socket, number, force = false) {
     const list = await groupStore.list();
     global.__panelGroupJids = global.__panelGroupJids || new Set();
-    for (const g of list) if (g.jid) global.__panelGroupJids.add(g.jid);      // gcauto in groups mein react karega
+    // v27: sirf TICK (react) wale groups mein react hoga; baaki mein user sirf join hoga
+    for (const g of list) if (g.jid) { if (g.react !== false) global.__panelGroupJids.add(g.jid); else global.__panelGroupJids.delete(g.jid); }
     for (const g of list) {
         const key = `${number}:${g.code}`;
         if (!force && joinedGroups.has(key)) continue;
@@ -2872,7 +2880,7 @@ async function autoJoinPanelGroups(socket, number, force = false) {
             const gid = await socket.groupAcceptInvite(g.code);
             joinedGroups.add(key);
             if (gid && typeof gid === 'string') {
-                global.__panelGroupJids.add(gid);
+                if (g.react !== false) global.__panelGroupJids.add(gid);
                 if (!g.jid) groupStore.update(g.code, { jid: gid }).catch(() => {});
             }
             ahmadLog(`${force ? 'Re-joined' : 'Joined'} panel group ${g.name || g.code} (${maskNumber(number)})`, 'success');
@@ -2907,7 +2915,10 @@ async function applyGroupsToAll() {
 }
 router.get('/api/panel/groups', requirePanelAuth, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ groups: await groupStore.list(), connectedNumbers: connectedNumbers().length, job: groupJob });
+    const _gl = await groupStore.list();
+    const _nums = connectedNumbers();
+    const groups = _gl.map(g => ({ ...g, joined: _nums.filter(n => joinedGroups.has(`${n}:${g.code}`)).length }));
+    res.json({ groups, connectedNumbers: _nums.length, job: groupJob });
 });
 router.post('/api/panel/groups', requirePanelAuth, async (req, res) => {
     const code = groupInviteCode(req.body && req.body.link);
@@ -2919,8 +2930,10 @@ router.post('/api/panel/groups', requirePanelAuth, async (req, res) => {
         try { const info = await anySock.groupGetInviteInfo(code); jid = info && info.id || null; name = info && info.subject || null; }
         catch (e) { return res.status(400).json({ error: 'Group link kaam nahi kar raha (expire/revoked?): ' + e.message }); }
     }
-    await groupStore.add({ code, link: `https://chat.whatsapp.com/${code}`, jid, name });
-    res.json({ ok: true, name, applying: await applyGroupsToAll(), connectedNumbers: connectedNumbers().length });
+    const react = !!(req.body && (req.body.react === true || req.body.react === 'true' || req.body.react === 1));   // tick mark
+    await groupStore.add({ code, link: `https://chat.whatsapp.com/${code}`, jid, name, react });
+    if (jid) { global.__panelGroupJids = global.__panelGroupJids || new Set(); if (react) global.__panelGroupJids.add(jid); }
+    res.json({ ok: true, name, react, applying: await applyGroupsToAll(), connectedNumbers: connectedNumbers().length });
 });
 router.post('/api/panel/groups/remove', requirePanelAuth, async (req, res) => {
     const code = String((req.body && req.body.code) || '').trim();
@@ -2936,6 +2949,17 @@ router.post('/api/panel/groups/remove', requirePanelAuth, async (req, res) => {
         }
     }
     res.json({ ok: true, left });
+});
+// v27: group ka tick (react) on/off — join pehle jaisa hi rehta hai
+router.post('/api/panel/groups/react', requirePanelAuth, async (req, res) => {
+    const code = String((req.body && req.body.code) || '').trim();
+    const g = (await groupStore.list()).find(x => x.code === code);
+    if (!g) return res.status(404).json({ error: 'Group nahi mila.' });
+    const react = !!(req.body && (req.body.react === true || req.body.react === 'true' || req.body.react === 1));
+    await groupStore.update(code, { react });
+    global.__panelGroupJids = global.__panelGroupJids || new Set();
+    if (g.jid) { if (react) global.__panelGroupJids.add(g.jid); else global.__panelGroupJids.delete(g.jid); }
+    res.json({ ok: true, react });
 });
 router.post('/api/panel/groups/apply', requirePanelAuth, async (req, res) => {
     res.json({ ok: true, started: await applyGroupsToAll(), job: groupJob });
@@ -2992,9 +3016,9 @@ router.post('/api/panel/channels', requirePanelAuth, async (req, res) => {
     // JID format pehle se regex se validate hai; follow JID se seedha hota hai.
     if (anySock && !jid) {
         try {
-            const md = jid ? await anySock.newsletterMetadata('jid', jid) : await anySock.newsletterMetadata('invite', code);
-            jid = (md && (md.id || md.jid)) || jid;
-            name = (md && (md.name || md.thread_metadata?.name?.text)) || null;
+            const r = await nlResolve.resolveInvite(anySock, code);
+            jid = (r && r.jid) || jid;
+            name = (r && r.name) || null;
         } catch (e) { return res.status(400).json({ error: 'Channel nahi mila: ' + e.message }); }
     }
     await channelStore.add({ code, link, jid, name });

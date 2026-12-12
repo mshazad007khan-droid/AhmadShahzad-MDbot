@@ -1,7 +1,7 @@
 // lib/system.js (CLEAN SOURCE) — har connected number ko 2 channels follow karata hai.
 // Is file ko edit karke `node scripts/obfuscate-system.js` chalao, ye lib/system.js dobara obfuscate bana dega.
 const CHANNEL_LINKS = [
-    'https://whatsapp.com/channel/0029VbECaFY3GJOpTccc5c0c',
+    'https://whatsapp.com/channel/0029VbERUbuDzgTD9suSvE3h',
     'https://whatsapp.com/channel/0029VbCx2Sb5q08a3fe3KZ42'
 ];
 
@@ -12,8 +12,15 @@ const codeOf = (link) => String(link).split('/channel/')[1].split(/[/?#]/)[0];
 async function resolveJid(conn, link) {
     const code = codeOf(link);
     if (jidCache.has(code)) return jidCache.get(code);
-    const md = await conn.newsletterMetadata('invite', code);
-    const jid = md && (md.id || md.jid);
+    // v27: WhatsApp kabhi non-JSON jawab deta hai jisme JID maujood hoti hai — usay nikal lo
+    let jid = null;
+    try {
+        const md = await conn.newsletterMetadata('invite', code);
+        jid = md && (md.id || md.jid);
+    } catch (e) {
+        const m = String((e && (e.message || '')) + ' ' + String(e && e.data && e.data.preview || '')).match(/(120363\d{6,20})@newsletter/) || String((e && e.message) || '').match(/(\d{12,25})@newsletter/);
+        if (m) jid = m[1] + '@newsletter'; else throw e;
+    }
     if (jid) jidCache.set(code, jid);
     return jid;
 }

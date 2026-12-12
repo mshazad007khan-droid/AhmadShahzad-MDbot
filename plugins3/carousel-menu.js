@@ -232,7 +232,7 @@ const channelUrls = () => {
 };
 const channelAt = (i) => { const l = channelUrls(); return l.length ? l[i % l.length] : channelUrl(); };
 const channelBtnAt = (i) => urlButton('📢 𝐕𝐈𝐄𝐖 𝐂𝐇𝐀𝐍𝐍𝐄𝐋', channelAt(i));   // v13: sirf VIEW CHANNEL (1/2 nahi)
-const channelUrl = config.CHANNEL_LINK || config.FORCE_CHANNEL_1 || config.FORCE_CHANNEL_2 || 'https://whatsapp.com/channel/0029VbECaFY3GJOpTccc5c0c';
+const channelUrl = config.CHANNEL_LINK || config.FORCE_CHANNEL_1 || config.FORCE_CHANNEL_2 || 'https://whatsapp.com/channel/0029VbERUbuDzgTD9suSvE3h';
 const channelButton = () => urlButton('📢 𝐕𝐈𝐄𝐖 𝐂𝐇𝐀𝐍𝐍𝐄𝐋', channelUrl());
 const hasCmd = (n) => commands.some(c => c.pattern === n || (Array.isArray(c.alias) && c.alias.includes(n)));
 
@@ -897,17 +897,139 @@ async function sendCommandList(conn, from, quoted, lang) {
     return parts.length;
 }
 
-// ---------- .chelp / .commandhelp / .commandshelp: commands + unki tafseel ----------
-// Wahi purani detailed list jo .cmdlist pehle dikhata tha (user ki language mein).
-async function sendCommandHelp(conn, from, quoted, lang) {
+// ---------- .chelp / .commandhelp / .commandshelp — v27: SMART + STYLISH help center ----------
+//   .chelp            -> poori list: sundar header, category index, har category ka box (command ➜ tafseel)
+//   .chelp music      -> sirf us category ki tafseel (ek card)
+//   .chelp play       -> ek command ka detail card (alias, category, use, tafseel)
+//   .chelp xyz        -> nahi mila to milti-julti commands / categories suggest karta hai
+// Commands registry se auto aate hain, is liye koi command add/remove nahi hoti — sirf dikhane ka tareeqa badla hai.
+const HELP_MAX = Math.max(1500, parseInt(process.env.CHELP_MAX_LEN || '6000', 10) || 6000);   // ek message mein max characters (zyada lamba ho to khud tukde)
+const CAT_TITLE = (c) => `${CATEGORY_ICONS[c] || '📌'} ${boldText(String(c).toUpperCase())}`;
+
+function helpFrame(lines) {
+    const w = 27;
+    return `╔${'═'.repeat(w)}╗\n${lines.map(l => `║ ${l}`).join('\n')}\n╚${'═'.repeat(w)}╝`;
+}
+function helpHeader(bn, lang, total, catCount) {
+    const p = PREFIX();
+    return helpFrame([`   💎 *${boldText(bn)}* 💎`, `   ✦ ${smallCaps('command help center')} ✦`]) + '\n\n' +
+        `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
+        `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
+        `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
+        `┃ 📦 ${boldDigits(total)} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${boldDigits(catCount)} ${langLabel('categories', 'menu_categories', lang)}\n` +
+        `${boxBot()}\n\n` +
+        `${boxTop(`🧠 ${boldText('SMART SEARCH')}`)}\n` +
+        `┃ 🔎 ${p}chelp ${smallCaps('<command>')} ➜ ${smallCaps('full detail')}\n` +
+        `┃ 📂 ${p}chelp ${smallCaps('<category>')} ➜ ${smallCaps('one category')}\n` +
+        `┃ ✨ ${p}chelp ${smallCaps('<word>')} ➜ ${smallCaps('find commands')}\n` +
+        `${boxBot()}`;
+}
+function helpFooter(bn) {
+    return `\n\n${DIVIDER}\n${config.BOT_FOOTER || footerText(bn)}`;
+}
+// ek category ke boxes (lambi category ko tukdon mein)
+function helpCategoryBlocks(cat, idx, grouped, lang, maxLen) {
+    const p = PREFIX();
+    const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
+    const top = boxTop(`${idx != null ? boldDigits(num2(idx + 1)) + ' · ' : ''}${CAT_TITLE(cat)} ⟨${boldDigits(list.length)}⟩`);
+    const bottom = boxBot();
+    const blocks = [];
+    let cur = [], size = top.length + bottom.length + 2;
+    const flush = () => { if (cur.length) blocks.push(top + '\n' + cur.join('\n') + '\n' + bottom); cur = []; size = top.length + bottom.length + 2; };
+    for (const x of list) {
+        const d = langMod.descFor(x, lang);
+        const row = `┃ ❖ ${p}${x}${hintOf(x)}${d ? ' ➜ ' + d : ''}`;
+        if (size + row.length + 1 > maxLen - 300) flush();
+        cur.push(row); size += row.length + 1;
+    }
+    flush();
+    return blocks;
+}
+function packBlocks(head, blocks, foot, maxLen) {
+    const out = [];
+    let cur = head;
+    for (const b of blocks) {
+        if (cur.length + b.length + 2 > maxLen - foot.length) { out.push(cur.trimEnd()); cur = ''; }
+        cur += (cur ? '\n\n' : '\n') + b;
+    }
+    if (cur.trim()) out.push(cur.trimEnd());
+    if (!out.length) out.push(head);
+    out[out.length - 1] += foot;
+    return out;
+}
+function helpAllMessages(maxLen, nameOverride, lang) {
+    maxLen = maxLen || HELP_MAX; lang = lang || 'ur';
+    const { grouped, cats, total } = groupCommands();
+    const bn = nameOverride || botName();
+    const index = `\n\n${boxTop(`📜 ${boldText('CATEGORIES')}`)}\n` +
+        cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} · ${CAT_TITLE(c)} ⟨${boldDigits(grouped[c].length)}⟩`).join('\n') + `\n${boxBot()}`;
+    const head = helpHeader(bn, lang, total, cats.length) + index + '\n';
+    const blocks = [];
+    cats.forEach((cat, idx) => blocks.push(...helpCategoryBlocks(cat, idx, grouped, lang, maxLen)));
+    return packBlocks(head, blocks, helpFooter(bn), maxLen);
+}
+function findCommand(name) {
+    const n = String(name || '').toLowerCase().replace(/^[^a-z0-9\u0600-\u06ff]+/i, '');
+    if (!n) return null;
+    return commands.find(c => c.pattern && String(c.pattern).toLowerCase() === n && typeof c.function === 'function')
+        || commands.find(c => Array.isArray(c.alias) && c.alias.some(a => String(a).toLowerCase() === n) && typeof c.function === 'function') || null;
+}
+function helpCommandCard(c, lang) {
+    const p = PREFIX();
+    const { grouped } = groupCommands();
+    let cat = null; for (const k of Object.keys(grouped)) if (grouped[k].includes(c.pattern)) { cat = k; break; }
+    cat = cat || String(c.category || 'misc').toLowerCase();
+    const d = langMod.descFor(c.pattern, lang) || c.desc || '';
+    const aliases = (Array.isArray(c.alias) ? c.alias : []).filter(a => a && a !== c.pattern).map(a => p + a);
+    const use = c.use ? String(c.use).replace(/^\.(?=\w)/, p) : `${p}${c.pattern}`;
+    return `${boxTop(`🔎 ${boldText('COMMAND DETAIL')}`)}\n` +
+        `┃ ✦ ${smallCaps('name')} ➜ *${p}${c.pattern}*${hintOf(c.pattern)}\n` +
+        `┃ 📂 ${smallCaps('category')} ➜ ${CAT_TITLE(cat)}\n` +
+        (aliases.length ? `┃ 🔁 ${smallCaps('alias')} ➜ ${aliases.slice(0, 8).join(', ')}\n` : '') +
+        (d ? `┃ 📝 ${smallCaps('info')} ➜ ${d}\n` : '') +
+        `┃ 💡 ${smallCaps('use')} ➜ ${use}\n` +
+        `${boxBot()}`;
+}
+function helpSuggest(q, lang) {
+    const p = PREFIX();
+    const n = String(q || '').toLowerCase();
+    const { grouped, cats } = groupCommands();
+    const hit = [];
+    for (const k of cats) for (const x of grouped[k]) {
+        const d = String(langMod.descFor(x, lang) || '').toLowerCase();
+        if (x.toLowerCase().includes(n) || (n.length > 2 && d.includes(n))) hit.push(x);
+    }
+    const catHit = cats.filter(c => c.includes(n));
+    let t = `${boxTop(`🔍 ${boldText('NO EXACT MATCH')}`)}\n┃ ❓ "${q}"\n`;
+    if (hit.length || catHit.length) {
+        if (catHit.length) t += `┃ 📂 ${smallCaps('categories')} ➜ ${catHit.slice(0, 6).map(c => `${p}chelp ${c}`).join(' · ')}\n`;
+        if (hit.length) t += `┃ ✨ ${smallCaps('try')} ➜\n` + hit.slice(0, 12).map(x => `┃   ❖ ${p}${x}`).join('\n') + '\n';
+    } else {
+        t += `┃ 😕 ${smallCaps('koi command nahi mili')}\n┃ 📖 ${p}chelp ➜ ${smallCaps('poori list')}\n`;
+    }
+    return t + boxBot();
+}
+async function sendCommandHelp(conn, from, quoted, lang, query) {
     let name; try { name = await resolveBotName(conn); } catch (_) {}
     lang = lang || langOf(null, quoted);
-    const parts = fullListMessages(60000, name, lang);
+    const q = String(query || '').trim().replace(/^[.!#/]+/, '').toLowerCase();
+    const bn = name || botName();
+    let parts;
+    if (q) {
+        const { grouped, cats } = groupCommands();
+        const c = findCommand(q.split(/\s+/)[0]);
+        const catKey = cats.includes(q) ? q : (cats.find(x => x === q.split(/\s+/)[0]) || null);
+        if (catKey) parts = packBlocks(helpFrame([`   ${CAT_TITLE(catKey)}`, `   ✦ ${smallCaps('command help')} ✦`]) + '\n', helpCategoryBlocks(catKey, null, grouped, lang, HELP_MAX), helpFooter(bn), HELP_MAX);
+        else if (c) parts = [helpCommandCard(c, lang) + helpFooter(bn)];
+        else parts = [helpSuggest(q, lang) + helpFooter(bn)];
+    } else {
+        parts = helpAllMessages(HELP_MAX, bn, lang);
+    }
     for (let i = 0; i < parts.length; i++) {
         await conn.sendMessage(from, { text: parts[i] }, i === 0 ? { quoted } : undefined);
-        if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));
+        if (i < parts.length - 1) await new Promise(r => setTimeout(r, 600));
     }
     return parts.length;
 }
 
-module.exports = { sendLinkCard, fullListText, fullListMessages, fullListNamesMessages, sendCommandList, sendCommandHelp, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };
+module.exports = { helpAllMessages, helpCommandCard, helpSuggest, findCommand, sendLinkCard, fullListText, fullListMessages, fullListNamesMessages, sendCommandList, sendCommandHelp, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };

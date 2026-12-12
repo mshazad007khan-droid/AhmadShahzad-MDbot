@@ -397,8 +397,8 @@ cmd({
 cmd({
     pattern: "chelp",
     alias: ["commandhelp", "commandshelp"],
-    use: ".chelp",
-    desc: "Har command ki tafseel (category wise)",
+    use: ".chelp [command | category]",
+    desc: "Har command ki tafseel (category wise) — .chelp play / .chelp music se search",
     category: "system",
     react: "📖",
     filename: __filename,
@@ -408,7 +408,8 @@ cmd({
         // FIX (.chelp Urdu): lang seedha ctx se lo — main.js ctx.senderNumber
         // hamesha phone hota hai (mile to), jabke mek.key mein LID user ka
         // sirf LID hota hai. sendCommandHelp ka langOf fallback ab bhi hai.
-        await cm.sendCommandHelp(conn, ctx.from || m.chat, mek, require("../lib/language").getLang(ctx.senderNumber));
+        await cm.sendCommandHelp(conn, ctx.from || m.chat, mek, require("../lib/language").getLang(ctx.senderNumber),
+            String(ctx.text || ctx.q || (ctx.args || []).join(" ") || "").trim());   // v27: .chelp <command|category|word>
     } catch (e) {
         console.error("Chelp Error:", e);
         try { await ctx.reply("❌ Commands help error: " + e.message); } catch (_) {}

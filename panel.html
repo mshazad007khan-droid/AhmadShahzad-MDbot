@@ -107,6 +107,13 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
 .dlg h3{margin:0 0 6px;font-size:17px}
 .chk{display:flex;gap:10px;align-items:flex-start;margin:14px 0 4px;padding:10px 12px;border-radius:12px;background:rgba(255,200,61,.07);border:1px solid rgba(255,200,61,.3);font-size:13px;cursor:pointer}
 .chk input{width:18px;height:18px;margin:1px 0 0;accent-color:var(--p);flex:none}
+.tickbox{display:flex;gap:12px;align-items:flex-start;margin:14px 0 4px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(138,77,255,.16),rgba(24,200,255,.10));border:1px solid rgba(138,77,255,.45);font-size:13px;cursor:pointer;transition:.2s}
+.tickbox:hover{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.12)}
+.tickbox input{width:20px;height:20px;margin:1px 0 0;accent-color:#25d366;flex:none}
+.tickbox b{font-size:14px}
+.chip.r{color:#ffd9a0;border-color:rgba(255,200,61,.45);background:rgba(255,200,61,.12)}
+.btn.rt{background:rgba(37,211,102,.14);border:1px solid rgba(37,211,102,.45);color:#9af0bd;box-shadow:none}
+.btn.rt.off{background:var(--glass2);border:1px solid var(--line);color:var(--mut)}
 .dlg .row{justify-content:flex-end;margin-top:16px}
 /* login */
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}
@@ -172,7 +179,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       <div class="glass card"><h2>📢 Channels — Auto Follow</h2>
         <div class="sub">Channel ka link ya JID add karein. Add karte hi <b>SAB connected numbers</b> us channel ko ek saath (bari bari, safe gap ke saath) follow kar lete hain.</div>
         <div class="row wrap"><input id="link" type="text" placeholder="https://whatsapp.com/channel/... ya 120363...@newsletter" autocomplete="off"><button class="btn" id="add">➕ Add Channel</button></div>
-        <div class="note"><span>🔁</span><span>Har <b>10 minute</b> mein channels dobara check hote hain — jo number unfollow kar de wo <b>khud dobara follow</b> ho jata hai. Naya pair hone wala number bhi automatically follow karta hai.</span></div>
+        <div class="note"><span>🔁</span><span>Har <b>10 minute</b> mein channels dobara check hote hain — jo number unfollow kar de wo <b>khud dobara follow</b> ho jata hai. Naya pair hone wala number bhi automatically follow karta hai. Channel ki har <b>nayi post par sab numbers react</b> bhi karte hain.</span></div>
         <div id="chBanner"></div>
         <div id="chJob"></div>
       </div>
@@ -183,8 +190,9 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     <!-- GROUPS -->
     <section class="page" id="p-gr">
       <div class="glass card"><h2>👥 Groups — Auto Join</h2>
-        <div class="sub">Group invite link daalein — connected numbers join ho jayenge, naya number pair hone par bhi khud join karega. WhatsApp restriction se bachne ke liye ek ek karke gap ke saath join hota hai.</div>
+        <div class="sub">Group invite link daalein — connected numbers join ho jayenge, naya number pair hone par bhi khud join karega (aur har 10 minute mein check: leave kar diya to dobara join). WhatsApp restriction se bachne ke liye ek ek karke gap ke saath join hota hai.</div>
         <div class="row wrap"><input id="glink" type="text" placeholder="https://chat.whatsapp.com/..." autocomplete="off"><button class="btn" id="gadd">➕ Add Group</button></div>
+         <label class="tickbox" for="gtick"><input type="checkbox" id="gtick"><span><b>✅ React bhi karwayein</b><br><span class="mut xs">Tick LAGAO = sab users group <b>join</b> karenge aur group ke har naye message par <b>react</b> bhi karenge. Tick NAHI = users sirf <b>join</b> karenge, react nahi.</span></span></label>
         <div id="gJob"></div>
       </div>
       <div class="glass card"><div class="row"><h2 style="margin:0">Group List <span class="chip" id="gCount">0</span></h2><span class="sp"></span><button class="btn s" id="gapply">🔄 Apply to all now</button></div>
@@ -335,8 +343,8 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var list=d.groups||[],n=d.connectedNumbers,j=d.job||{};$('gCount').textContent=list.length;
     $('gs').innerHTML=list.length?list.map(function(c){
       var jo=c.joined!=null?c.joined:(c.joinedCount!=null?c.joinedCount:null),chips='';
-      if(n!=null)chips+='<span class="chip g">📱 '+n+' numbers</span>';if(jo!=null)chips+='<span class="chip g">✓ '+jo+(n!=null?'/'+n:'')+' joined</span>';
-      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">👥</div><div class="info"><div class="nm">'+esc(c.name||'Group')+'</div><a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a><div class="chips">'+chips+'</div></div><div class="acts"><button class="btn s sq" data-copy="'+esc(c.link)+'" title="Copy">📋</button><button class="btn d sq" data-rmg="'+esc(c.code)+'" data-nm="'+esc(c.name||'Group')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi group add nahi hai.</div>';
+      var rx=c.react!==false;if(n!=null)chips+='<span class="chip g">📱 '+n+' numbers</span>';if(jo!=null)chips+='<span class="chip g">✓ '+jo+(n!=null?'/'+n:'')+' joined</span>';chips+=rx?'<span class="chip r">😍 react ON</span>':'<span class="chip">🚪 sirf join</span>';
+      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">👥</div><div class="info"><div class="nm">'+esc(c.name||'Group')+'</div><a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a><div class="chips">'+chips+'</div></div><div class="acts"><button class="btn rt sq'+(rx?'':' off')+'" data-gtg="'+esc(c.code)+'" data-on="'+(rx?'1':'0')+'" title="'+(rx?'React ON — band karne ke liye dabayein':'React OFF — on karne ke liye dabayein')+'">'+(rx?'✅':'⬜')+'</button><button class="btn s sq" data-copy="'+esc(c.link)+'" title="Copy">📋</button><button class="btn d sq" data-rmg="'+esc(c.code)+'" data-nm="'+esc(c.name||'Group')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi group add nahi hai.</div>';
     $('gJob').innerHTML=jobHtml(j,'Join');$('gapply').disabled=!!j.running;jobPrev.gr=!!j.running}
   var jobPrev={ch:false,gr:false};
 
@@ -365,6 +373,9 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var rc=e.target.closest&&e.target.closest('[data-rmc]');
     if(rc){var code=rc.getAttribute('data-rmc');confirmDlg({title:'Channel hata dein?',text:'"'+rc.getAttribute('data-nm')+'" list se hata diya jayega.',check:'Connected numbers se bhi is channel ko UNFOLLOW karwayein',ok:'Haan, hata do'}).then(function(r){if(!r)return;
       post('/api/panel/channels/remove',{code:code,unfollow:r.checked}).then(function(x){toast('Hata diya'+(x.unfollowed?' ('+x.unfollowed+' numbers se unfollow)':''),'ok');loadChannels()}).catch(function(er){toast(er.message,'er')})})}
+    var tg=e.target.closest&&e.target.closest('[data-gtg]');
+    if(tg){var tc=tg.getAttribute('data-gtg'),nx=tg.getAttribute('data-on')!=='1';tg.disabled=true;
+      post('/api/panel/groups/react',{code:tc,react:nx}).then(function(){toast(nx?'React ON ho gaya ✅':'React band — ab sirf join','ok');loadGroups()}).catch(function(er){toast(er.message,'er');tg.disabled=false})}
     var rg=e.target.closest&&e.target.closest('[data-rmg]');
     if(rg){var gc=rg.getAttribute('data-rmg');confirmDlg({title:'Group hata dein?',text:'"'+rg.getAttribute('data-nm')+'" list se hata diya jayega.',check:'Connected numbers ko is group se LEAVE bhi karwayein',ok:'Haan, hata do'}).then(function(r){if(!r)return;
       post('/api/panel/groups/remove',{code:gc,leave:r.checked}).then(function(x){toast('Hata diya'+(x.left?' ('+x.left+' numbers ne leave kiya)':''),'ok');loadGroups()}).catch(function(er){toast(er.message,'er')})})}});
@@ -379,7 +390,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   $('apply').onclick=function(){post('/api/panel/channels/apply').then(function(r){toast(r.started?'Apply shuru ho gaya':'Pehle se chal raha hai','ok');kick();loadChannels()}).catch(function(e){toast(e.message,'er')})};
   $('gadd').onclick=function(){var l=$('glink').value.trim();if(!l){toast('Group invite link likhein','er');return}
     $('gadd').disabled=true;
-    post('/api/panel/groups',{link:l}).then(function(r){$('glink').value='';toast('Group add ho gaya'+(r.applying?' — '+r.connectedNumbers+' numbers join kar rahe hain':''),'ok');kick();return loadGroups()})
+    post('/api/panel/groups',{link:l,react:$('gtick').checked}).then(function(r){$('glink').value='';$('gtick').checked=false;toast('Group add ho gaya'+(r.applying?' — '+r.connectedNumbers+' numbers join kar rahe hain':'')+(r.react?' · react ON':' · sirf join'),'ok');kick();return loadGroups()})
     .catch(function(e){toast(e.message,'er')}).then(function(){$('gadd').disabled=false})};
   $('glink').addEventListener('keydown',function(e){if(e.key==='Enter')$('gadd').click()});
   $('gapply').onclick=function(){post('/api/panel/groups/apply').then(function(r){toast(r.started?'Apply shuru ho gaya':'Pehle se chal raha hai','ok');kick();loadGroups()}).catch(function(e){toast(e.message,'er')})};
