@@ -135,11 +135,14 @@ test('dynamic gate ON + genuinely paired = hamesha Android (session switch nahi)
   });
 });
 
-test('MACOS UA patch group sirf dynamic gate par chalta hai', () => {
+test('MACOS UA patch group v26: default ON, WA_DYNAMIC_PAIR=0 se band', () => {
   const { GROUPS } = require('../scripts/patch-baileys');
   const group = GROUPS.find((g) => g.id === 'pair-dynamic-macos-ua');
   assert.ok(group, 'pair-dynamic-macos-ua group maujood ho');
   withEnvs({ WA_DYNAMIC_PAIR: undefined, BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
+    assert.equal(group.skip(), false);
+  });
+  withEnvs({ WA_DYNAMIC_PAIR: '0', BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
     assert.equal(group.skip(), true);
   });
   withEnvs({ WA_DYNAMIC_PAIR: '1', BAILEYS_PAIR_WEB_IDENTITY: undefined }, () => {
@@ -153,7 +156,7 @@ test('MACOS UA patch group sirf dynamic gate par chalta hai', () => {
   assert.match(patchText, /'Mac'/);
   assert.match(patchText, /14\.4\.1/);
   assert.match(patchText, /23E224/);
-  assert.match(patchText, /process\.env\.WA_DYNAMIC_PAIR === '1'/);
+  assert.match(patchText, /process\.env\.WA_DYNAMIC_PAIR !== '0'/);
 });
 
 test('android-safari-display gate OFF = presentation null (aaj wala behavior)', () => {

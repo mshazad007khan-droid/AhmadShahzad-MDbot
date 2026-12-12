@@ -3,6 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+process.env.WA_DYNAMIC_PAIR = '0';   // v26: ye test purane (v25) android -> web ladder ka hai; v26 ka test scripts/v26-dyn.test.js
 const PI = require('../lib/pair-identity');
 
 let pass = 0;
@@ -103,13 +104,13 @@ t('peekNotice consume nahi karta', () => {
     fresh(); const n = '923001112222';
     PI.noteFailure(n, {}, 'x');
     assert.strictEqual(PI.peekNotice(n), true); assert.strictEqual(PI.peekNotice(n), true);
-    assert.strictEqual(PI.takeNotice(n), true); assert.strictEqual(PI.peekNotice(n), false);
+    assert.strictEqual(PI.takeNotice(n), 'web'); assert.strictEqual(PI.peekNotice(n), false);
 });
 
 t('notice ek baar milta hai', () => {
     fresh(); const n = '923001112222';
     PI.noteFailure(n, {}, 'x');
-    assert.strictEqual(PI.takeNotice(n), true); assert.strictEqual(PI.takeNotice(n), false);
+    assert.strictEqual(PI.takeNotice(n), 'web'); assert.strictEqual(PI.takeNotice(n), false);
 });
 
 t('restart ke baad (file se) flag wapas aata hai', () => {

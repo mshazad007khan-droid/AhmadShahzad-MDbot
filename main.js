@@ -55,7 +55,9 @@ const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = requir
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
 const PI = require('./lib/pair-identity').init(SESSION_ROOT);   // v25: Android pairing fail -> web (compatible) auto-fallback, har number ki identity creds mein
-const { webFallbackIdentity } = require('./lib/socket-identity');
+const { webFallbackIdentity, dynIdentity, macIdentity } = require('./lib/socket-identity');
+// v26: Safari/Mac UA (MACOS) patch ka runtime gate — WA_DYNAMIC_PAIR=0 se band, warna ON (purani patched node_modules ke liye '1' chahiye).
+if (process.env.WA_DYNAMIC_PAIR === undefined || process.env.WA_DYNAMIC_PAIR === '') process.env.WA_DYNAMIC_PAIR = '1';
 const { resolveIdentity, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation, isAndroidSafariClassEnabled, androidSafariClassPresentation } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF); WA_ANDROID_SAFARI_DISPLAY=1 = Android registration + Safari pairing display experiment B1 (default OFF); WA_ANDROID_SAFARI_CLASS=1 = B3: Android tuple/UA + DeviceProps SAFARI/'Mac OS' (default OFF)
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
@@ -998,7 +1000,7 @@ function piFail(number, creds, why) {
         const n = String(number || '').replace(/[^0-9]/g, '');
         const r = PI.noteFailure(n, creds, why);
         if (!r.counted) return r;
-        ahmadLog(`🔁 ${n}: Android pairing nakam (${why}) — nakami #${r.count}${r.fallback ? '; agla code COMPATIBLE (web) mode mein banega, link zaroor hoga (view-once ke baghair)' : ''}`, 'warning');
+        ahmadLog(`🔁 ${n}: pairing nakam (${why}) — nakami #${r.count}${r.fallback ? `; agla code '${r.next}' mode mein banega` : ''}`, 'warning');
         if (r.fallback) {
             clearPairFailures(n);   // ye nakami identity ki thi, spam nahi — retry par 60s+ cooldown na lage
             if (global.__pairCodes) delete global.__pairCodes[n];
@@ -1020,8 +1022,35 @@ async function abandonFreshAndroid(n) {
         dropSocket(n);
         await freshStartAfterLogout(n);
         PI.clearFresh(n);
-        ahmadLog(`🔁 ${n}: Android se pair hui lekin kabhi open na hone wali session hata di — ab compatible (web) mode mein fresh pairing hogi`, 'warning');
+        ahmadLog(`🔁 ${n}: pair hui lekin kabhi open na hone wali session hata di — ab agle mode mein fresh pairing hogi`, 'warning');
     } catch (e) { ahmadLog(`${n}: abandonFreshAndroid: ${e.message}`, 'warning'); }
+}
+
+// v26: dyn session (Safari registration, Android login) ka login pair-success ke baad refuse hua (401 / 516, kabhi open nahi).
+// Session ko DOBARA PAIR kiye baghair 'mac' (Safari/Mac login) par le jao: creds.json + memory + Mongo mein ahmadIdentity='mac' likho
+// aur 2s mein usi creds se reconnect. Sirf ek baar; dusri nakami normal ladder (piFail) se jati hai.
+async function switchDynToMac(n, socket, statusCode) {
+    try {
+        const creds = socket.authState && socket.authState.creds;
+        if (!creds || !PI.switchToMac(n, creds)) return false;
+        const credsFile = path.join(SESSION_ROOT, `session_${n}`, 'creds.json');
+        try {
+            const raw = JSON.parse(await fs.readFile(credsFile, 'utf8'));
+            raw[PI.FIELD] = 'mac';
+            const tmp = `${credsFile}.mac-${process.pid}`;
+            await fs.writeFile(tmp, JSON.stringify(raw));
+            await fs.rename(tmp, credsFile);
+        } catch (e) { ahmadLog(`${n}: creds.json par mac stamp nahi likha (${e.message}) — pair-identity.json se chalega`, 'warning'); }
+        try { credsLatest.set(n, creds); } catch (_) {}
+        try { await Promise.race([flushCredsToDb(n), delay(5000)]); } catch (_) {}
+        { const t = reconnectTimers.get(n); if (t) { clearTimeout(t); reconnectTimers.delete(n); } }
+        blockedUntil.delete(n);
+        count401.delete(n); last401At.delete(n); restartCounts.delete(n);
+        dropSocket(n, socket);
+        ahmadLog(`🔀 ${n}: Android login ${statusCode} se refuse hua — session DOBARA PAIR kiye baghair Mac (Safari) login par la raha hoon (link pakka, view-once nahi)`, 'warning');
+        scheduleReconnect(n, 2000, 'dyn -> mac login switch');
+        return true;
+    } catch (e) { ahmadLog(`${n}: switchDynToMac: ${e.message}`, 'warning'); return false; }
 }
 
 // PAIR-401: pairing-phase 401 ka record (setupAutoRestart likhta hai) ek baar padho —
@@ -1031,11 +1060,12 @@ function takePairFailureWarning(number) {
     try {
         const n = String(number || '').replace(/[^0-9]/g, '');
         // v25: Android pairing is number par fail hui — ab compatible (web) mode mein code bana hai, user ko saaf batao.
-        if (PI.takeNotice(n)) {
+        const _nextMode = PI.takeNotice(n);
+        if (_nextMode) {
             if (global.__pairFailures) delete global.__pairFailures[n];
             takePairClose(n);
             const L = require('./lib/language');
-            return L.t('pair_fallback_web', L.getLang(n));
+            return L.t(_nextMode === 'web' ? 'pair_fallback_web' : 'pair_retry_other', L.getLang(n));
         }
         const f = global.__pairFailures && global.__pairFailures[n];
         if (f) {
@@ -1079,6 +1109,14 @@ function setupAutoRestart(socket, number) {
         // ho. activeSockets mein is socket ke siwa kuch bhi ho (nayi socket ya
         // kuch nahi — socket pehle hi gira di gayi) to handler yahin ruk jaye.
         if (activeSockets.get(sanitizedNumber) !== socket) return;
+
+        // v26: dyn session ka Android login refuse hua (401 ya 516, pair ke baad kabhi open nahi) => Mac login par switch (re-pair nahi).
+        if (socket.__piLogin && (statusCode === 401 || statusCode === 516) && !lastOpenAt.has(sanitizedNumber) && PI.isFreshUnopened(sanitizedNumber)) {
+            const _ed = lastDisconnect && lastDisconnect.error && lastDisconnect.error.data;
+            if (!isDeviceRemoved(_ed, errorMessage) && !isConflictClose(statusCode, errorMessage, _ed)) {
+                if (await switchDynToMac(sanitizedNumber, socket, statusCode)) return;
+            }
+        }
 
         // 1) The user logged this device out from the phone -> the session is really gone
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
@@ -1765,21 +1803,27 @@ async function ahmadPair(number, res = null) {
         const _genuinelyPaired = isGenuinelyPaired(state.creds, lastOpenAt.has(sanitizedNumber));
         const _pick = PI.pickMode(sanitizedNumber, state.creds, _genuinelyPaired, resolveIdentity());
         const _piMode = _pick.mode;
+        // v26: dyn = registration Safari/Mac (MACOS UA), pair-success ke baad login Android; mac = wahi creds Safari/Mac login (Android login refuse hua tha);
+        //      android = purana B3 path; web = Ubuntu (aakhri qadam).  WA_DYNAMIC_PAIR=0 par selectSocketIdentity ka purana gate-off path.
         const socketIdentity = _piMode === 'web'
             ? webFallbackIdentity()
-            : selectSocketIdentity({ genuinelyPaired: _genuinelyPaired });
-        if (_piMode === 'web') {
-            ahmadLog(`Socket identity: WEB/compatible (${_pick.reason === 'fallback' ? 'Android pairing is number par pehle fail hui thi' : 'session isi identity se pair hui hai'}) — ye mode sab numbers par link hota hai, view-once nahi milti`, 'info');
-        } else if (socketIdentity.dynamic) {
-            ahmadLog(`Socket identity: ${socketIdentity.identity} (WA_DYNAMIC_PAIR=1)`, 'info');
-            ahmadLog(`Dynamic pair: identity=${socketIdentity.identity === 'safari-pair' ? 'safari' : socketIdentity.identity} (${socketIdentity.reason})`, 'info');
+            : _piMode === 'dyn' ? dynIdentity(_genuinelyPaired)
+            : _piMode === 'mac' ? macIdentity()
+            : selectSocketIdentity({ genuinelyPaired: _genuinelyPaired, env: Object.assign({}, process.env, { WA_DYNAMIC_PAIR: '0' }) });
+        const _dynLogin = _piMode === 'dyn' && _genuinelyPaired;   // Android login socket (dyn registration ke baad) — refuse hua to 'mac' par switch
+        if (_piMode === 'dyn') {
+            ahmadLog(`Socket identity: DYN — ${_genuinelyPaired ? 'registration ho chuki, LOGIN Android identity se (view-once)' : 'REGISTRATION Safari/Mac identity se (sab accounts par link hoti hai), phir login Android se'}`, 'info');
+        } else if (_piMode === 'mac') {
+            ahmadLog(`Socket identity: MAC — Safari/Mac login (${_pick.reason === 'mac-switch' ? 'Android login WhatsApp ne is number par refuse kiya, wahi session ab Mac login se chal rahi hai' : 'session isi identity se bani hai'}); link pakka, view-once nahi milti`, 'info');
+        } else if (_piMode === 'web') {
+            ahmadLog(`Socket identity: WEB/compatible (${_pick.reason === 'fallback' ? 'pichli koshishen is number par fail hui thin' : 'session isi identity se pair hui hai'}) — Ubuntu identity, view-once nahi milti`, 'info');
         } else {
-            ahmadLog(`Socket identity: ${resolveIdentity()} (WA_IDENTITY env: android/ubuntu/macos)`, 'info');
+            ahmadLog(`Socket identity: ${resolveIdentity()} (Android B3, WA_IDENTITY env: android/ubuntu/macos)`, 'info');
         }
         // Dono experiments ek saath ON hon to unregistered socket par dynamic
         // (Safari REGISTRATION) jeetti hai; Android-Safari-display sirf
         // Android pairing hello par lagta hai, Safari tuple par no-op hai.
-        if (socketIdentity.dynamic && isAndroidSafariDisplayEnabled()) {
+        if (false && socketIdentity.dynamic && isAndroidSafariDisplayEnabled()) {
             ahmadLog('⚠️ WA_DYNAMIC_PAIR aur WA_ANDROID_SAFARI_DISPLAY dono ON hain — unregistered pairing Safari registration se hogi (dynamic jeetega), Safari-display experiment is pairing par nahi lagega', 'warning');
         }
         // B3 (WA_ANDROID_SAFARI_CLASS=1) par bhi dynamic unregistered par
@@ -1787,7 +1831,7 @@ async function ahmadPair(number, res = null) {
         // presentation B1 ki superset hai (display/id wahi, class/os extra).
         // Genuinely paired Android session par B3 ka login par koi asar
         // nahi (DeviceProps login mein jata hi nahi, UA Android rehta hai).
-        if (socketIdentity.dynamic && isAndroidSafariClassEnabled()) {
+        if (false && socketIdentity.dynamic && isAndroidSafariClassEnabled()) {
             ahmadLog('⚠️ WA_DYNAMIC_PAIR aur WA_ANDROID_SAFARI_CLASS dono ON hain — unregistered pairing Safari registration se hogi (dynamic jeetega), Safari-class experiment is pairing par nahi lagega', 'warning');
         }
 
@@ -1819,6 +1863,8 @@ async function ahmadPair(number, res = null) {
                 return msg && msg.message ? msg.message : undefined;
             }
         });
+
+        conn.__piLogin = _dynLogin;   // v26
 
         // PAIR9 (ASAL FIX — 428 / WS 1006 pairing par): Baileys ka requestPairingCode PEHLE creds.me set karta hai.
         // Handshake (validateConnection) server-hello ke baad `if (!creds.me) registration else login` chunta hai.
@@ -2093,8 +2139,8 @@ async function ahmadPair(number, res = null) {
                 // foran haar — fail par saaf Urdu error, kabhi hang nahi.
                 // Android-Safari-display experiment diagnostic: pairing hello
                 // mein asal mein kya display/id ja raha hai, log mein saaf dikhe.
-                const safariClass = _piMode === 'web' ? null : androidSafariClassPresentation();   // v25: web mode mein Android experiments lagte hi nahi
-                const safariDisplay = _piMode === 'web' ? null : androidSafariDisplayPresentation();
+                const safariClass = _piMode !== 'android' ? null : androidSafariClassPresentation();   // v25: web mode mein Android experiments lagte hi nahi
+                const safariDisplay = _piMode !== 'android' ? null : androidSafariDisplayPresentation();
                 if (safariClass) {
                     if (socketIdentity.identity === 'safari-pair') {
                         ahmadLog('Android-Safari-class: dynamic Safari registration chal rahi hai — class experiment is pairing par nahi lagega (display Safari (Mac OS), id 6, registration Safari class, UA MACOS)', 'info');
@@ -3247,7 +3293,7 @@ router.get('/code-status', async (req, res) => {
         now: Date.now(),
     });
     // v25: Android mode is number par fail hui — site ko batao ke dobara 'Get Pair Code' dabaye (agla code compatible mode ka hoga)
-    if (st.status !== 'connected' && PI.peekNotice(n)) { st.status = 'dead'; st.retry = 'web'; st.reason = 'Android mode WhatsApp ne qabool nahi kiya — dobara "Get Pair Code" dabayein, ab compatible mode ka code banega.'; }
+    if (st.status !== 'connected' && PI.peekNotice(n)) { st.status = 'dead'; st.retry = 'web'; st.reason = 'Ye code WhatsApp ne qabool nahi kiya — dobara "Get Pair Code" dabayein, ab dusre (zyada compatible) tareeqe se naya code banega.'; }
     res.json(st);
 });
 router.get('/status', async (req, res) => {

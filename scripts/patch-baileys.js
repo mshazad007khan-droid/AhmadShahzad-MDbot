@@ -9,7 +9,7 @@
 //   E) pair-display       (PAIRING CODE)     Android pairing display 'Chrome (Android)' (stablebail jaisa; stock 'Android (Chrome)' server reject karta hai)
 //   F) pair-ua-device     (PAIRING CODE)     Android UA device 'Android' (stock hamesha 'Desktop' bhejta hai)
 //   G) mex-nonjson        (CHANNELS)         mex.js: bare JSON.parse non-JSON server jawab par crash karta hai -> clear error + payload preview
-//   H) pair-dynamic-macos-ua (PAIRING CODE)  WA_DYNAMIC_PAIR=1 experiment: Safari-pair socket par MACOS UA; DEFAULT OFF
+//   H) pair-dynamic-macos-ua (PAIRING CODE)  v26: Safari/Mac tuple par MACOS UA (dyn/mac pairing mode) — DEFAULT ON, band: WA_DYNAMIC_PAIR=0
 //   I) pair-android-safari-display/-id       WA_ANDROID_SAFARI_DISPLAY=1 experiment: Android registration, pairing display
 //      (PAIRING CODE)                        'Safari (Mac OS)' + platform id '6' (WA_ANDROID_SAFARI_ID=1 se id '1'); DEFAULT OFF
 //   J) pair-android-safari-class/-display/-id WA_ANDROID_SAFARI_CLASS=1 experiment B3: Android tuple/UA, DeviceProps
@@ -185,23 +185,23 @@ const GROUPS = [
         edits: [
             [
                 "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : proto.ClientPayload.UserAgent.Platform.WEB,",
-                "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari')\n                ? proto.ClientPayload.UserAgent.Platform.MACOS /* ahmad-patch:pair-dynamic-macos-ua */\n                : proto.ClientPayload.UserAgent.Platform.WEB,"
+                "        platform: config.browser[1].toLocaleLowerCase().includes('android')\n            ? proto.ClientPayload.UserAgent.Platform.ANDROID\n            : (process.env.WA_DYNAMIC_PAIR !== '0' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari')\n                ? proto.ClientPayload.UserAgent.Platform.MACOS /* ahmad-patch:pair-dynamic-macos-ua */\n                : proto.ClientPayload.UserAgent.Platform.WEB,"
             ],
             [
                 "        osVersion: '0.1',",
-                "        osVersion: (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '14.4.1' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
+                "        osVersion: (process.env.WA_DYNAMIC_PAIR !== '0' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '14.4.1' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
             ],
             [
                 /        device: (?:'Desktop'|config\.browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\) \? 'Android' : 'Desktop'),(?: \/\* ahmad-patch:pair-ua-device \*\/)?/,
-                "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : ((process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? 'Mac' : 'Desktop'), /* ahmad-patch:pair-dynamic-macos-ua */"
+                "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : ((process.env.WA_DYNAMIC_PAIR !== '0' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? 'Mac' : 'Desktop'), /* ahmad-patch:pair-dynamic-macos-ua */"
             ],
             [
                 "        osBuildNumber: '0.1',",
-                "        osBuildNumber: (process.env.WA_DYNAMIC_PAIR === '1' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '23E224' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
+                "        osBuildNumber: (process.env.WA_DYNAMIC_PAIR !== '0' && config.browser[0] === 'Mac OS' && config.browser[1] === 'Safari') ? '23E224' : '0.1', /* ahmad-patch:pair-dynamic-macos-ua */"
             ]
         ],
         doneIf: s => /ahmad-patch:pair-dynamic-macos-ua/.test(s),
-        skip: () => process.env.WA_DYNAMIC_PAIR !== '1' || process.env.BAILEYS_PAIR_WEB_IDENTITY === '1'
+        skip: () => process.env.WA_DYNAMIC_PAIR === '0' || process.env.BAILEYS_PAIR_WEB_IDENTITY === '1'
     },
     {
         id: 'pair-android-safari-display', file: 'lib/Socket/socket.js', legacy: false,
