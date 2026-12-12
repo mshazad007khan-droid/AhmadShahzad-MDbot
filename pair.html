@@ -134,8 +134,6 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       // PAIR-401: pichli koshish 401 se mari ho to server warning bhejta hai (pichla code
       // kyun mara) — alag #warn mein dikhao, countdown #msg ko har second badalta hai.
       if(j.warning){$('warn').textContent=j.warning;$('warn').style.display='block'}
-      // v25: Android mode is number par fail hui thi — compatible (web) mode ka code; user ko ek line mein batao (warning na aaye tab bhi)
-      else if(j.mode==='web'&&j.code){$('warn').textContent='ℹ️ Compatible mode: ye code zaroor link hoga. (Is mode mein WhatsApp view-once photo/video bot ko nahi deta, baqi saari commands chalti hain.)';$('warn').style.display='block'}
       if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60)}
       else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. WhatsApp par .menu likhein.','ok')}
       else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}
