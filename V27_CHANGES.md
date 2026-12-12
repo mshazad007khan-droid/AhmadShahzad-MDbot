@@ -31,3 +31,6 @@ config.js (FORCE_CHANNEL_1, CHANNEL_LINK), pair.html, plugins3/carousel-menu.js,
 `node --check` sab badli files par; resolver ko logs wale asli payload se test kiya; `.chelp` ka render test kiya.
 LIVE WhatsApp par test nahi hua (mere paas account nahi) — deploy ke baad logs mein dekho:
 `Connected` ke baad `Auto-followed: 120363...@newsletter` aana chahiye, "Metadata fetch failed" nahi.
+
+## v28 (isi zip mein shamil)
+* bootstrap-storage.js + main.js: volume ke andar marker file; boot par panel Logs mein `STORAGE OK` / `pehli baar` / error line aati hai.
