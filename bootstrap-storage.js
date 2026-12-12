@@ -69,6 +69,18 @@ if (vol) {
     console.log('⚠️ RAILWAY_VOLUME_MOUNT_PATH nahi mila — Volume nahi laga! Redeploy par sab sessions ud jayenge. Service > Volumes se volume lagao.');
 }
 
+// v28: volume sach mein redeploy se bachta hai ya nahi — volume mein ek marker file rakhte hain.
+// Agli boot par wo mil jaye = volume persistent hai (saboot). Pehli boot par "pehli baar" likha aata hai.
+try {
+    let seenBefore = false, boots = 1;
+    if (vol) {
+        const mf = path.join(vol, '.ahmad-boot-marker');
+        try { const j = JSON.parse(fs.readFileSync(mf, 'utf8')); seenBefore = true; boots = (j.boots || 1) + 1; } catch (_) {}
+        try { fs.writeFileSync(mf, JSON.stringify({ boots, at: Date.now() })); } catch (_) {}
+    }
+    global.__storageInfo = { vol: vol || null, persistent: !!vol && seenBefore, firstBoot: !!vol && !seenBefore, boots, sessionDir: process.env.SESSION_DIR || null };
+} catch (_) {}
+
 // 2026-12-03 DISK GUARD (boot): main.js load hone se PEHLE volume mein jagah banao — volume full ho to pairing,
 // creds save aur 401-quarantine sab fail hote the ("ENOSPC"). Yahan sirf kachra (purani quarantine / orphan / tmp /
 // vo-cache, aur zarurat par regenerable sender-key files) hatta hai; paired creds / pre-keys kabhi nahi.

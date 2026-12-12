@@ -3534,6 +3534,15 @@ async function sessionKeeperTick(label = 'watchdog') {
         if (!keeperBootSummaryDone) {
             keeperBootSummaryDone = true;
             ahmadLog(`📋 Boot summary: ${totalKnown} saved sessions (local ${keeperKnownCounts.local}, db ${keeperKnownCounts.db}) — ${started} restart hue, ${failed} fail`, 'info');
+            // v28: storage persistent hai ya nahi — panel Logs mein saaf (redeploy par users udne ka asli sabab yahi hota hai)
+            try {
+                const si = global.__storageInfo || {};
+                const mongoOk = (() => { try { return require('mongoose').connection.readyState === 1; } catch (_) { return false; } })();
+                if (si.persistent) ahmadLog(`💾 STORAGE OK: volume (${si.vol}) pichle redeploy se bacha hua hai (boot #${si.boots}) — sessions redeploy par nahi udengi${mongoOk ? ' (+ MongoDB backup)' : ''}`, 'success');
+                else if (si.firstBoot) ahmadLog(`💾 STORAGE: volume (${si.vol}) is boot par pehli baar mila — users pair karne ke baad ek redeploy karo, agli boot par "STORAGE OK" aana chahiye${mongoOk ? ' (MongoDB backup connected)' : ''}`, 'info');
+                else if (mongoOk) ahmadLog('💾 STORAGE: volume nahi, lekin MongoDB connected hai — sessions MongoDB se restore hongi', 'info');
+                else ahmadLog('🚨 STORAGE: koi volume nahi mila aur MongoDB bhi connected nahi — redeploy par users disconnect honge. Railway Volume lagao ya MONGODB_URI set karo.', 'error');
+            } catch (_) {}
         }
     }
 }
