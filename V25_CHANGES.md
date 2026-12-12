@@ -46,3 +46,10 @@ package.json (version), V25_CHANGES.md
 * `/api/diag` mein `pairIdentity` (kitne numbers web par gaye)
 
 Test: `node scripts/v25-fallback.test.js` (13 pass). Purane pair5/6/7/8/10, v21, v23, v24 tests bhi pass.
+
+## v25.1 fix (2026-12-12 12:07 logs)
+Bug: pehle 401 ke baad reconnect timer (30s) ahmadPair chalata tha, aur meri "dead Android session hatao" step usi timer-call par bhi chal
+jati thi -> user ne kuch manga nahi, phir bhi log mein naya (web) code ban gaya.
+Fix: wo step ab SIRF asli user request (website /code ya .pair) par chalti hai, timer/keeper par nahi.
+Naya: pair.html code dikhane ke baad /code-status har 3s poll karti hai — Android mode fail ho to site khud likhti hai
+"dobara Get Pair Code dabayein (compatible mode)", connect ho jaye to "Connected" dikhati hai.

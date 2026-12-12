@@ -54,6 +54,8 @@ const settingsStore = require('./lib/settings-store');   // shards.json bhi ab a
 const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
 const { isSocketConnected, shouldDropSocket, ipActiveNumbers, releaseIpSlot } = require('./lib/pairing-conn');   // PAIR6: pairing socket (creds.me only) "connected" nahi + dropSocket conn-identity guard — PAIR7-R2: per-IP in-flight count + slot release
+const PI = require('./lib/pair-identity').init(SESSION_ROOT);   // v25: Android pairing fail -> web (compatible) auto-fallback, har number ki identity creds mein
+const { webFallbackIdentity } = require('./lib/socket-identity');
 const { resolveIdentity, selectSocketIdentity, isAndroidSafariDisplayEnabled, androidSafariDisplayPresentation, isAndroidSafariClassEnabled, androidSafariClassPresentation } = require('./lib/socket-identity');   // ANDROID identity default (view-once) — WA_IDENTITY=ubuntu se rollback; WA_DYNAMIC_PAIR=1 = Safari-pair -> Android-login experiment (default OFF); WA_ANDROID_SAFARI_DISPLAY=1 = Android registration + Safari pairing display experiment B1 (default OFF); WA_ANDROID_SAFARI_CLASS=1 = B3: Android tuple/UA + DeviceProps SAFARI/'Mac OS' (default OFF)
 const { waitForWsClosed } = require('./lib/ws-close-wait');   // PAIR4-D: purani ws ke band hone ka intezar — drop ke baad foran LOGIN 401 conflict deta hai
 const { isConflictClose, conflictBackoffMs, backupDestFor, quarantineRegisteredSession, hasLoggedOutQuarantine, clearLoggedOutQuarantine, isDeviceRemoved, shouldQuarantineOn401, verify401BackoffForAttempt, listQuarantineDirs } = require('./lib/session-conflict');
@@ -518,6 +520,7 @@ async function dropSocketAndWait(n, timeoutMs = 3000) {
 const restartCounts = new Map();
 const permFailCounts = new Map();   // number -> lagatar 411/500 closes (permanent failure counter)
 const count440 = new Map();         // number -> lagatar 440 closes (backoff badhane ke liye, fix 18)
+const PAIR_SUCCESS_WAIT_MS = Math.max(30000, Number(process.env.PAIR_SUCCESS_WAIT_MS || 60000));   // v25: companion_finish ke baad pair-success ka intezar
 const last401At = new Map();         // number -> aakhri GINA GAYA 401 ka waqt (3 verify kam az kam 20s ke gap par gine jate hain)
 const count401 = new Map();         // number -> lagatar 401 closes (verify: 3 lagatar + disk theek = tab hi logout maana jata hai)
 const logoutConfirmed = new Set();  // numbers jinka logout confirm ho chuka (keeper dobara connect nahi karta, user dobara pair karega)
@@ -988,12 +991,52 @@ function scheduleReconnect(number, wait, reason) {
     reconnectTimers.set(n, t);
 }
 
+// v25: Android-identity par pairing nakam hui (pair-success nahi aaya / server ne adhoori pairing band ki / pair ke baad login 401).
+// Number ki nakami record hoti hai; agla code web (compatible) identity se banta hai aur tez-retry cooldown hat jata hai.
+function piFail(number, creds, why) {
+    try {
+        const n = String(number || '').replace(/[^0-9]/g, '');
+        const r = PI.noteFailure(n, creds, why);
+        if (!r.counted) return r;
+        ahmadLog(`🔁 ${n}: Android pairing nakam (${why}) — nakami #${r.count}${r.fallback ? '; agla code COMPATIBLE (web) mode mein banega, link zaroor hoga (view-once ke baghair)' : ''}`, 'warning');
+        if (r.fallback) {
+            clearPairFailures(n);   // ye nakami identity ki thi, spam nahi — retry par 60s+ cooldown na lage
+            if (global.__pairCodes) delete global.__pairCodes[n];
+            pairCodeCooldown.delete(n);
+        }
+        return r;
+    } catch (_) { return { counted: false, count: 0, fallback: false }; }
+}
+
+// v25: Android se pair ho kar kabhi open na hone wali (516 / 401) session par user ne dobara code manga —
+// us dead session ko foran side par rakho (rename, delete nahi) taake fresh web pairing ho sake.
+async function abandonFreshAndroid(n) {
+    try {
+        { const t = reconnectTimers.get(n); if (t) { clearTimeout(t); reconnectTimers.delete(n); } }
+        blockedUntil.delete(n);
+        { const t = credsTimers.get(n); if (t) clearTimeout(t); credsTimers.delete(n); credsLatest.delete(n); knownPaired.delete(n); }
+        restartCounts.delete(n);
+        count401.delete(n); last401At.delete(n);
+        dropSocket(n);
+        await freshStartAfterLogout(n);
+        PI.clearFresh(n);
+        ahmadLog(`🔁 ${n}: Android se pair hui lekin kabhi open na hone wali session hata di — ab compatible (web) mode mein fresh pairing hogi`, 'warning');
+    } catch (e) { ahmadLog(`${n}: abandonFreshAndroid: ${e.message}`, 'warning'); }
+}
+
 // PAIR-401: pairing-phase 401 ka record (setupAutoRestart likhta hai) ek baar padho —
 // agle /code ya .pair response ke saath user ko bataya jata hai ke pichla code kyun mara.
 // 10 minute se purana record bekaar hai (user tab tak dobara code le chuka hota hai).
 function takePairFailureWarning(number) {
     try {
         const n = String(number || '').replace(/[^0-9]/g, '');
+        // v25: Android pairing is number par fail hui — ab compatible (web) mode mein code bana hai, user ko saaf batao.
+        if (PI.takeNotice(n)) {
+            if (global.__pairFailures) delete global.__pairFailures[n];
+            takePairClose(n);
+            const L = require('./lib/language');
+            return L.t('pair_fallback_web', L.getLang(n));
+        }
         const f = global.__pairFailures && global.__pairFailures[n];
         if (f) {
             delete global.__pairFailures[n];   // ek baar dikhao
@@ -1019,7 +1062,7 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); last401At.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); last401At.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { PI.noteOpen(sanitizedNumber, socket.authState && socket.authState.creds); } catch (_) {} try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -1084,6 +1127,7 @@ function setupAutoRestart(socket, number) {
                 // record hatao aur local dir side par rakho (rename, delete
                 // nahi) — agla /code fresh pairing karega.
                 if (_pc && ((_pc.account && !_pc.registered) || (_pc.registered && !_pc.account))) {
+                    piFail(sanitizedNumber, _pc, `pairing ke doran server ne ${statusCode} se band kiya`);   // v25: user code daal chuka tha, server ne qabool nahi kiya
                     await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
                     const q401 = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
                     if (q401.quarantined) ahmadLog(`Session ${sanitizedNumber}: 401 wali adhoori (account-only) auth state side par rakhi (${path.basename(q401.dest)}) — agla code fresh pairing se aayega`, 'warning');
@@ -1137,7 +1181,14 @@ function setupAutoRestart(socket, number) {
                 const _c401 = _diskBad ? (count401.get(sanitizedNumber) || 0) : (count401.get(sanitizedNumber) || 0) + 1;
                 count401.set(sanitizedNumber, _c401);
                 if (!_diskBad) last401At.set(sanitizedNumber, _now401);
-                if (_diskBad || !shouldQuarantineOn401(_c401)) {
+                // v25: pair-success ke baad kabhi 'open' na hone wali (516 -> 401) Android session = server ne device qabool nahi kiya.
+                // Pehle 401 par hi nakami record karo (agla code web mode mein), aur dusre 401 par hi faisla — 3 verify (~2 min) ka intezar nahi.
+                let _freshDead = false;
+                if (!_diskBad && PI.isFreshUnopened(sanitizedNumber) && !lastOpenAt.has(sanitizedNumber)) {
+                    piFail(sanitizedNumber, _pc, `pair-success ke baad login par 401 (verify ${_c401})`);
+                    _freshDead = PI.shouldAbandonFresh(sanitizedNumber);
+                }
+                if (_diskBad || (!shouldQuarantineOn401(_c401) && !(_freshDead && _c401 >= 2))) {
                     const _waitV = _diskBad ? 60000 : verify401BackoffForAttempt(_c401);
                     dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
                     blockedUntil.set(sanitizedNumber, Date.now() + _waitV);
@@ -1150,6 +1201,7 @@ function setupAutoRestart(socket, number) {
                 ahmadLog(`Session ${sanitizedNumber}: WhatsApp ne device_removed bheja — user ne phone se linked device hata diya (asli logout)`, 'warning');
             }
             logoutConfirmed.add(sanitizedNumber);   // keeper is number ko dobara connect nahi karega; user khud dobara pair karega
+            try { PI.clearFresh(sanitizedNumber); } catch (_) {}
             // PAIR4: asli 401 logout — DELETE NAHI, QUARANTINE. wasEverOpen
             // delete se PEHLE capture karo (pehle lastOpenAt.delete() backup
             // ke faisle se pehle chalta tha, is liye backup hamesha
@@ -1269,6 +1321,7 @@ function setupAutoRestart(socket, number) {
             // bahar hai: uski state retry ke liye rehne do, jaisa pehle tha.)
             const _ic = socket.authState && socket.authState.creds;
             if (_ic && ((_ic.registered && !_ic.account) || (_ic.account && !_ic.registered))) {
+                piFail(sanitizedNumber, _ic, `adhoori pairing par server ne ${statusCode} se band kiya`);   // v25
                 knownPaired.delete(sanitizedNumber);
                 if (statusCode !== 428 && statusCode !== 405) recordPairFailure(sanitizedNumber);   // 428/405 upar gin chuke
                 await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
@@ -1447,7 +1500,7 @@ async function ahmadPair(number, res = null) {
                 pc = null;
             }
             if (pc && isCachedPairCodeLive(pc, activeSockets, sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber) && res && !res.headersSent) {
-                const cachedResp = { code: pc.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc.at) / 1000)) };
+                const cachedResp = { code: pc.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc.at) / 1000)), mode: pc.mode || 'android' };
                 const cachedWarn = takePairFailureWarning(sanitizedNumber);
                 if (cachedWarn) cachedResp.warning = cachedWarn;
                 pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
@@ -1484,7 +1537,7 @@ async function ahmadPair(number, res = null) {
                         pc2 = null;
                     }
                     if (pc2 && isCachedPairCodeLive(pc2, activeSockets, sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
-                        const waitedResp = { code: pc2.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc2.at) / 1000)) };
+                        const waitedResp = { code: pc2.code, status: 'new_pairing', expiresInSec: Math.max(5, 60 - Math.floor((Date.now() - pc2.at) / 1000)), mode: pc2.mode || 'android' };
                         const waitedWarn = takePairFailureWarning(sanitizedNumber);
                         if (waitedWarn) waitedResp.warning = waitedWarn;
                         pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
@@ -1531,6 +1584,12 @@ async function ahmadPair(number, res = null) {
                     return;
                 }
             }
+        }
+
+        // v25: Android se pair hui lekin kabhi open na hone wali session par user ne dobara code manga — dead session hata do.
+        // SIRF asli user request (website /code ya .pair) par — reconnect timer / keeper (mock res) par NAHI, warna bina maange naya code ban jata hai.
+        if (res && res.req && PI.shouldAbandonFresh(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber) && !lastOpenAt.has(sanitizedNumber)) {
+            await abandonFreshAndroid(sanitizedNumber);
         }
 
         let existingSession = await getSessionFromMongoDB(sanitizedNumber);
@@ -1701,10 +1760,17 @@ async function ahmadPair(number, res = null) {
         // (everOpened ya registered+account) hamesha Android rahegi; sirf
         // unregistered/adhoori pairing Safari tuple se pair hogi, phir
         // pair-success ke baad agli socket full Android identity legi.
-        const socketIdentity = selectSocketIdentity({
-            genuinelyPaired: isGenuinelyPaired(state.creds, lastOpenAt.has(sanitizedNumber)),
-        });
-        if (socketIdentity.dynamic) {
+        // v25: har number ki apni identity. creds mein `ahmadIdentity` ho to wahi; purani sessions (field nahi) jaisi thi waisi (Android);
+        // nayi pairing: pehle Android, us number par pehle fail ho chuka ho to WEB (compatible).
+        const _genuinelyPaired = isGenuinelyPaired(state.creds, lastOpenAt.has(sanitizedNumber));
+        const _pick = PI.pickMode(sanitizedNumber, state.creds, _genuinelyPaired, resolveIdentity());
+        const _piMode = _pick.mode;
+        const socketIdentity = _piMode === 'web'
+            ? webFallbackIdentity()
+            : selectSocketIdentity({ genuinelyPaired: _genuinelyPaired });
+        if (_piMode === 'web') {
+            ahmadLog(`Socket identity: WEB/compatible (${_pick.reason === 'fallback' ? 'Android pairing is number par pehle fail hui thi' : 'session isi identity se pair hui hai'}) — ye mode sab numbers par link hota hai, view-once nahi milti`, 'info');
+        } else if (socketIdentity.dynamic) {
             ahmadLog(`Socket identity: ${socketIdentity.identity} (WA_DYNAMIC_PAIR=1)`, 'info');
             ahmadLog(`Dynamic pair: identity=${socketIdentity.identity === 'safari-pair' ? 'safari' : socketIdentity.identity} (${socketIdentity.reason})`, 'info');
         } else {
@@ -1813,6 +1879,7 @@ async function ahmadPair(number, res = null) {
                         // FIX 27: pehli paired Mongo flush par 5s race timeout (chain 30-60s stall na ho)
                         await Promise.race([flushCredsToDb(sanitizedNumber), delay(5000)]);
                         ahmadLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
+                        try { PI.notePaired(sanitizedNumber); } catch (_) {}   // v25: pair ke baad 'open' tak "fresh" — 516/401 par Android nakami pehchanne ke liye
                         // R0-MARK FIX (2026-12-11): fresh pairing kamyab hote hi purana logout mark
                         // SA AF KARO — 'open' ka intezar mat karo. Mark ka kaam sirf itna tha ke
                         // revoked creds se dobara LOGIN na ho; nayi paired creds disk par
@@ -1854,13 +1921,14 @@ async function ahmadPair(number, res = null) {
                                     if (reconnectTimers.has(sanitizedNumber)) return;
                                     const _kc = conn.authState && conn.authState.creds;
                                     if (!(_kc && _kc.account)) {
-                                        if (Date.now() - pairedAt < 90000) { setTimeout(kickCheck, 5000); return; }   // pair-success ka intezar
-                                        ahmadLog(`⚠️ ${sanitizedNumber}: pair-success 90s mein nahi aaya — pairing server par adhoori reh gayi, login nahi bhej raha (401 aata). Dobara fresh code lo.`, 'error');
+                                        if (Date.now() - pairedAt < PAIR_SUCCESS_WAIT_MS) { setTimeout(kickCheck, 5000); return; }   // pair-success ka intezar (v25: 90s -> 60s, phone khud ~60s mein "couldn't link" kehta hai)
+                                        ahmadLog(`⚠️ ${sanitizedNumber}: pair-success ${Math.round(PAIR_SUCCESS_WAIT_MS / 1000)}s mein nahi aaya — pairing server par adhoori reh gayi, login nahi bhej raha (401 aata). Dobara fresh code lo.`, 'error');
                                         try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(5000)]); } catch (_) {}
                                         knownPaired.delete(sanitizedNumber);
                                         if (global.__pairCodes) delete global.__pairCodes[sanitizedNumber];
                                         pairCodeCooldown.delete(sanitizedNumber);
                                         recordPairFailure(sanitizedNumber);
+                                        piFail(sanitizedNumber, _kc, 'pair-success nahi aaya (server ne Android registration pe pairing poori nahi ki)');   // v25: next code web mode mein
                                         dropSocket(sanitizedNumber, conn);
                                         await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
                                         const qCap = quarantineStaleSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, { force: true });
@@ -2025,8 +2093,8 @@ async function ahmadPair(number, res = null) {
                 // foran haar — fail par saaf Urdu error, kabhi hang nahi.
                 // Android-Safari-display experiment diagnostic: pairing hello
                 // mein asal mein kya display/id ja raha hai, log mein saaf dikhe.
-                const safariClass = androidSafariClassPresentation();
-                const safariDisplay = androidSafariDisplayPresentation();
+                const safariClass = _piMode === 'web' ? null : androidSafariClassPresentation();   // v25: web mode mein Android experiments lagte hi nahi
+                const safariDisplay = _piMode === 'web' ? null : androidSafariDisplayPresentation();
                 if (safariClass) {
                     if (socketIdentity.identity === 'safari-pair') {
                         ahmadLog('Android-Safari-class: dynamic Safari registration chal rahi hai — class experiment is pairing par nahi lagega (display Safari (Mac OS), id 6, registration Safari class, UA MACOS)', 'info');
@@ -2061,7 +2129,7 @@ async function ahmadPair(number, res = null) {
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // AHMAD SHAHZAD-TECH format
                 ahmadLog(`Pairing Code: ${code}`, 'success');
                 if (!global.__pairCodes) global.__pairCodes = {};
-                global.__pairCodes[sanitizedNumber] = { code, at: Date.now(), conn };
+                global.__pairCodes[sanitizedNumber] = { code, at: Date.now(), conn, mode: _piMode };
                 pairCodeCooldown.set(sanitizedNumber, Date.now());   // PAIR2: cooldown sirf code dene par
                 clearPairFailures(sanitizedNumber);   // PAIR3-C: code mil gaya — failure streak reset
                 if (res && !res.headersSent) {
@@ -2069,7 +2137,7 @@ async function ahmadPair(number, res = null) {
                     // website "kuch minute" kehti thi aur user aaram se code dalta tha).
                     // PAIR-401: pichli koshish 401 se mari ho to warning bhi saath bhejo
                     // (pichla code kyun mara, naya code kaise dalna hai).
-                    const freshResp = { code, status: 'new_pairing', expiresInSec: 60 };
+                    const freshResp = { code, status: 'new_pairing', expiresInSec: 60, mode: _piMode };   // v25: 'android' (view-once) ya 'web' (compatible)
                     const freshWarn = takePairFailureWarning(sanitizedNumber);
                     if (freshWarn) freshResp.warning = freshWarn;
                     res.send(freshResp);
@@ -2656,6 +2724,7 @@ router.get('/api/diag', (req, res) => {
         mongoReadyState: (() => { try { return require('mongoose').connection.readyState; } catch (_) { return null; } })(),
         lastOpenSecAgo: Object.fromEntries(Array.from(lastOpenAt.entries()).map(([n, t]) => [n, Math.round((Date.now() - t) / 1000)])),
         ping: (function () { const o = {}; try { const SH = require('./lib/selfheal'); for (const n of activeSockets.keys()) { const s = SH.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
+        pairIdentity: (function () { try { return PI.summary(); } catch (_) { return null; } })(),
         inbound: (function () { const o = {}; try { const IW = require('./lib/inbound-watchdog'); for (const n of activeSockets.keys()) { const s = IW.getStatus(n); if (s) o[n] = s; } } catch (_) {} return o; })(),
         savedSessions: localRegisteredNumbers().length, node: process.version,
         instanceId: INSTANCE_ID, pid: process.pid, deployment: process.env.RAILWAY_DEPLOYMENT_ID || null,
@@ -3177,6 +3246,8 @@ router.get('/code-status', async (req, res) => {
         close: (global.__pairCloses && global.__pairCloses[n]) || null,
         now: Date.now(),
     });
+    // v25: Android mode is number par fail hui — site ko batao ke dobara 'Get Pair Code' dabaye (agla code compatible mode ka hoga)
+    if (st.status !== 'connected' && PI.peekNotice(n)) { st.status = 'dead'; st.retry = 'web'; st.reason = 'Android mode WhatsApp ne qabool nahi kiya — dobara "Get Pair Code" dabayein, ab compatible mode ka code banega.'; }
     res.json(st);
 });
 router.get('/status', async (req, res) => {

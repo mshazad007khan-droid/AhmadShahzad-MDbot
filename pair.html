@@ -117,6 +117,19 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
     }
     tick();cdTimer=setInterval(tick,1000);
   }
+  // v25: code dikhane ke baad 3s par /code-status poll — Android mode fail ho to user ko foran bataye (dobara dabane par compatible mode ka code)
+  var pollT=null;
+  function stopPoll(){if(pollT){clearInterval(pollT);pollT=null}}
+  function startPoll(n){
+    stopPoll();var tries=0;
+    pollT=setInterval(function(){
+      if(++tries>60){stopPoll();return}
+      fetch('/code-status?number='+encodeURIComponent(n)).then(function(r){return r.json()}).then(function(st){
+        if(st.status==='connected'){stopPoll();if(cdTimer){clearInterval(cdTimer);cdTimer=null}$('out').style.display='none';say('✅ Connected! WhatsApp par .menu likhein.','ok')}
+        else if(st.retry==='web'){stopPoll();if(cdTimer){clearInterval(cdTimer);cdTimer=null}$('out').style.display='none';say('⚠️ '+st.reason,'err')}
+      }).catch(function(){});
+    },3000);
+  }
   // optional server picker (shows only when more than one server exists)
   fetch('/api/servers').then(function(r){return r.json()}).then(function(d){
     var s=(d&&d.servers)||[]; if(s.length<2) return;
@@ -134,7 +147,9 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       // PAIR-401: pichli koshish 401 se mari ho to server warning bhejta hai (pichla code
       // kyun mara) — alag #warn mein dikhao, countdown #msg ko har second badalta hai.
       if(j.warning){$('warn').textContent=j.warning;$('warn').style.display='block'}
-      if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60)}
+      // v25: Android mode is number par fail hui thi — compatible (web) mode ka code; user ko ek line mein batao (warning na aaye tab bhi)
+      else if(j.mode==='web'&&j.code){$('warn').textContent='ℹ️ Compatible mode: ye code zaroor link hoga. (Is mode mein WhatsApp view-once photo/video bot ko nahi deta, baqi saari commands chalti hain.)';$('warn').style.display='block'}
+      if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60);startPoll(n)}
       else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. WhatsApp par .menu likhein.','ok')}
       else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}
       else{say('❌ '+(j.message||j.error||'Code nahi ban saka, dobara try karein.'),'err')}

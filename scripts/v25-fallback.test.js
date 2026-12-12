@@ -99,6 +99,13 @@ t('web par kamyab number ka flag open ke baad bhi rehta hai', () => {
     assert.strictEqual(PI.chooseMode(n, 'android'), 'web');
 });
 
+t('peekNotice consume nahi karta', () => {
+    fresh(); const n = '923001112222';
+    PI.noteFailure(n, {}, 'x');
+    assert.strictEqual(PI.peekNotice(n), true); assert.strictEqual(PI.peekNotice(n), true);
+    assert.strictEqual(PI.takeNotice(n), true); assert.strictEqual(PI.peekNotice(n), false);
+});
+
 t('notice ek baar milta hai', () => {
     fresh(); const n = '923001112222';
     PI.noteFailure(n, {}, 'x');
