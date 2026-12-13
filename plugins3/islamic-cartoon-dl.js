@@ -201,13 +201,15 @@ cmd({
         if (!validYT) return ctx.reply('❌ Invalid YouTube link!');
 
         const thumb = videoThumbnail || `https://i.ytimg.com/vi/${validYT[1]}/sddefault.jpg`;
-        await conn.sendMessage(ctx.from, {
+        // v32: card download ke saath (intezar nahi)
+        const cardP = conn.sendMessage(ctx.from, {
             image: { url: thumb },
             caption: `🎵 *${videoTitle || query}*\n⬇️ Downloading naat...`
-        }, { quoted: mek });
+        }, { quoted: mek }).catch(() => {});
 
         // FIX: download par 180s overall budget (retry loop ~366s tak latka rehta tha)
         const data = await mediaDl.withTimeout(downloadWithRetry(videoUrl, '360'), 180000, 'DOWNLOAD_TIMEOUT');
+        await cardP;
 
         await conn.sendMessage(ctx.from, {
             video: data.buffer || { url: data.downloadUrl },

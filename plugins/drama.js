@@ -78,7 +78,7 @@ cmd({
             // Apne server par yt-dlp se download (koi third-party API nahi)
             // FIX: lambi download par 15 min overall timeout + har height 8 min mein bandhi
             // (pehle ek 480p koshish 20 min tak chal kar poora budget kha jati thi).
-            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024, timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024, heights: [360, 480, 240, 144], timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
 
             const title = cleanFileName(video.title);
             const mb = (dl.size / 1048576).toFixed(0);

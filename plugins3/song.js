@@ -242,7 +242,7 @@ async function searchSong(query) {
     // URL se seedha kaam chalao, search ka wait na karo.
     if (/youtube\.com|youtu\.be/i.test(query)) {
         try {
-            const r = await withTimeout(yts(query), CONFIG.searchTimeout, 'SEARCH_TIMEOUT');
+            const r = await withTimeout(yts(query), 4000, 'SEARCH_TIMEOUT');   // v32: link par sirf 4s (title/thumbnail ke liye)
             if (r?.videos?.[0]) return r.videos[0];
         } catch (_) { /* slow search — URL hi kaafi hai */ }
         return { url: query, title: 'YouTube Audio', timestamp: 'Unknown', author: { name: 'Unknown' } };
@@ -279,7 +279,7 @@ cmd({
         return ctx.reply(t('song_usage', { bot: config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃' }));
     }
 
-    await conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } });
+    conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
 
     let localReason = '';
     try {
@@ -292,19 +292,20 @@ cmd({
             `⏱️ ${video.timestamp || 'Unknown'}\n\n` +
             `⬇️ Preparing audio…`;
         const thumbnail = video.thumbnail || video.image || video.thumbnails?.[0]?.url;
-        if (thumbnail) {
-            try {
-                await conn.sendMessage(ctx.from, {
-                    image: { url: thumbnail },
-                    caption: songCaption
-                }, { quoted: mek });
-            } catch (thumbnailError) {
-                console.warn('[AHMAD SHAHZAD MUSIC] Thumbnail send failed:', thumbnailError.message);
+        // v32: card ab download ke SAATH bheja jata hai (pehle uska intezar hota tha —
+        // 1-3 second zaya). Audio bhejne se pehle card ka await niche hota hai taake order wahi rahe.
+        const cardP = (async () => {
+            if (thumbnail) {
+                try {
+                    await conn.sendMessage(ctx.from, { image: { url: thumbnail }, caption: songCaption }, { quoted: mek });
+                } catch (thumbnailError) {
+                    console.warn('[AHMAD SHAHZAD MUSIC] Thumbnail send failed:', thumbnailError.message);
+                    await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
+                }
+            } else {
                 await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
             }
-        } else {
-            await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
-        }
+        })().catch(() => {});
 
         const baseName = (video.title || 'AHMAD SHAHZAD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'AHMAD SHAHZAD-Song';
 
@@ -338,6 +339,7 @@ cmd({
             return { buffer: buf, ext: e, finalTitle: title };
         })();
         const acquired = await withTimeout(acquireAudio, CONFIG.downloadBudgetMs, 'DOWNLOAD_TIMEOUT');
+        await cardP;
         let buffer = acquired.buffer;
         let ext = acquired.ext;
         let finalTitle = acquired.finalTitle;
@@ -353,10 +355,10 @@ cmd({
             ptt: false
         }, { quoted: mek });
 
-        await conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } });
+        conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {
         console.error('[AHMAD SHAHZAD SONG ERROR]', error.code || error.response?.status || error.message || 'Unknown error');
-        await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } });
+        conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
 
         if (error.message === 'TOO_LARGE') return ctx.reply(t('song_too_big'));
         if (error.message === 'NO_RESULT') return ctx.reply(t('song_not_found'));

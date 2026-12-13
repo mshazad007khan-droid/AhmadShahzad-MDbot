@@ -8,10 +8,12 @@ ENV NODE_ENV=production \
     NPM_CONFIG_AUDIT=false
 
 # git: some npm deps are fetched from github, python3/ffmpeg: yt-dlp + media tools
+# v32: yt-dlp[default] (sirf 'yt-dlp' nahi) — isme yt-dlp-ejs aata hai jo YouTube ka JS challenge solve karta hai.
+# Bina iske cookies ke bawajood formats nahi milte / download fail hota hai.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
- && pip3 install --no-cache-dir --break-system-packages -U yt-dlp \
+ && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
  && yt-dlp --version
 
 WORKDIR /app

@@ -21,10 +21,11 @@ function make({ pattern, alias, icon, title, desc, category = 'video', defaults,
             const v = await vh.findVideo(queries, { minSec: min, maxSec: max, random: !name });
             if (!v) return reply(t('pack_not_found'));
             const caption = vh.infoCaption(icon, title, v);
-            await conn.sendMessage(chat, { image: { url: v.thumbnail }, caption: caption + (long ? '\n' + t('pack_downloading_long') : '\n' + t('video_sending')) }, { quoted: mek }).catch(() => {});
+            // v32: card download ke saath jata hai (pehle uska intezar hota tha)
+            const cardP = conn.sendMessage(chat, { image: { url: v.thumbnail }, caption: caption + (long ? '\n' + t('pack_downloading_long') : '\n' + t('video_sending')) }, { quoted: mek }).catch(() => {});
             conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
             if (long) await vh.sendLong(conn, chat, mek, v, caption);
-            else await vh.sendShort(conn, chat, mek, v, caption);
+            else await vh.sendShort(conn, chat, mek, v, caption, 480, cardP);
             conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (e) {
             console.error(`[${pattern.toUpperCase()}]`, (e.details && e.details.join(' | ')) || e.message);
@@ -53,6 +54,13 @@ make({
     icon: '💕', title: 'ROMANTIC VIDEO', desc: 'Romantic videos / status (random ya naam se)',
     defaults: ['romantic whatsapp status video', 'romantic song status 30 second', 'romantic video song status', 'love status video hindi', 'romantic urdu poetry video', 'romantic couple status video'],
     withName: (n) => [`${n} romantic video`, `${n} romantic status`, `${n} love song video`],
+    min: 8, max: 8 * 60
+});
+make({
+    pattern: 'sadvideo', alias: ['sadvid', 'sadstatus', 'sadvideos', 'sadvideostatus'],
+    icon: '😢', title: 'SAD VIDEO', desc: 'Sad videos / status (random ya naam se)',
+    defaults: ['sad whatsapp status video', 'sad song status 30 second', 'sad urdu poetry video status', 'broken heart status video', 'sad hindi song status video', 'emotional sad status video', 'dard bhari shayari status video'],
+    withName: (n) => [`${n} sad video`, `${n} sad status`, `${n} sad song video`],
     min: 8, max: 8 * 60
 });
 make({

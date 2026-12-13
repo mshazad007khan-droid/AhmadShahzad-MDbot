@@ -54,8 +54,50 @@ function clearCookieEnv() {
 test.beforeEach(() => { clearCookieEnv(); });
 test.afterEach(() => { clearCookieEnv(); });
 
-test('YT_CLIENTS ladder: plain android client default ke foran baad', () => {
-    assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android', 'android_vr', 'tv']);
+test('YT_CLIENTS ladder (v31): default, phir android_vr / tv / web_safari / mweb / tv_simply', () => {
+    assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv', 'web_safari', 'mweb', 'tv_simply']);
+});
+
+// ── v32: hedged search ──
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+test('firstNonEmpty: primary jaldi de to secondary kabhi nahi chalta', async () => {
+    let secondCalled = false;
+    const r = await mediaDl.firstNonEmpty(async () => [{ id: 1 }], async () => { secondCalled = true; return [{ id: 2 }]; }, 50);
+    await sleep(80);
+    assert.deepEqual(r, [{ id: 1 }]);
+    assert.equal(secondCalled, false);
+});
+
+test('firstNonEmpty: primary slow ho to secondary delay ke baad saath chalta hai aur jeet jata hai', async () => {
+    const t0 = Date.now();
+    const r = await mediaDl.firstNonEmpty(async () => { await sleep(600); return [{ id: 1 }]; }, async () => [{ id: 2 }], 50);
+    assert.deepEqual(r, [{ id: 2 }]);
+    assert.ok(Date.now() - t0 < 400, 'secondary ke liye primary ka poora intezar nahi hona chahiye');
+});
+
+test('firstNonEmpty: primary khaali / error ho to foran secondary', async () => {
+    const r1 = await mediaDl.firstNonEmpty(async () => null, async () => [{ id: 2 }], 5000);
+    assert.deepEqual(r1, [{ id: 2 }]);
+    const r2 = await mediaDl.firstNonEmpty(async () => { throw new Error('x'); }, async () => [{ id: 3 }], 5000);
+    assert.deepEqual(r2, [{ id: 3 }]);
+});
+
+test('firstNonEmpty: dono khaali hon to [] (hang nahi)', async () => {
+    const r = await mediaDl.firstNonEmpty(async () => null, async () => { throw new Error('y'); }, 5000);
+    assert.deepEqual(r, []);
+});
+
+test('searchYouTube: cookies hon aur yt-dlp slow ho to yt-search bhi saath chalta hai', async () => {
+    process.env.YTDLP_COOKIES = b64(makeCookiesText(true));
+    process.env.SEARCH_HEDGE_MS = '30';
+    try {
+        const res = await mediaDl.searchYouTube('test song', {
+            ytSearch: async () => ({ videos: [{ videoId: 'yts1', title: 'YTS' }] }),
+            viaYtDlp: async () => { await sleep(800); return [{ videoId: 'dlp1', title: 'DLP' }]; }
+        });
+        assert.equal(res[0].videoId, 'yts1');
+    } finally { delete process.env.SEARCH_HEDGE_MS; }
 });
 
 test('YTDLP_COOKIES mein base64 cookies text resolve hota hai', () => {
