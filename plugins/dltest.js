@@ -88,9 +88,9 @@ const COOKIE_STR = {
         ar: 'تعذّر العثور على الملف في YTDLP_COOKIES (المسار غير صحيح)'
     },
     running: {
-        ur: '🧪 Check chal raha hai… (30-60 second)',
-        en: '🧪 Check is running… (30-60 seconds)',
-        ar: '🧪 جارٍ الفحص… (30-60 ثانية)'
+        ur: '🧪 Check chal raha hai… (30-45 second)',
+        en: '🧪 Check is running… (30-45 seconds)',
+        ar: '🧪 جارٍ الفحص… (30-45 ثانية)'
     },
     owner_only: {
         ur: '⛔ Sirf bot owner.',
@@ -144,9 +144,11 @@ cmd({
     const LANG = langMod.getLang(ctx);
     if (!(ctx.isCreator || ctx.isOwner)) return ctx.reply(ct('owner_only', LANG));
     const url = ((ctx.q || '').match(/https?:\/\/\S+/) || ['https://www.youtube.com/watch?v=dQw4w9WgXcQ'])[0];
-    await ctx.reply(ct('running', LANG));
+    try { await ctx.reply(ct('running', LANG)); } catch (_) { /* report phir bhi bhejo */ }
     try {
-        const report = await mediaDl.diagnose(url);
+        // diagnose() khud bandha hua hai (~45s); ye bahar wali hadd sirf is
+        // liye hai ke kuch bhi latke to owner ko jawab lazmi mile.
+        const report = await mediaDl.withTimeout(mediaDl.diagnose(url), 55000, 'DLTEST_TIMEOUT');
         const block = cookiesBlock(getCookiesStatus(), LANG);
         // diagnose() ki purani cookies line hata kar nayi tafseel wahan lagao —
         // baaki report byte-identical rehti hai.

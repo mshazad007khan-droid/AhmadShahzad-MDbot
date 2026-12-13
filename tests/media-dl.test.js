@@ -238,3 +238,67 @@ test('cookies: base64url + whitespace wala base64 bhi decode hota hai', () => {
     const cs = mediaDl.cookiesStatus();
     assert.equal(cs.found, true);
 });
+
+// ── .dltest diagnose(): hamesha report, bandha waqt, wajah + natija ──
+function diagDeps(over = {}) {
+    return {
+        ensureYtDlp: async () => '/fake/yt-dlp',
+        run: async (bin, args) => {
+            if (args.includes('--version')) return { out: '2026.01.01\n', err: '' };
+            if (args.includes('-version')) return { out: 'ffmpeg version 6.0', err: '' };
+            return { out: '', err: '' };
+        },
+        searchMany: async () => [{ id: 'a' }, { id: 'b' }],
+        cookiesStatus: () => ({ found: true, source: 'YTDLP_COOKIES_B64', count: 13, reason: 'OK' }),
+        tryClients: async (url, fn) => fn(['--extractor-args', 'youtube:player_client=mweb'], 25000),
+        ...over
+    };
+}
+
+test('diagnose: sab theek ho to natija "sab theek" + client + search count', async () => {
+    const r = await mediaDl.diagnose('https://www.youtube.com/watch?v=x', diagDeps());
+    const s = String(r);
+    assert.match(s, /Search test: 2 results/);
+    assert.match(s, /YouTube test: video info mil gayi \(client: mweb/);
+    assert.match(s, /Natija: sab theek hai/);
+    assert.match(s, /Kul waqt:/);
+    assert.equal(r.cookies.found, true);
+});
+
+test('diagnose: cookies lagi hon phir bhi bot-block = cookies_or_ip natija', async () => {
+    const deps = diagDeps({
+        tryClients: async () => {
+            const e = new Error('yt-dlp exit 1: Sign in to confirm you are not a bot');
+            e.details = ['default: Sign in to confirm you are not a bot', 'mweb: HTTP Error 403'];
+            throw e;
+        }
+    });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /YouTube test fail.*wajah: cookies_or_ip/);
+    assert.match(s, /cookies purani\/rotate ho gayi hain ya server IP sakht block/);
+});
+
+test('diagnose: cookies na hon + bot-block = IP block natija', async () => {
+    const deps = diagDeps({
+        cookiesStatus: () => ({ found: false, source: null, count: 0, reason: 'MISSING' }),
+        tryClients: async () => { throw new Error('Sign in to confirm you are not a bot'); }
+    });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /Natija: IP block lagta hai aur cookies bhi nahi lagi/);
+});
+
+test('diagnose: yt-dlp na mile to bhi report + natija (throw nahi)', async () => {
+    const deps = diagDeps({ ensureYtDlp: async () => { throw new Error('YTDLP_UNAVAILABLE'); } });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /yt-dlp nahi mila/);
+    assert.match(s, /Natija: yt-dlp ka masla hai/);
+});
+
+test('classifyDiagError: classes sahi pehchanta hai', () => {
+    assert.equal(mediaDl.classifyDiagError('HTTP Error 429: Too Many Requests', false), 'ip_block_no_cookies');
+    assert.equal(mediaDl.classifyDiagError('The provided YouTube account cookies are no longer valid', true), 'cookies_or_ip');
+    assert.equal(mediaDl.classifyDiagError('getaddrinfo ENOTFOUND www.youtube.com', true), 'network');
+    assert.equal(mediaDl.classifyDiagError('TIMEOUT', true), 'timeout');
+    assert.equal(mediaDl.classifyDiagError('Private video. Sign in if you have been granted access', true), 'private_video');
+    assert.equal(mediaDl.classifyDiagError('Requested format is not available', true), 'format');
+});
