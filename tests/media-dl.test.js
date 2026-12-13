@@ -54,8 +54,9 @@ function clearCookieEnv() {
 test.beforeEach(() => { clearCookieEnv(); });
 test.afterEach(() => { clearCookieEnv(); });
 
-test('YT_CLIENTS ladder (v31): default, phir android_vr / tv / web_safari / mweb / tv_simply', () => {
+test('YT_CLIENTS ladder: v31 list + cookies ke saath web-family', () => {
     assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv', 'web_safari', 'mweb', 'tv_simply']);
+    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'mweb', 'web_safari', 'android_vr', 'tv']);
 });
 
 // ── v32: hedged search ──
@@ -139,7 +140,7 @@ test('auth cookie ke baghair cookies NO_AUTH_COOKIE batati hain', () => {
     assert.equal(cs.reason, 'NO_AUTH_COOKIE');
 });
 
-test('searchYouTube: cookies hon to viaYtDlp pehle, ytSearch bilkul nahi', async () => {
+test('searchYouTube: cookies hon to viaYtDlp primary, fast ho to secondary nahi chalta (hedged)', async () => {
     process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
     const order = [];
     const deps = {
@@ -152,7 +153,7 @@ test('searchYouTube: cookies hon to viaYtDlp pehle, ytSearch bilkul nahi', async
     assert.equal(res[0].videoId, 'dlp1');
 });
 
-test('searchYouTube: cookies hon aur viaYtDlp khaali ho to ytSearch fallback', async () => {
+test('searchYouTube: viaYtDlp khaali ho to ytSearch results jeet-te hain', async () => {
     process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
     const order = [];
     const deps = {
@@ -160,29 +161,32 @@ test('searchYouTube: cookies hon aur viaYtDlp khaali ho to ytSearch fallback', a
         viaYtDlp: async () => { order.push('viaYtDlp'); return null; }
     };
     const res = await mediaDl.searchYouTube('test song', deps);
-    assert.deepEqual(order, ['viaYtDlp', 'ytSearch']);
+    assert.deepEqual(order.sort(), ['viaYtDlp', 'ytSearch']);
     assert.equal(res[0].videoId, 'yts1');
 });
 
-test('searchYouTube: cookies na hon to ytSearch pehle, viaYtDlp bilkul nahi', async () => {
+test('searchYouTube: cookies na hon to ytSearch primary, slow ho to viaYtDlp hedge jeet-ta hai', async () => {
     const order = [];
+    process.env.SEARCH_HEDGE_MS = '30';
     const deps = {
-        ytSearch: async () => { order.push('ytSearch'); return { videos: [{ videoId: 'yts1', title: 'YTS' }] }; },
-        viaYtDlp: async () => { order.push('viaYtDlp'); return { videoId: 'dlp1', title: 'DLP' }; }
+        ytSearch: async () => { order.push('ytSearch'); await new Promise(r => setTimeout(r, 200)); return { videos: [{ videoId: 'yts1', title: 'YTS' }] }; },
+        viaYtDlp: async () => { order.push('viaYtDlp'); return [{ videoId: 'dlp1', title: 'DLP' }, { videoId: 'dlp2', title: 'DLP2' }]; }
     };
     const res = await mediaDl.searchYouTube('test song', deps);
-    assert.deepEqual(order, ['ytSearch']);
-    assert.equal(res[0].videoId, 'yts1');
+    delete process.env.SEARCH_HEDGE_MS;
+    assert.deepEqual(order.sort(), ['viaYtDlp', 'ytSearch']);
+    assert.equal(res.length, 2);
+    assert.equal(res[0].videoId, 'dlp1');
 });
 
-test('searchYouTube: cookies na hon aur ytSearch khaali ho to viaYtDlp fallback', async () => {
+test('searchYouTube: ytSearch khaali ho to viaYtDlp results jeet-te hain', async () => {
     const order = [];
     const deps = {
         ytSearch: async () => { order.push('ytSearch'); return { videos: [] }; },
         viaYtDlp: async () => { order.push('viaYtDlp'); return { videoId: 'dlp1', title: 'DLP' }; }
     };
     const res = await mediaDl.searchYouTube('test song', deps);
-    assert.deepEqual(order, ['ytSearch', 'viaYtDlp']);
+    assert.deepEqual(order.sort(), ['viaYtDlp', 'ytSearch']);
     assert.equal(res[0].videoId, 'dlp1');
 });
 
@@ -218,4 +222,19 @@ test('explainError ip_block: cookies lagi hon to koi cookie-wajah nahi dikhata',
     const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), 'en');
     assert.match(msg, /YouTube has blocked the server IP/);
     assert.doesNotMatch(msg, /MISSING|PATH_NOT_FOUND|NO_AUTH_COOKIE|INVALID_FORMAT|Cookie problem/);
+});
+
+
+test('cookies: header ke baghair tab-format export bhi valid hai', () => {
+    const noHeader = makeCookiesText(true).split('\n').filter(l => !l.startsWith('#')).join('\n');
+    process.env.YTDLP_COOKIES_B64 = b64(noHeader);
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, true);
+});
+
+test('cookies: base64url + whitespace wala base64 bhi decode hota hai', () => {
+    const urlSafe = Buffer.from(makeCookiesText(true), 'utf8').toString('base64url');
+    process.env.YTDLP_COOKIES_B64 = urlSafe.slice(0, 100) + '\n ' + urlSafe.slice(100);
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, true);
 });
