@@ -49,56 +49,31 @@ function isYoutubeUrl(text) {
   return patterns.some(pattern => pattern.test(text));
 }
 
-// Search — via yt-search (local library, no third-party API needed)
-async function searchYoutube(query) {
-  const search = await yts(query);
-  if (!search || !search.videos || search.videos.length === 0) {
-    throw new Error('No videos found for your query.');
-  }
-  const topVideo = search.videos[0];
-  return {
-    title: topVideo.title,
-    videoUrl: topVideo.url,
-    author: topVideo.author?.name || 'Unknown',
-    thumbnail: topVideo.thumbnail
-  };
+// v31: .yt ab .video wali mazboot pipeline use karta hai (yt-dlp + clients + cookies + API fallbacks)
+const mediaDl = require('../../lib/media-dl');
+async function downloadYoutube(url) {
+  let meta = { title: 'YouTube Video', author: 'Unknown', thumbnail: null };
+  try {
+    const r = await Promise.race([yts(url), new Promise((_, rej) => setTimeout(() => rej(new Error('t')), 12000))]);
+    const v = r && r.videos && r.videos[0];
+    if (v) meta = { title: v.title, author: v.author?.name || 'Unknown', thumbnail: v.thumbnail };
+  } catch (_) { /* metadata optional */ }
+  const { buffer } = await mediaDl.withTimeout(mediaDl.downloadVideo(url, 720), 180000, 'DOWNLOAD_TIMEOUT');
+  if (!buffer || !buffer.length) throw new Error('Empty video');
+  return { buffer, ...meta };
 }
 
-// Download — tries ytdl-core first (direct from YouTube), then the backup API
-async function downloadYoutube(url) {
-  try {
-    const info = await ytdl.getInfo(url);
-    const durationSec = parseInt(info.videoDetails.lengthSeconds || '0', 10);
-    if (durationSec > 0 && durationSec <= 300) {
-      const stream = ytdl.downloadFromInfo(info, { quality: '18' });
-      const buffer = await streamToBuffer(stream);
-      if (buffer && buffer.length > 0) {
-        return {
-          buffer,
-          title: info.videoDetails.title,
-          author: info.videoDetails.author?.name || 'Unknown',
-          thumbnail: info.videoDetails.thumbnails?.[0]?.url || null
-        };
-      }
-    }
-  } catch (e) {
-    console.log('ytdl-core failed for .yt, trying backup API:', e.message);
+// Search — pehle shared searchYouTube (yt-search + yt-dlp fallback), phir purana yt-search
+async function searchYoutube(query) {
+  let list = [];
+  try { list = await mediaDl.searchYouTube(query); } catch (_) {}
+  if (!list || !list.length) {
+    const search = await yts(query);
+    list = (search && search.videos) || [];
   }
-
-  // Fallback: third-party API
-  const apiUrl = `https://backend1.tioo.eu.org/YouTube?url=${encodeURIComponent(url)}`;
-  const response = await fetchWithRetry(apiUrl, 3, 20000);
-  const data = response.data;
-  if (!data?.status || !data?.mp4) {
-    throw new Error('Could not extract video — it may be unavailable or too long.');
-  }
-  const videoResp = await axios.get(data.mp4, { responseType: 'arraybuffer', timeout: 90000, maxContentLength: Infinity, maxBodyLength: Infinity });
-  return {
-    buffer: Buffer.from(videoResp.data),
-    title: data.title || 'YouTube Video',
-    author: data.author || 'Unknown',
-    thumbnail: data.thumbnail || null
-  };
+  if (!list.length) throw new Error('No videos found for your query.');
+  const top = list[0];
+  return { title: top.title, videoUrl: top.url, author: top.author?.name || 'Unknown', thumbnail: top.thumbnail };
 }
 
 module.exports = {
@@ -148,8 +123,8 @@ module.exports = {
     } catch (error) {
       console.error('YouTube plugin error:', error.message);
       let errorMsg = '❌ Failed to download.';
-      if (error.code === 'ECONNABORTED') errorMsg += ' Request timed out.';
-      else errorMsg += ` ${error.message}`;
+      if (error.message === 'DOWNLOAD_TIMEOUT') errorMsg += ' Download time out ho gaya — dobara try karo.';
+      else { let why = ''; try { why = mediaDl.explainError(error, 'ur'); } catch (_) {} errorMsg += why ? `\n\n💡 ${why}` : ` ${error.message}`; }
       await reply(errorMsg);
       await react('❌');
     }
