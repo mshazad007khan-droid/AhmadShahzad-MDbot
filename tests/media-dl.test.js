@@ -217,11 +217,11 @@ test('explainError ip_block: auth cookie na ho to NO_AUTH_COOKIE dikhata hai', (
     assert.match(msg, /NO_AUTH_COOKIE/);
 });
 
-test('explainError ip_block: cookies lagi hon to koi cookie-wajah nahi dikhata', () => {
+test('explainError ip_block: cookies lagi hon to "cookies lagao" nahi, purani/rotate wajah', () => {
     process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
     const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), 'en');
-    assert.match(msg, /YouTube has blocked the server IP/);
-    assert.doesNotMatch(msg, /MISSING|PATH_NOT_FOUND|NO_AUTH_COOKIE|INVALID_FORMAT|Cookie problem/);
+    assert.match(msg, /Cookies are loaded but YouTube is still blocking/);
+    assert.doesNotMatch(msg, /MISSING|PATH_NOT_FOUND|NO_AUTH_COOKIE|INVALID_FORMAT|Cookie problem|put it in the YTDLP_COOKIES_B64/);
 });
 
 
@@ -300,5 +300,73 @@ test('classifyDiagError: classes sahi pehchanta hai', () => {
     assert.equal(mediaDl.classifyDiagError('getaddrinfo ENOTFOUND www.youtube.com', true), 'network');
     assert.equal(mediaDl.classifyDiagError('TIMEOUT', true), 'timeout');
     assert.equal(mediaDl.classifyDiagError('Private video. Sign in if you have been granted access', true), 'private_video');
-    assert.equal(mediaDl.classifyDiagError('Requested format is not available', true), 'format');
+    assert.equal(mediaDl.classifyDiagError('Requested format is not available', true), 'no_formats');
+    assert.equal(mediaDl.classifyDiagError('NO_OUTPUT_FILE', true), 'format');
+});
+
+// ── Format selectors: ultimate fallbacks, storyboard bahar ──
+test('AUDIO_FORMAT: caps pehle, ba/b/worst fallbacks aakhir mein', () => {
+    const f = mediaDl.AUDIO_FORMAT;
+    assert.match(f, /^ba\[ext=m4a\]\[abr<=\?160\]/);
+    assert.match(f, /\/ba\/b\[ext=mp4\]\/b\/bv\*\+ba\/worst\[acodec!=none\]\/worst\[vcodec!=none\]$/);
+});
+
+test('videoFormat: 480 progressive pehle, 720 merged pehle, dono worst fallback par khatam', () => {
+    assert.match(mediaDl.videoFormat(480), /^b\[vcodec\^=avc1\]\[height<=\?480\]\[ext=mp4\]/);
+    assert.match(mediaDl.videoFormat(720), /^bv\*\[vcodec\^=avc1\]\[height<=\?720\]\+ba\[ext=m4a\]/);
+    for (const h of [240, 360, 480, 720]) {
+        assert.match(mediaDl.videoFormat(h), /\/bv\*\+ba\/b\/worst\[vcodec!=none\]$/);
+        assert.match(mediaDl.videoFormat(h), new RegExp(`height<=\\?${h}`));
+    }
+});
+
+test('diagnose: YouTube test asli AUDIO_FORMAT use karta hai', async () => {
+    let seenArgs = null;
+    const deps = diagDeps({
+        run: async (bin, args) => {
+            if (args.includes('--version')) return { out: '2026.01.01\n', err: '' };
+            if (args.includes('-version')) return { out: 'ffmpeg version 6.0', err: '' };
+            seenArgs = args;
+            return { out: '', err: '' };
+        }
+    });
+    await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps);
+    const fi = seenArgs.indexOf('-f');
+    assert.ok(fi !== -1);
+    assert.equal(seenArgs[fi + 1], mediaDl.AUDIO_FORMAT);
+});
+
+test('diagnose: sab clients format-unavailable = no_formats natija + har client dikhta hai', async () => {
+    const deps = diagDeps({
+        tryClients: async () => {
+            const e = new Error('yt-dlp exit 1: ERROR: [youtube] x: Requested format is not available');
+            e.details = [
+                'default: yt-dlp exit 1: Requested format is not available',
+                'mweb: yt-dlp exit 1: Requested format is not available',
+                'web_safari: yt-dlp exit 1: Requested format is not available',
+                'android_vr: yt-dlp exit 1: Requested format is not available',
+                'tv: yt-dlp exit 1: Requested format is not available'
+            ];
+            throw e;
+        }
+    });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /wajah: no_formats, 5 client errors/);
+    for (const c of ['default', 'mweb', 'web_safari', 'android_vr', 'tv']) assert.match(s, new RegExp('• ' + c + ':'));
+    assert.match(s, /playable formats hi nahi de raha/);
+});
+
+test('explainError: format fail + cookies lagi hon to "cookies lagao" nahi, asli wajah + yt-dlp line', () => {
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
+    const e = new Error('LOCAL_DOWNLOAD_FAILED');
+    e.details = [
+        'android_vr: yt-dlp exit 1: ERROR: [youtube] x: Requested format is not available',
+        'backend1.tioo.eu.org: no link'
+    ];
+    const msg = mediaDl.explainError(e, 'ur');
+    assert.match(msg, /playable formats hi nahi de raha/);
+    assert.match(msg, /Cookies lagi hui hain phir bhi/);
+    assert.doesNotMatch(msg, /YTDLP_COOKIES_B64 env mein daalo/);
+    assert.match(msg, /Requested format is not available/);
+    assert.doesNotMatch(msg, /no link/);
 });
