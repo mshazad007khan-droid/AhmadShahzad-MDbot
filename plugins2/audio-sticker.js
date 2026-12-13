@@ -1,13 +1,13 @@
 // plugins2/audio-sticker.js (v13.5) — .audiosticker  (short: .as)
 // Kisi VIDEO par reply karke .as likho -> WhatsApp ka NATIVE SOUND STICKER (sticker par speaker icon, tap karo to awaaz).
-// Ye lib/soundsticker.js se jata hai (alag WebP + Opus upload, field 134). Agar native send fail ho (purana WhatsApp / Baileys) to
-// khud purane tareeqe par aa jata hai: sticker + voice note.
+// Ye lib/soundsticker.js se jata hai (alag WebP + Opus upload, field 134). HAMESHA EK HI message —
+// sticker aur awaaz kabhi alag alag nahi jate. WhatsApp sound sticker ki hadd 30s hai, isliye
+// lambi video ke pehle 30 second ka sticker banta hai (audio 29.9s, taake hadd se bahar na jaye).
 //
-//   .as            -> POORI video ka sticker + POORI awaaz (jitni lambi video, utna lamba)
-//                     chhoti (<=10s) par native sound sticker, lambi par sticker + full voice note
-//   .as legacy     -> seedha purana tareeqa: sticker + voice note
-//   .as 6          -> sirf pehle 6 second (number do to utna hi, warna poora)
-//   .as note/.asnote -> gol (round) video-note, awaaz ke saath; 60s se lambi ho to hisso mein poori
+//   .as            -> EK native sound sticker (max 30s)
+//   .as 6          -> sirf pehle 6 second ka sound sticker (number max 30 tak)
+//   .as note/.asnote -> EK gol (round) video-note, awaaz ke saath (max 60s, hisse nahi)
+//   .as legacy     -> purana tareeqa: sticker + voice note alag (sirf khud likho to)
 //   .as sticker    -> sirf sticker (bina awaaz)
 //   .as voice      -> sirf awaaz (voice note)
 const fs = require('fs');
@@ -22,7 +22,16 @@ const skipvoice = require('../lib/skipvoice');
 
 const MAX_IN = 100 * 1024 * 1024;
 const MAX_STICKER = 950 * 1024;          // WhatsApp animated sticker limit ~1MB
+const MAX_AS = 30;                       // WhatsApp sound sticker ki hadd: 30s
+const MAX_AS_AUDIO = 29.9;               // audio thoda sa kam, taake 30s hadd cross na ho
+const MAX_NOTE = 60;                     // WhatsApp gol video-note ki hadd: 60s
 const PACK = 'AhmadShahzad-MD';
+
+// .as ki lambai: manga hua ya video ki lambai, jo chhota ho, lekin kabhi 30s se zyada nahi
+const asSecs = (want, dur) => Math.min(want || dur || MAX_AS, dur || Infinity, MAX_AS);
+const asAudioSecs = (secs) => Math.min(secs, MAX_AS_AUDIO);
+// .asnote ki lambai: EK hi note, kabhi 60s se zyada nahi (hisse nahi bante)
+const noteLen = (want, dur) => Math.min(want || dur || MAX_NOTE, dur || MAX_NOTE, MAX_NOTE);
 
 async function getVideo(m, mek) {
     const tryMsg = async (msg) => {
@@ -89,8 +98,8 @@ async function addExif(webp) {
     } catch (_) { return webp; }
 }
 
-// Lambi video = kam fps/size/quality, taake POORI duration WhatsApp sticker size (~950KB) mein aa jaye.
-// Duration kabhi nahi kaatti — quality girti hai, lambai nahi.
+// Lambi video = kam fps/size/quality, taake sticker WhatsApp sticker size (~950KB) mein aa jaye.
+// (.as default max 30s hai; .as sticker/legacy poori lambai par yehi ladder istemal karte hain.)
 function stickerTries(secs) {
     const d = Number(secs) || 0;
     if (d && d <= 10) return [{ fps: 15, size: 512, q: 45 }, { fps: 12, size: 512, q: 32 }, { fps: 10, size: 400, q: 24 }, { fps: 8, size: 320, q: 18 }];
@@ -103,13 +112,6 @@ function stickerTries(secs) {
 const convTimeout = (secs) => Math.min(600000, 120000 + Math.max(0, Number(secs) || 60) * 2000);
 const tArg = (secs) => (Number(secs) > 0 ? ['-t', String(secs)] : []);   // secs=0 -> poori video, koi -t nahi
 const voiceBitrate = (secs) => (!secs || secs <= 120 ? '48k' : secs <= 300 ? '32k' : '24k');
-function noteParts(secs) {          // WhatsApp round note ek baar mein 60s — lambi ho to hisse, lekin poori
-    const d = Number(secs) || 0;
-    if (!d || d <= 60) return [{ start: 0, len: d || 60 }];
-    const parts = [];
-    for (let at = 0; at < d; at += 60) parts.push({ start: at, len: Math.min(60, d - at) });
-    return parts;
-}
 
 async function makeSticker(input, dir, secs, fit) {
     const out = path.join(dir, 'st.webp');
@@ -143,7 +145,7 @@ async function makeSticker(input, dir, secs, fit) {
     return addExif(last);
 }
 
-async function makeVoice(input, dir, secs) {   // POORI awaaz, kabhi kaatti nahi; lambi ho to bitrate kam
+async function makeVoice(input, dir, secs) {   // sirf .as voice/legacy ke liye; lambi ho to bitrate kam
     const out = path.join(dir, 'v.ogg');
     await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', ...tArg(secs), '-i', input, '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', voiceBitrate(secs), '-f', 'ogg', out], convTimeout(secs));
     return fs.readFileSync(out);
@@ -153,13 +155,13 @@ async function makeVoice(input, dir, secs) {   // POORI awaaz, kabhi kaatti nahi
 // WhatsApp sound sticker ke liye audio: 2-pass (stereo 64k -> mono 32k) — single pass par kabhi "Couldn't play sticker sound" aata hai
 async function makeSoundOgg(input, dir, secs) {
     const mid = path.join(dir, 'mid.ogg'), out = path.join(dir, 'snd.ogg');
-    const t = secs;   // native sirf <=10s par chalta hai (handler), yahan cap nahi
+    const t = secs;   // handler audio ko MAX_AS_AUDIO (29.9s) par cap karke deta hai
     await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-t', String(t), '-i', input, '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'libopus', '-b:a', '64k', '-f', 'ogg', mid], 120000);
     await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-i', mid, '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg', out], 120000);
     return fs.readFileSync(out);
 }
 
-async function makeNote(input, dir, start, len) {          // gol video-note: square 480, h264/aac, ek hissa <=60s
+async function makeNote(input, dir, start, len) {          // gol video-note: square 480, h264/aac, EK note <=60s
     const out = path.join(dir, 'n.mp4');
     await ffq.run(ffq.ffmpegBin(), ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(start || 0), '-t', String(len || 60), '-i', input, '-vf', 'crop=min(iw\\,ih):min(iw\\,ih),scale=480:480,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-c:a', 'aac', '-b:a', '96k', '-ac', '1', '-movflags', '+faststart', out], 300000);
     return fs.readFileSync(out);
@@ -171,44 +173,49 @@ cmd({
     desc: 'Video par reply: WhatsApp sound sticker (sticker par speaker icon, awaaz ke saath)',
     category: 'sticker',
     react: '🎭',
-    use: '.as  (video par reply, poora sticker + poori awaaz)  |  .as 6  |  .asnote  |  .as sticker  |  .as voice  |  .as legacy',
+    use: '.as  (video par reply, ek sound sticker, max 30s)  |  .as 6  |  .asnote (gol note, max 60s)  |  .as sticker  |  .as voice  |  .as legacy',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const { from, args } = ctx;
     const a = (args || []).map(x => String(x).toLowerCase());
     const mode = (ctx.command === 'asnote' ? 'note' : null) || a.find(x => ['note', 'sticker', 'voice', 'legacy'].includes(x)) || (String(process.env.AS_MODE || '').toLowerCase() === 'legacy' ? 'legacy' : 'both');
     const fitMode = a.includes('fit');
-    const wantSecs = parseFloat(a.find(x => /^\d+(\.\d+)?$/.test(x))) || 0;   // number diya to utna, warna POORA
+    const wantSecs = parseFloat(a.find(x => /^\d+(\.\d+)?$/.test(x))) || 0;   // number diya to utna (hadd tak), warna hadd tak poora
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asx_'));
     try {
         const buf = await getVideo(m, mek);
-        if (!buf) return ctx.reply('🎭 *AUDIO STICKER*\n\nKisi *video par reply* karke likho:\n• *.as*  → poora sticker + poori awaaz\n• *.as 6*  → pehle 6 second\n• *.asnote* → gol video-note (poora, awaaz ke saath)\n• *.as sticker* / *.as voice*');
+        if (!buf) return ctx.reply('🎭 *AUDIO STICKER*\n\nKisi *video par reply* karke likho:\n• *.as*  → ek sound sticker (max 30 second)\n• *.as 6*  → pehle 6 second\n• *.asnote* → gol video-note (max 60 second)\n• *.as sticker* / *.as voice*');
         const input = path.join(dir, 'in.mp4');
         fs.writeFileSync(input, buf);
         const audio = await hasAudio(input);
         const dur = await ffq.duration(input).catch(() => 0);
-        const secs = wantSecs > 0 ? Math.max(1, dur ? Math.min(wantSecs, dur) : wantSecs) : (dur || 0);   // 0 = poori video
-        if (secs > 15 || (!secs && buf.length > 8 * 1024 * 1024)) await ctx.reply('⏳ Lambi video hai — poora sticker ban raha hai, thoda intezar karo...').catch(() => {});
+        // .as default max 30s, .asnote max 60s; sticker/voice/legacy khud likhe hon to poori lambai (purana rawaiya)
+        const secs = mode === 'note' ? noteLen(wantSecs, dur)
+            : mode === 'both' ? asSecs(wantSecs, dur)
+            : (wantSecs > 0 ? Math.max(1, dur ? Math.min(wantSecs, dur) : wantSecs) : (dur || 0));
+        if (secs > 15 || (!secs && buf.length > 8 * 1024 * 1024)) await ctx.reply('⏳ Lambi video hai — ban raha hai, thoda intezar karo...').catch(() => {});
 
-        if (mode === 'note') {
-            const parts = noteParts(secs);
-            for (let i = 0; i < parts.length; i++) {
-                if (parts.length > 1) await ctx.reply(`⭕ Hissa ${i + 1}/${parts.length}`).catch(() => {});
-                const note = await makeNote(input, dir, parts[i].start, parts[i].len);
-                await conn.sendMessage(from, { video: note, mimetype: 'video/mp4', ptv: true }, { quoted: mek });
-            }
+        if (mode === 'note') {          // EK hi gol note, hisse kabhi nahi
+            const note = await makeNote(input, dir, 0, secs);
+            await conn.sendMessage(from, { video: note, mimetype: 'video/mp4', ptv: true }, { quoted: mek });
             return;
         }
-        // ── NATIVE sound sticker: sirf chhoti (<=10s) par, WhatsApp wahan poori awaaz rakhta hai.
-        // Lambi par sticker + POORI voice note alag jati hai, taake awaaz kabhi na kate.
-        if (mode === 'both' && audio && secs > 0 && secs <= 10) {
+        // ── NATIVE sound sticker: HAMESHA ek hi message (max 30s, audio 29.9s).
+        // Sticker + alag voice note wala purana tareeqa sirf .as legacy par hai.
+        if (mode === 'both') {
+            if (!audio) {               // awaaz hi nahi: sirf ek sada sticker, koi alag text nahi
+                const st = await makeSticker(input, dir, secs, fitMode);
+                await conn.sendMessage(from, { sticker: st }, { quoted: mek });
+                return;
+            }
             try {
                 const st = await makeSticker(input, dir, secs, fitMode);
-                const ogg = await makeSoundOgg(input, dir, secs);
+                const ogg = await makeSoundOgg(input, dir, asAudioSecs(secs));
                 await require('../lib/soundsticker').send(conn, from, { webp: st, ogg, seconds: secs, quoted: mek });
                 return;
             } catch (e) {
-                console.warn('[AUDIOSTICKER] native fail -> legacy:', e && e.message);   // neeche purana tareeqa
+                console.warn('[AUDIOSTICKER] native fail:', e && e.message);
+                return ctx.reply('❌ Sound sticker nahi ban saka, dobara try karo.');
             }
         }
         if (mode !== 'voice') {
@@ -226,4 +233,4 @@ cmd({
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 });
 
-module.exports = { stickerTries, convTimeout, voiceBitrate, noteParts, tArg, makeSticker, makeVoice };
+module.exports = { stickerTries, convTimeout, voiceBitrate, tArg, makeSticker, makeVoice, asSecs, asAudioSecs, noteLen, MAX_AS, MAX_AS_AUDIO, MAX_NOTE };
