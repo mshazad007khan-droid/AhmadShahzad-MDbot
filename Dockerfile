@@ -1,6 +1,6 @@
 # Railway build error "failed to solve: secret Name not found" (apt libatomic1) comes from
 # Railpack's auto-generated build. A plain Dockerfile skips Railpack completely.
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
 ENV NODE_ENV=production \
     NPM_CONFIG_UPDATE_NOTIFIER=false \

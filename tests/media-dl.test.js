@@ -220,7 +220,7 @@ test('explainError ip_block: auth cookie na ho to NO_AUTH_COOKIE dikhata hai', (
 test('explainError ip_block: cookies lagi hon to "cookies lagao" nahi, purani/rotate wajah', () => {
     process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
     const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), 'en');
-    assert.match(msg, /Cookies are loaded but YouTube is still blocking/);
+    assert.match(msg, /YouTube is blocking/);
     assert.doesNotMatch(msg, /MISSING|PATH_NOT_FOUND|NO_AUTH_COOKIE|INVALID_FORMAT|Cookie problem|put it in the YTDLP_COOKIES_B64/);
 });
 
@@ -364,11 +364,11 @@ test('explainError: format fail + cookies lagi hon to "cookies lagao" nahi, asli
         'backend1.tioo.eu.org: no link'
     ];
     const msg = mediaDl.explainError(e, 'ur');
-    assert.match(msg, /playable formats hi nahi de raha/);
-    assert.match(msg, /Cookies lagi hui hain phir bhi/);
+    assert.match(msg, /YouTube abhi video nahi de raha/);
     assert.doesNotMatch(msg, /YTDLP_COOKIES_B64 env mein daalo/);
-    assert.match(msg, /Requested format is not available/);
-    assert.doesNotMatch(msg, /no link/);
+    // User ko raw yt-dlp/provider tail NAHI jana chahiye — short error.
+    assert.doesNotMatch(msg, /Requested format is not available|no link|yt-dlp exit/);
+    assert.ok(msg.length <= 220 && msg.split('\n').length <= 2, 'error short hona chahiye: ' + msg);
 });
 
 
@@ -417,4 +417,28 @@ test('diagnose: Node version + EJS + PO token lines aati hain', async () => {
     assert.match(s, /JS runtime: node v/);
     assert.match(s, /EJS solver:/);
     assert.match(s, /PO token:/);
+});
+
+
+test('explainError: n challenge par Node purana wala short message, raw warning nahi', () => {
+    const e = new Error('LOCAL_DOWNLOAD_FAILED');
+    e.details = ['default: yt-dlp exit 1: WARNING: [youtube] x: n challenge solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime'];
+    const msg = mediaDl.explainError(e, 'ur');
+    assert.match(msg, /Node purana hai/);
+    assert.match(msg, /Node 22/);
+    assert.doesNotMatch(msg, /n challenge|WARNING|yt-dlp exit/);
+    assert.ok(msg.length <= 220);
+});
+
+test('diagnose verdict: js_runtime par Node 22 wala natija, yt-dlp purana nahi', async () => {
+    const deps = diagDeps({
+        tryClients: async () => {
+            const e = new Error('yt-dlp exit 1: WARNING: n challenge solving failed');
+            e.details = ['default: n challenge solving failed'];
+            throw e;
+        }
+    });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /Node purana hai — Node 22 par redeploy/);
+    assert.doesNotMatch(s, /yt-dlp purana hai/);
 });
