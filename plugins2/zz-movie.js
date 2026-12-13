@@ -164,6 +164,7 @@ cmd({
     busy.add(who);
     const react = (e) => conn.sendMessage(chat, { react: { text: e, key: mek.key } }).catch(() => {});
     let slot = false, dl = null, statusKey = null;
+    const _t0 = Date.now();
     try {
         react('🔎');
         // FIX: user ko foran pata chale ke search chal rahi hai — pehle slow
@@ -181,21 +182,32 @@ cmd({
             vh.findVideo([`${name} full movie`, `${name} full movie hd`, `${name} movie`], { minSec: 40 * 60, maxSec: 4 * 3600, random: false, budgetMs: 90000 }),
             150000, 'YT_SEARCH_TIMEOUT').catch(() => null);
 
-        // FIX: pehle archive ke 150s ka intezar hota tha jabke YouTube 20s mein mil gaya
-        // hota tha; aur YT search 100s mein mar jati thi jabke archive abhi chal raha hota
-        // tha — dono taraf se "movie nahi mili". Ab archive ko 60s ka head-start, phir
-        // YouTube se aage badho; dono na milen to archive ka poora result bhi dekh lo.
-        found = await Promise.race([archiveP, sleep(60000).then(() => null)]);
+        // Fix4: archive head-start 60s -> 15s, phir jo pehle mile (archive
+        // ya YouTube) usi se aage badho. Dono na milen to doosre ka final
+        // result bhi dekh lo (fallback rakha hai).
+        found = await Promise.race([archiveP, sleep(15000).then(() => null)]);
         let tooBig = !!(found && found.tooBig);
         if (found && found.tooBig) found = null;
 
         let yt = null;
-        if (!found) yt = await ytP;
-        if (!found && !yt) found = await archiveP;   // aakhri mauqa: archive ka final result
+        if (!found) {
+            const first = await Promise.race([
+                ytP.then(y => ({ yt: y })),
+                archiveP.then(f => ({ found: f }))
+            ]);
+            if (first.yt) yt = first.yt;
+            if (first.found && !first.found.tooBig) found = first.found;
+            if (first.found && first.found.tooBig) tooBig = true;
+            if (!found && !yt) {   // pehla khaali aaya — doosre ka intezar
+                if ('yt' in first) { const f = await archiveP; if (f && f.tooBig) tooBig = true; else found = f; }
+                else yt = await ytP;
+            }
+        }
         if (found && found.tooBig) { tooBig = true; found = null; }
-        const info = await infoP;
-
+        const searchMs = Date.now() - _t0;
+        // Fix4: infoP download ko NAHI rokta — card ke andar max 5s wait.
         if (!found && !yt) {
+            const info = await Promise.race([infoP, sleep(5000).then(() => null)]);
             if (info) await sendInfo(conn, chat, mek, info, ['❌ Free full movie nahi mili']).catch(() => {});
             react('❌');
             const why = tooBig ? `Movie mili lekin bohat bari hai (${mb(movieDl.MAX_BYTES)}MB se zyada).`
@@ -210,28 +222,29 @@ cmd({
             ? [`📦 ${mb(found.size)} MB${found.minutes ? ` · ⏱️ ${found.minutes} min` : ''}`, `📚 Source: Internet Archive`]
             : [`📦 YouTube · ⏱️ ${yt.timestamp}`];
 
-        // info card + "download ho rahi hai"
+        // Fix4: download PEHLE shuru (acquire + download), info card parallel.
+        // Card ka wait final send se pehle max 3s. Status/progress bhi parallel.
         const queued = movieDl.queueLength();
         const waitLine = queued > 0 ? `⏳ Qatar mein number ${queued + 1} — thora intezar…` : '⏳ Download shuru… (movie lambi hoti hai, kuch minute lagenge)';
-        if (info) await sendInfo(conn, chat, mek, info, [...meta, waitLine]).catch(() => {});
-        else await conn.sendMessage(chat, { text: infoCaption({ title, year, plot: found && found.description }, [...meta, waitLine]) }, { quoted: mek }).catch(() => {});
-
         react('⏳');
-        await movieDl.acquire(); slot = true;
-
-        // live progress (har ~25 second mein ek hi message edit hota hai)
-        let lastEdit = 0;
-        try {
-            const sent = await conn.sendMessage(chat, { text: `⬇️ *Downloading:* ${title}\n▱▱▱▱▱▱▱▱▱▱ 0%` }, { quoted: mek });
-            statusKey = sent && sent.key;
-        } catch (_) {}
         const bar = (pct) => { const f = Math.round(pct / 10); return '▰'.repeat(f) + '▱'.repeat(10 - f); };
+        let lastEdit = 0;
         const onProgress = ({ done, total, pct }) => {
             if (!statusKey || Date.now() - lastEdit < 25000) return;
             lastEdit = Date.now();
             conn.sendMessage(chat, { text: `⬇️ *Downloading:* ${title}\n${bar(pct)} ${pct}%  (${mb(done)}${total ? '/' + mb(total) : ''} MB)`, edit: statusKey }).catch(() => {});
         };
+        const statusP = conn.sendMessage(chat, { text: `⬇️ *Downloading:* ${title}\n▱▱▱▱▱▱▱▱▱▱ 0%` }, { quoted: mek })
+            .then(sent => { statusKey = sent && sent.key; }).catch(() => {});
+        const _tc = Date.now();
+        const cardP = (async () => {
+            const info = await Promise.race([infoP, sleep(5000).then(() => null)]);
+            if (info) await sendInfo(conn, chat, mek, info, [...meta, waitLine]);
+            else await conn.sendMessage(chat, { text: infoCaption({ title, year, plot: found && found.description }, [...meta, waitLine]) }, { quoted: mek });
+        })().then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
 
+        await movieDl.acquire(); slot = true;
+        const _td = Date.now();
         let size = 0, filePath = null, fileExt = 'mp4';
         if (found) {
             try {
@@ -249,7 +262,7 @@ cmd({
             // FIX: 360p pehle (480p se ~aadhi file — slow network par 15 min mein poori hone
             // ka chance zyada) + har height 8 min mein bandhi. Pehle ek 480p koshish 20 min
             // tak chal kar poora budget kha jati thi, chhoti quality ki baari hi nahi aati thi.
-            const y = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES, heights: [360, 480, 240, 144], timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+            const y = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(yt.url, { maxBytes: movieDl.MAX_BYTES, heights: mediaDl.fullVideoHeights(yt.seconds), durationSec: yt.seconds, timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
             dl = y; size = y.size; filePath = y.path;
             fileExt = (path.extname(filePath || '').replace(/^\./, '') || 'mp4');
         }
@@ -267,10 +280,15 @@ cmd({
             } catch (_) {}
         }
 
+        const downloadMs = Date.now() - _td;
+        const cardMs = await Promise.race([cardP, sleep(3000).then(() => -1)]);
+        await Promise.race([statusP, sleep(3000)]);
         if (statusKey) conn.sendMessage(chat, { text: `⬆️ *Upload ho rahi hai:* ${title}\n▰▰▰▰▰▰▰▰▰▰ 100%  (${mb(size)} MB)`, edit: statusKey }).catch(() => {});
         const fileName = `${safeName(title)}${year ? ` (${year})` : ''}.${fileExt}`;
         const caption = `🎬 *${title}*${year ? ` (${year})` : ''}\n📦 ${mb(size)} MB\n⚡ ${BOT()}`;
+        const _tu = Date.now();
         await conn.sendMessage(chat, { document: { url: filePath }, mimetype: vh.mimeForExt(fileExt), fileName, caption }, { quoted: mek });
+        mediaDl.speedLog('movie', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: size, winner: found ? 'archive' : 'youtube' });
         if (statusKey) conn.sendMessage(chat, { text: `✅ *${title}* — bhej di gayi!`, edit: statusKey }).catch(() => {});
         react('✅');
     } catch (e) {

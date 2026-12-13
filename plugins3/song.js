@@ -282,8 +282,10 @@ cmd({
     conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
 
     let localReason = '';
+    const _t0 = Date.now();
     try {
         const video = await searchSong(query);
+        const searchMs = Date.now() - _t0;
 
         const songCaption =
             `🎵 *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}*\n\n` +
@@ -292,21 +294,6 @@ cmd({
             `⏱️ ${video.timestamp || 'Unknown'}\n\n` +
             `⬇️ Preparing audio…`;
         const thumbnail = video.thumbnail || video.image || video.thumbnails?.[0]?.url;
-        // v32: card ab download ke SAATH bheja jata hai (pehle uska intezar hota tha —
-        // 1-3 second zaya). Audio bhejne se pehle card ka await niche hota hai taake order wahi rahe.
-        const cardP = (async () => {
-            if (thumbnail) {
-                try {
-                    await conn.sendMessage(ctx.from, { image: { url: thumbnail }, caption: songCaption }, { quoted: mek });
-                } catch (thumbnailError) {
-                    console.warn('[AHMAD SHAHZAD MUSIC] Thumbnail send failed:', thumbnailError.message);
-                    await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
-                }
-            } else {
-                await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
-            }
-        })().catch(() => {});
-
         const baseName = (video.title || 'AHMAD SHAHZAD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'AHMAD SHAHZAD-Song';
 
         // AREA-4 FIX: poori download koshish (local yt-dlp/ytdl-core + API fallbacks)
@@ -338,8 +325,25 @@ cmd({
             }
             return { buffer: buf, ext: e, finalTitle: title };
         })();
+        // Fix4: download PEHLE shuru, card uske baad parallel (pehle card
+        // send initiate hota tha, download baad mein). Card wait max 3s.
+        const _tc = Date.now();
+        const cardP = (async () => {
+            if (thumbnail) {
+                try {
+                    await conn.sendMessage(ctx.from, { image: { url: thumbnail }, caption: songCaption }, { quoted: mek });
+                } catch (thumbnailError) {
+                    console.warn('[AHMAD SHAHZAD MUSIC] Thumbnail send failed:', thumbnailError.message);
+                    await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
+                }
+            } else {
+                await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
+            }
+        })().then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
+        const _td = Date.now();
         const acquired = await withTimeout(acquireAudio, CONFIG.downloadBudgetMs, 'DOWNLOAD_TIMEOUT');
-        await cardP;
+        const downloadMs = Date.now() - _td;
+        const cardMs = await Promise.race([cardP, sleep(3000).then(() => -1)]);
         let buffer = acquired.buffer;
         let ext = acquired.ext;
         let finalTitle = acquired.finalTitle;
@@ -348,12 +352,14 @@ cmd({
 
         const mimeMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg', webm: 'audio/webm' };
 
+        const _tu = Date.now();
         await conn.sendMessage(ctx.from, {
             audio: buffer,
             mimetype: mimeMap[ext] || 'audio/mpeg',
             fileName: `${finalTitle}.${ext}`,
             ptt: false
         }, { quoted: mek });
+        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length });
 
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {

@@ -32,13 +32,14 @@ cmd({
     const LANG = langMod.getLang(ctx.senderNumber);
     const t = (k, vars) => langMod.t(k, LANG, vars);
 
+    const _t0 = Date.now();
     try {
         if (!query) return reply(t('drama_no_name'));
         if (/youtube\.com\/|youtu\.be\//i.test(query)) {
             return reply(t('drama_no_link'));
         }
 
-        await reply(t('drama_searching'));
+        reply(t('drama_searching')).catch(() => {});   // Fix4: searching msg search ko na roke
         let video = null;
         for (const q of [`${query} full episode`, query, `${query} drama`]) {
             // searchYouTube: yt-search 15s timeout, fail ho to yt-dlp search (cookies ke saath).
@@ -50,6 +51,7 @@ cmd({
             if (video) break;
         }
         if (!video) return reply(t('drama_not_found'));
+        const searchMs = Date.now() - _t0;
 
         const caption = [
             '╭━━━〔 🎬 𝐃𝐑𝐀𝐌𝐀 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑 〕━━━╮',
@@ -63,22 +65,24 @@ cmd({
             `\n${config.BOT_FOOTER || '© 𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`
         ].join('\n');
 
-        await conn.sendMessage(chat, {
+        // Fix4: download PEHLE shuru — card + status parallel, final send se
+        // pehle unka wait max 3s. Heights [360,240,144]; >35min seedha 240p.
+        const _td = Date.now();
+        const downloadP = mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024, heights: mediaDl.fullVideoHeights(video.seconds), durationSec: video.seconds, timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+        const _tc = Date.now();
+        const cardP = conn.sendMessage(chat, {
             image: { url: video.thumbnail },
             caption
-        }, { quoted: mek }).catch(() => reply(caption));
-
-        // Seedha download aur send — koi reply ki zaroorat nahi
-        // movie jaisa loading: download ke doran status message, phir upload/done par edit
-        const statusKey = await vh.sendStatus(conn, chat, mek, `⬇️ *Downloading:* ${video.title}`);
+        }, { quoted: mek }).catch(() => reply(caption)).then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
+        const statusP = vh.sendStatus(conn, chat, mek, `⬇️ *Downloading:* ${video.title}`);
         let dl = null;
+        let statusKey = null;
         try {
-            await conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-
-            // Apne server par yt-dlp se download (koi third-party API nahi)
-            // FIX: lambi download par 15 min overall timeout + har height 8 min mein bandhi
-            // (pehle ek 480p koshish 20 min tak chal kar poora budget kha jati thi).
-            dl = await mediaDl.withTimeout(mediaDl.downloadFullVideoFile(video.url, { maxBytes: 400 * 1024 * 1024, heights: [360, 480, 240, 144], timeoutMs: 8 * 60 * 1000 }), 15 * 60 * 1000, 'DOWNLOAD_TIMEOUT');
+            conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+            dl = await downloadP;
+            const downloadMs = Date.now() - _td;
+            const cardMs = await Promise.race([cardP, new Promise(r => setTimeout(() => r(-1), 3000))]);
+            statusKey = await Promise.race([statusP, new Promise(r => setTimeout(() => r(null), 3000))]);
 
             const title = cleanFileName(video.title);
             const mb = (dl.size / 1048576).toFixed(0);
@@ -93,6 +97,7 @@ cmd({
                 console.warn('[AHMAD SHAHZAD DRAMA] document send failed, trying video:', e.message);
                 await conn.sendMessage(chat, { video: { url: dl.path }, mimetype: 'video/mp4', caption: cap }, { quoted: mek });
             }
+            mediaDl.speedLog('drama', { searchMs, cardMs, downloadMs, totalMs: Date.now() - _t0, bytes: dl.size, height: dl.height });
             vh.editStatus(conn, chat, statusKey, `✅ *${video.title}* — bhej di gayi!`);
             await conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (error) {

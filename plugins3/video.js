@@ -58,11 +58,13 @@ cmd({
     // User ki .botlanguage (default Urdu) — is command ki replies isi mein
     const LANG = langMod.getLang(senderNumber);
     const t = (k, vars) => langMod.t(k, LANG, vars);
+    const _t0 = Date.now();
     try {
         const query = String(text || '').trim();
         if (!query) return reply(t('video_usage'));
 
         const vid = await findVideo(query);
+        const searchMs = Date.now() - _t0;
         if (!vid) return reply(t('video_not_found'));
 
         // keep long videos away from the server (WhatsApp/limits)
@@ -72,25 +74,26 @@ cmd({
 
         const caption = vh.infoCaption('🎬', 'VIDEO FOUND', vid, [t('video_sending')]);
 
-        // v32: card download ke saath bheja jata hai (intezar nahi)
+        const wantH = Math.min(1080, Math.max(144, Number(process.env.VIDEO_HEIGHT) || 480));
+        // Fix4: download PEHLE shuru, card parallel; card wait max 3s.
+        const _td = Date.now();
+        const downloadP = withTimeout(mediaDl.downloadVideo(vid.url, wantH), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
+        const _tc = Date.now();
         const cardP = (vid.thumbnail
             ? conn.sendMessage(from, { image: { url: vid.thumbnail }, caption }, { quoted: mek }).catch(() => reply(caption))
-            : Promise.resolve(reply(caption))).catch(() => {});
-
-        // Video height pehle se 720p par capped hai (media-dl format ladder);
-        // yahan sirf overall budget lagaya hai taake hang na ho.
-        // v32: default 480p (WhatsApp par waise bhi compress hoti hai; file chhoti = download + upload tez).
-        // Zyada quality chahiye to Railway variable VIDEO_HEIGHT=720 lagao.
-        const wantH = Math.min(1080, Math.max(144, Number(process.env.VIDEO_HEIGHT) || 480));
-        const { buffer } = await withTimeout(mediaDl.downloadVideo(vid.url, wantH), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
+            : Promise.resolve(reply(caption))).then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
+        const { buffer } = await downloadP;
+        const downloadMs = Date.now() - _td;
         if (buffer.length > mediaDl.MAX_BYTES) return reply(t('video_too_big'));
-        await cardP;
+        const cardMs = await Promise.race([cardP, new Promise(r => setTimeout(() => r(-1), 3000))]);
 
+        const _tu = Date.now();
         await conn.sendMessage(from, {
             video: buffer,
             mimetype: 'video/mp4',
             caption: `╭━━━〔 🎬 𝐕𝐈𝐃𝐄𝐎 〕━━━╮\n┃ ${vid.title}\n╰━━━━━━━━━━━━━━━━━━━━╯`
         }, { quoted: mek });
+        mediaDl.speedLog('video', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length, height: wantH });
     } catch (err) {
         console.error('[VIDEO]', (err.details && err.details.join(' | ')) || err.message);
         if (err.message === 'SEARCH_TIMEOUT') return reply(t('search_timeout'));

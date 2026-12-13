@@ -57,7 +57,7 @@ test.afterEach(() => { clearCookieEnv(); });
 
 test('YT_CLIENTS ladder: v31 list + cookies ke saath web-family', () => {
     assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv_downgraded', 'web_embedded', 'tv', 'web_safari', 'mweb', 'tv_simply']);
-    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'mweb', 'web_safari', 'tv_downgraded', 'web_embedded', 'android_vr', 'tv']);
+    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'tv_downgraded', 'web_embedded', 'mweb', 'web_safari', 'android_vr', 'tv']);   // Fix4 order
 });
 
 // ── v32: hedged search ──
@@ -488,4 +488,87 @@ test('isFaststartMp4: moov pehle ho to true, mdat pehle ho to false', () => {
     assert.equal(mediaDl.isFaststartMp4(a), true);
     assert.equal(mediaDl.isFaststartMp4(b), false);
     assert.equal(mediaDl.isFaststartMp4(path.join(dir, 'nahi.mp4')), false);
+});
+
+// ── Fix4 speed P0 ──
+test('Fix4 hedge defaults: audio 8s, video 10s, search 3.5s; env override', () => {
+    assert.deepEqual(mediaDl.HEDGE_DEFAULTS, { audio: 8000, video: 10000, search: 3500 });
+    delete process.env.AUDIO_HEDGE_MS; delete process.env.VIDEO_HEDGE_MS; delete process.env.SEARCH_HEDGE_MS;
+    assert.equal(mediaDl.hedgeMs('audio'), 8000);
+    assert.equal(mediaDl.hedgeMs('video'), 10000);
+    assert.equal(mediaDl.hedgeMs('search'), 3500);
+    process.env.AUDIO_HEDGE_MS = '1234';
+    try { assert.equal(mediaDl.hedgeMs('audio'), 1234); } finally { delete process.env.AUDIO_HEDGE_MS; }
+});
+
+test('Fix4 fullVideoHeights: [360,240,144], >35min seedha 240p, 480 kabhi nahi', () => {
+    assert.deepEqual(mediaDl.fullVideoHeights(600), [360, 240, 144]);
+    assert.deepEqual(mediaDl.fullVideoHeights(35 * 60), [360, 240, 144]);
+    assert.deepEqual(mediaDl.fullVideoHeights(35 * 60 + 1), [240, 144]);
+    assert.deepEqual(mediaDl.fullVideoHeights(undefined), [360, 240, 144]);
+    assert.ok(!mediaDl.fullVideoHeights(7200).includes(480));
+});
+
+test('Fix4 raceHedged: last resort sequential — primary+API fail ke baad hi, ek-ek karke', async () => {
+    const order = [];
+    const r = await mediaDl.raceHedged(
+        async () => { order.push('primary'); throw new Error('p fail'); },
+        [['api', async () => { order.push('api'); throw new Error('api fail'); }]],
+        10,
+        [['soundcloud', async () => { order.push('soundcloud'); throw new Error('sc fail'); }],
+         ['ytdl-core', async () => { order.push('ytdl-core'); return { buffer: Buffer.from('x') }; }]]
+    );
+    assert.equal(r._winner, 'ytdl-core');
+    assert.deepEqual(order, ['primary', 'api', 'soundcloud', 'ytdl-core']);
+});
+
+test('Fix4 raceHedged: primary jeete to last resort kabhi nahi chalta', async () => {
+    let lastCalled = false;
+    const r = await mediaDl.raceHedged(
+        async () => ({ buffer: Buffer.from('x') }),
+        [['api', async () => ({ buffer: Buffer.from('y') })]],
+        10,
+        [['soundcloud', async () => { lastCalled = true; return { buffer: Buffer.from('z') }; }]]
+    );
+    await sleep(50);
+    assert.equal(r._winner, 'yt-dlp');
+    assert.equal(lastCalled, false);
+});
+
+test('Fix4 raceHedged: winner aane par loser ko AbortSignal milta hai', async () => {
+    let loserSignal = null;
+    const r = await mediaDl.raceHedged(
+        async () => { await sleep(120); return { buffer: Buffer.from('slow') }; },
+        [['api', async (signal) => { loserSignal = signal; return { buffer: Buffer.from('fast') }; }]],
+        10,
+        []
+    );
+    // api jeeta; primary ka signal abort hona chahiye — api ka apna bhi abort hota hai (win par sab)
+    assert.equal(r._winner, 'api');
+    assert.ok(loserSignal && loserSignal.aborted);
+});
+
+test('Fix4 chooseMovieFile: sabse chhoti adequate <=600MB, sabse bari nahi', () => {
+    Module._load = function (req, ...rest) {
+        if (req === 'axios') return { get: async () => { throw new Error('stub'); } };
+        return origLoad.call(this, req, ...rest);
+    };
+    let movieDl;
+    try { movieDl = require('../lib/movie-dl'); } finally { Module._load = origLoad; }
+    const MB = 1048576;
+    const cands = [
+        { name: 'big.mp4', ext: '.mp4', size: 1400 * MB, length: 5400, compat: 1 },
+        { name: 'mid.mp4', ext: '.mp4', size: 550 * MB, length: 5400, compat: 1 },
+        { name: 'small.mp4', ext: '.mp4', size: 300 * MB, length: 5400, compat: 1 },
+        { name: 'tiny.mp4', ext: '.mp4', size: 20 * MB, length: 120, compat: 1 }
+    ];
+    assert.equal(movieDl.chooseMovieFile(cands).name, 'small.mp4');
+    assert.equal(movieDl.TARGET_BYTES, 600 * 1024 * 1024);
+    // target ke andar koi na ho to sabse chhoti available
+    assert.equal(movieDl.chooseMovieFile(cands.slice(0, 1).concat([{ name: 'huge.mp4', ext: '.mp4', size: 900 * MB, length: 5400, compat: 1 }])).name, 'huge.mp4');
+    // mp4 tarjeeh chhoti mkv par
+    assert.equal(movieDl.chooseMovieFile([
+        { name: 'a.mkv', ext: '.mkv', size: 200 * MB, length: 5400, compat: 1 },
+        { name: 'b.mp4', ext: '.mp4', size: 400 * MB, length: 5400, compat: 1 }
+    ]).name, 'b.mp4');
 });
