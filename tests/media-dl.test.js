@@ -21,6 +21,7 @@ delete process.env.RAILWAY_VOLUME_MOUNT_PATH;
 
 const origLoad = Module._load;
 Module._load = function (req, ...rest) {
+    if (req === '../config') return { BOT_NAME: 'TestBot' };   // vidhelper ke liye (dotenv wala asli config test mein nahi)
     if (req === 'axios') {
         return {
             get: async () => { throw new Error('axios stub: network disabled in tests'); },
@@ -307,7 +308,7 @@ test('classifyDiagError: classes sahi pehchanta hai', () => {
 // ── Format selectors: ultimate fallbacks, storyboard bahar ──
 test('AUDIO_FORMAT: caps pehle, ba/b/worst fallbacks aakhir mein', () => {
     const f = mediaDl.AUDIO_FORMAT;
-    assert.match(f, /^ba\[ext=m4a\]\[abr<=\?160\]/);
+    assert.match(f, /^ba\[ext=m4a\]\[abr<=\?128\]/);
     assert.match(f, /\/ba\/b\[ext=mp4\]\/b\/bv\*\+ba\/worst\[acodec!=none\]\/worst\[vcodec!=none\]$/);
 });
 
@@ -441,4 +442,50 @@ test('diagnose verdict: js_runtime par Node 22 wala natija, yt-dlp purana nahi',
     const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
     assert.match(s, /Node purana hai — Node 22 par redeploy/);
     assert.doesNotMatch(s, /yt-dlp purana hai/);
+});
+
+
+// ── Speed: warm pool caps/TTL/no-repeat + faststart skip ──
+test('warm pool: prunePoolItems TTL + kul cap par purani pehle bahar', () => {
+    process.env.WARM_POOL = '0';
+    Module._load = function (req, ...rest) { if (req === '../config') return { BOT_NAME: 'TestBot' }; return origLoad.call(this, req, ...rest); };
+    const vh = require('../lib/vidhelper');
+    Module._load = origLoad;
+    const now = Date.now();
+    const items = [
+        { cat: 'sad', id: 'old', file: 'a.mp4', size: 10, at: now - 7 * 3600 * 1000 },
+        { cat: 'sad', id: 'big', file: 'b.mp4', size: 30 * 1024 * 1024, at: now },
+        { cat: 'sad', id: 'x1', file: 'c.mp4', size: 100, at: now - 3000 },
+        { cat: 'sad', id: 'x2', file: 'd.mp4', size: 100, at: now - 2000 },
+        { cat: 'sad', id: 'x3', file: 'e.mp4', size: 100, at: now - 1000 }
+    ];
+    // TTL wala aur per-file cap se bada bahar; kul cap 250 par sab se purani bahar
+    const kept = vh.prunePoolItems(items, now, 250, 6 * 3600 * 1000);
+    assert.deepEqual(kept.map(i => i.id), ['x2', 'x3']);
+    assert.ok(vh.POOL_MAX_BYTES <= 300 * 1024 * 1024);
+    assert.ok(vh.POOL_FILE_MAX <= 25 * 1024 * 1024);
+});
+
+test('warm pool: pickPoolItem lagatar wahi video nahi deta', () => {
+    Module._load = function (req, ...rest) { if (req === '../config') return { BOT_NAME: 'TestBot' }; return origLoad.call(this, req, ...rest); };
+    const vh = require('../lib/vidhelper');
+    Module._load = origLoad;
+    const items = [
+        { cat: 'couple', id: 'same', file: 'a.mp4', size: 10, at: 1 },
+        { cat: 'couple', id: 'other', file: 'b.mp4', size: 10, at: 2 },
+        { cat: 'sad', id: 'zzz', file: 'c.mp4', size: 10, at: 3 }
+    ];
+    for (let i = 0; i < 20; i++) assert.equal(vh.pickPoolItem(items, 'couple', 'same').id, 'other');
+    assert.equal(vh.pickPoolItem(items, 'cartoon', null), null);
+    for (const c of ['cartoon', 'romance', 'couple', 'sad', 'islamicvid', 'naat', 'videosong'])
+        assert.ok(vh.POOL_CATS[c], c + ' pool category maujood hai');
+});
+
+test('isFaststartMp4: moov pehle ho to true, mdat pehle ho to false', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faststart-'));
+    const a = path.join(dir, 'a.mp4'); fs.writeFileSync(a, Buffer.concat([Buffer.from('xxxxftypisom'), Buffer.from('moov'), Buffer.alloc(100), Buffer.from('mdat')]));
+    const b = path.join(dir, 'b.mp4'); fs.writeFileSync(b, Buffer.concat([Buffer.from('xxxxftypisom'), Buffer.from('mdat'), Buffer.alloc(100), Buffer.from('moov')]));
+    assert.equal(mediaDl.isFaststartMp4(a), true);
+    assert.equal(mediaDl.isFaststartMp4(b), false);
+    assert.equal(mediaDl.isFaststartMp4(path.join(dir, 'nahi.mp4')), false);
 });

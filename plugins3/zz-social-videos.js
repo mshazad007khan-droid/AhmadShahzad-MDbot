@@ -72,7 +72,7 @@ async function youtubeShort(queries, chat) {
     const mediaDl = require('../lib/media-dl');
     const v = await vh.findVideo(queries.map(q => q + ' shorts'), { minSec: 5, maxSec: 120, random: true, top: 12 });
     if (!v) throw new Error('koi short nahi mili');
-    const { buffer } = await mediaDl.downloadVideo(v.url, 480);
+    const { buffer } = await mediaDl.downloadVideo(v.url, 360);
     if (buffer.length > MAX_BYTES) throw new Error('TOO_BIG');
     return { buffer, title: v.title, author: (v.author && v.author.name) || '', id: 'yt' + v.videoId, source: 'YouTube Shorts' };
 }
@@ -89,6 +89,21 @@ async function sendCategory(conn, mek, chat, platformKey, catKey, customKeyword)
         for (const suf of plat.suffix) queries.push(customKeyword && !suf ? q : `${q} ${suf}`.trim());
     }
     conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+    // WARM POOL: tayyar video ho to foran wahi (search/download intezar nahi)
+    if (!customKeyword) {
+        try {
+            const vh = require('../lib/vidhelper');
+            const poolKey = catKey === 'islamic' ? 'naat' : catKey;
+            const hit = vh.takeFromPool(poolKey);
+            if (hit) {
+                const title = String(hit.v.title || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+                const caption = `╭━❰ ${plat.icon} ${plat.name} · ${cat.icon} ${cat.name} ❱━╮\n┃\n${title ? `┃ 🎞️ *${title}*\n` : ''}┃\n╰━━━━━━━━━━━━━━━━━━━━━━╯\n⚡ ${BOT()}`;
+                await conn.sendMessage(chat, { video: hit.buffer, mimetype: 'video/mp4', caption }, { quoted: mek });
+                conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
+                return;
+            }
+        } catch (_) { /* pool na chale to purana raasta */ }
+    }
     const seen = seenIn(chat);
     let result = null, errors = [];
 
