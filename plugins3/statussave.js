@@ -3,6 +3,7 @@ const { downloadContentFromMessage, downloadMediaMessage } = require('@whiskeyso
 const settings = require('../lib/botsettings');
 const config = require('../config');
 const { unwrap, findCtx } = require('./vv');
+const saver = require('../lib/statussaver');
 
 // ═══════════════════════════════════════════════════════════════════════
 //  v7  STATUS SAVE
@@ -52,15 +53,17 @@ async function saveQuoted(conn, mek, m, { isCreator, reply }, quiet) {
     let fullMsg = null;
     const cachedStatus = ctxInfo.stanzaId && global.__allStatuses && global.__allStatuses.get(me + '|' + ctxInfo.stanzaId);
     if (cachedStatus && cachedStatus.message) {
-        fullMsg = { key: cachedStatus.key, message: cachedStatus.message };
+        fullMsg = { key: cachedStatus.key, message: cachedStatus.message, messageTimestamp: cachedStatus.messageTimestamp, pushName: cachedStatus.pushName };
         if (!qmsg || !Object.keys(qmsg).some(k => MEDIA_RE.test(k) || k === 'extendedTextMessage' || k === 'conversation')) qmsg = unwrap(cachedStatus.message).msg;
     }
     if (!qmsg) { if (quiet) return; return reply('❌ Is message ka content nahi mila.'); }
 
     const type = Object.keys(qmsg).find(k => MEDIA_RE.test(k));
     const who = String(ctxInfo.participant || (cachedStatus && cachedStatus.key && cachedStatus.key.participant) || '').split('@')[0].split(':')[0];
-    const head = `💾 *STATUS SAVED*${who ? '\n👤 @' + who : ''}`;
-    const foot = config.BOT_FOOTER ? '\n> ' + config.BOT_FOOTER : '';
+    // v31: chhoti smart card (kis ka status, kya hai, size/duration, kab laga, caption)
+    const statusObj = fullMsg || { key: { remoteJid: 'status@broadcast', id: ctxInfo.stanzaId, participant: ctxInfo.participant }, message: ctxInfo.quotedMessage || (cachedStatus && cachedStatus.message), messageTimestamp: 0 };
+    const head = saver.card({ status: statusObj, who, name: cachedStatus && cachedStatus.pushName, via: 'cmd' });
+    const foot = '';
 
     conn.sendMessage(mek.key.remoteJid, { react: { text: '💾', key: mek.key } }).catch(() => {});
     try {
@@ -68,7 +71,7 @@ async function saveQuoted(conn, mek, m, { isCreator, reply }, quiet) {
             const media = qmsg[type];
             const fallbackMsg = fullMsg || (ctxInfo.stanzaId ? { key: { remoteJid: ctxInfo.remoteJid || mek.key.remoteJid, id: ctxInfo.stanzaId, participant: ctxInfo.participant, fromMe: false }, message: { [type]: media } } : null);
             const buffer = await getBuffer(conn, type, media, fallbackMsg);
-            const cap = ((media.caption ? media.caption + '\n\n' : '') + head + foot).trim();
+            const cap = head;   // asli caption card ke andar hai
             if (type === 'imageMessage') await conn.sendMessage(owner, { image: buffer, caption: cap });
             else if (type === 'videoMessage') await conn.sendMessage(owner, { video: buffer, caption: cap, mimetype: media.mimetype || 'video/mp4' });
             else if (type === 'audioMessage') { await conn.sendMessage(owner, { text: head }); await conn.sendMessage(owner, { audio: buffer, mimetype: media.mimetype || 'audio/mp4', ptt: Boolean(media.ptt) }); }
@@ -77,7 +80,7 @@ async function saveQuoted(conn, mek, m, { isCreator, reply }, quiet) {
         } else {
             const t = qmsg.conversation || (qmsg.extendedTextMessage && qmsg.extendedTextMessage.text) || '';
             if (!t) { if (quiet) return; return reply('❌ Ye message save nahi ho sakta (na media na text).'); }
-            await conn.sendMessage(owner, { text: `${head}\n\n📝 ${t}${foot}` });
+            await conn.sendMessage(owner, { text: `${head}\n\n📝 ${t}` });
         }
         conn.sendMessage(mek.key.remoteJid, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (e) {
@@ -112,11 +115,11 @@ cmd({
     } catch (e) { console.log('[STATUSSAVE-hook]', e.message); }
 });
 
-// .statussave on/off  (react/like karne par auto save)
+// .statussave on/off  (react / like / emoji-reply karne par auto save)
 cmd({
     pattern: 'statussave',
     alias: ['autostatussave', 'ss-save', 'statusreactsave'],
-    desc: 'Status react/like karne par status auto-save on/off',
+    desc: 'Status like/react/emoji-reply par status apne inbox mein auto-save (on/off)',
     category: 'owner',
     react: '💾',
     use: '.statussave on | off',
@@ -125,8 +128,13 @@ cmd({
     const { args, reply } = ctx;
     if (!(ctx.isCreator || ctx.isOwner)) return reply('*YEH COMMAND SIRF BOT OWNER KE LIYE HAI 😎*');
     const a = String(args[0] || '').toLowerCase();
-    if (['on', 'enable', 'true'].includes(a)) return settings.set(conn, 'statussave', true) ? reply('*💾 STATUS SAVE ON*\n1️⃣ Koi aap ke status par react/like kare → aap ka status inbox mein save.\n2️⃣ Aap kisi ke status par react/like karo → wo status inbox mein save.\n\n_Aur kisi bhi status par reply karke `save` likho — ye bot ke online hone se pehle ke status par bhi chalta hai._') : reply('❌ Save nahi hua.');
-    if (['off', 'disable', 'false'].includes(a)) return settings.set(conn, 'statussave', false) ? reply('*💾 STATUS SAVE OFF*') : reply('❌ Save nahi hua.');
+    const how = '❤️ Status *like / react* karo\n💬 ya *emoji se reply* karo\n✍️ ya status par reply karke `save` likho\n➜ wo status aap ke *apne inbox* mein aa jayega';
+    if (['on', 'enable', 'true'].includes(a)) return settings.set(conn, 'statussave', true)
+        ? reply(`╭─〔 💾 𝐒𝐓𝐀𝐓𝐔𝐒 𝐒𝐀𝐕𝐄 • 🟢 𝐎𝐍 〕─╮\n┃ ${how.split('\n').join('\n┃ ')}\n┃\n┃ 👥 Koi aap ke status par react kare to bhi\n┃    wo aap ke inbox mein save hoga\n╰────────────────────╯`)
+        : reply('❌ Save nahi hua.');
+    if (['off', 'disable', 'false'].includes(a)) return settings.set(conn, 'statussave', false)
+        ? reply('╭─〔 💾 𝐒𝐓𝐀𝐓𝐔𝐒 𝐒𝐀𝐕𝐄 • 🔴 𝐎𝐅𝐅 〕─╮\n┃ Auto-save band ho gaya\n┃ (manual `save` reply ab bhi chalega)\n╰────────────────────╯')
+        : reply('❌ Save nahi hua.');
     const on = settings.get(conn, 'statussave', true) !== false;
-    return reply(`*💾 STATUS SAVE (auto):* ${on ? '🟢 ON' : '🔴 OFF'}\n\n\`.statussave on\`\n\`.statussave off\`\n\n*Manual:* kisi status par reply karke \`save\` / \`send\` / \`.save\` likho.`);
+    return reply(`╭─〔 💾 𝐒𝐓𝐀𝐓𝐔𝐒 𝐒𝐀𝐕𝐄 • ${on ? '🟢 𝐎𝐍' : '🔴 𝐎𝐅𝐅'} 〕─╮\n┃ ${how.split('\n').join('\n┃ ')}\n┃\n┃ \`.statussave on\`  /  \`.statussave off\`\n╰────────────────────╯`);
 });

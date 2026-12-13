@@ -1,4 +1,4 @@
-// plugins/vip-pack.js — .fancyname / .vipsymbols  +  PRANK commands (sab fake aur harmless, aakhir mein "PRANK!" bata dete hain)
+// plugins/vip-pack.js — .fancyname  +  PRANK commands (sab fake aur harmless, aakhir mein "PRANK!" bata dete hain)
 const { cmd } = require('../ahmadcore');
 const config = require('../config');
 const vip = require('../lib/vipfonts');
@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 // ════════════════ FANCY NAME GENERATOR ════════════════
 cmd({
     pattern: 'fancyname',
-    alias: ['fancy', 'vipname', 'namegen', 'stylename', 'namestyle', 'vipfont', 'vipfonts'],
+    alias: ['fancy', 'namegen', 'stylename', 'namestyle'],
     desc: 'Naam ke 40+ VIP fancy styles (fonts + symbols)',
     category: 'name',
     react: '✍️',
@@ -25,19 +25,6 @@ cmd({
     const t2 = '┏━═❲ 𝐕𝐈𝐏 𝐒𝐓𝐘𝐋𝐄𝐒 ❳\n' + frames.map(x => `┋ ${x.text}`).join('\n') + '\n┗───────────────────𒁍\n\n_Copy karke bio / name / group mein lagao_ 💎';
     await conn.sendMessage(ctx.from, { text: t1 }, { quoted: mek });
     await conn.sendMessage(ctx.from, { text: t2 }, { quoted: mek });
-});
-
-cmd({
-    pattern: 'vipsymbols',
-    alias: ['symbols', 'vipsymbol', 'symbol', 'stylesymbols'],
-    desc: 'VIP symbols ki list (copy karke use karo)',
-    category: 'name',
-    react: '💎',
-    use: '.vipsymbols',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const body = Object.entries(vip.SYMBOLS).map(([k, v]) => `┏━═❲ ${k}\n┋ ${v}\n┗───────────────────𒁍`).join('\n\n');
-    await ctx.reply(`╭━━━〔 💎 𝐕𝐈𝐏 𝐒𝐘𝐌𝐁𝐎𝐋𝐒 〕━━━╮\n┃ Copy karke kahin bhi lagao\n╰━━━━━━━━━━━━━━━━━━━━╯\n\n${body}`);
 });
 
 // ════════════════ PRANKS ════════════════

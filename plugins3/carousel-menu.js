@@ -397,7 +397,6 @@ const _oldChannelUrls = () => [...new Set([config.CHANNEL_LINK, config.FORCE_CHA
 // (card 1 = profile, baaki <= 9 cards). Jo category yahan nahi likhi wo khud "MORE" card mein aa jati hai.
 const CARD_GROUPS = [
     { title: 'OWNER & SETTINGS', icon: '👑', cats: ['owner', 'customize', 'host', 'settings', 'main', 'general', 'system', 'pair', 'channel'] },
-    { title: 'VIP CLUB',        icon: '💎', cats: ['vip'] },
     { title: 'VOICE & AUDIO',    icon: '🎙️', cats: ['voice', 'voicechange', 'music', 'audioedit', 'kashmir'] },
     { title: 'VIDEO & EDIT',     icon: '🎬', cats: ['video', 'videoedit', 'photoedit'] },
     { title: 'GROUP CONTROL',    icon: '👥', cats: ['group'] },
@@ -926,12 +925,12 @@ const CAT_TITLE = (c) => `${CATEGORY_ICONS[c] || '📌'} ${boldText(String(c).to
 const CAT_PLAIN = (c) => `${CATEGORY_ICONS[c] || '📌'} ${String(c).toUpperCase()}`;
 
 function helpFrame(lines) {
-    const w = 27;
-    return `╔${'═'.repeat(w)}╗\n${lines.map(l => `║ ${l}`).join('\n')}\n╚${'═'.repeat(w)}╝`;
+    const bar = '━'.repeat(25);
+    return `┏${bar}┓\n${lines.map(l => `┃ ${l}`).join('\n')}\n┗${bar}┛`;
 }
 function helpHeader(bn, lang, total, catCount) {
     const p = PREFIX();
-    return helpFrame([`   💎 *${boldText(bn)}* 💎`, `   ✦ ${smallCaps('command help center')} ✦`]) + '\n\n' +
+    return `✧･ﾟ: *✧･ﾟ:*  💎  *:･ﾟ✧*:･ﾟ✧\n` + helpFrame([`  ◈━━ 💎 *${boldText(bn)}* 💎 ━━◈`, `        ✦ ${smallCaps('vip command help center')} ✦`]) + '\n\n' +
         `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
         `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
         `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
@@ -1061,21 +1060,10 @@ async function helpThumb(conn) {
         return buf;
     } catch (_) { return null; }
 }
-// EK message bhejo. Pehle banner card ke saath; fail ho to bina banner ke; phir bhi fail ho to chhoti (sirf names) wali — tukde kabhi nahi.
+// v31: BANNER HATA DIYA — .chelp ab sirf text (full VIP design), koi photo / card nahi.
+// EK message bhejo; bara fail ho to chhoti (sirf names) wali — tukde kabhi nahi.
 async function sendHelpCard(conn, from, quoted, text, bn, meta, fallbackText) {
     const opts = quoted ? { quoted } : undefined;
-    if (meta) {
-        try {
-            const thumbnail = await withTimeout(helpThumb(conn), 4000, 'thumb').catch(() => null);
-            if (thumbnail) {
-                await conn.sendMessage(from, {
-                    text,
-                    contextInfo: { externalAdReply: { title: `${bn} • Help Center`, body: `${meta.total} commands · ${meta.cats} categories`, thumbnail, mediaType: 1, renderLargerThumbnail: true, showAdAttribution: false } }
-                }, opts);
-                return 1;
-            }
-        } catch (e) { try { console.error('[chelp] banner card fail, plain text par ja raha hu:', e && e.message); } catch (_) {} }
-    }
     try { await conn.sendMessage(from, { text }, opts); return 1; }
     catch (e) {
         if (!fallbackText) throw e;
