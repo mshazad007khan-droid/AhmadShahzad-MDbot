@@ -25,7 +25,7 @@ async function adminGroups(conn) {
     const me = [bare(conn.user && conn.user.id), bare(conn.user && conn.user.lid)].filter(Boolean);
     const out = [];
     for (const [jid, g] of Object.entries(chats || {})) {
-        const mine = (g && g.participants || []).find(p => me.includes(bare(p.id)) || me.includes(bare(p.lid)) || me.includes(bare(p.jid)));
+        const mine = (g && g.participants || []).find(p => [p.id, p.lid, p.jid, p.phoneNumber].some(v => me.includes(bare(v))));
         if (mine && (mine.admin === 'admin' || mine.admin === 'superadmin' || mine.admin === true)) out.push(jid);
     }
     return out;
@@ -42,7 +42,7 @@ cmd({
 }, async (conn, mek, m, ctx) => {
     if (!isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
     const chf = require('../lib/chforward');
-    if (!chf.getContext(mek)) return ctx.reply('❌ Jo message / gaana / voice forward karna hai, usay *REPLY* karke likho:\n*.gcforwardall*\n\nYe message aap ke un SAB groups par jayega jahan bot Admin hai.\nOptional: *voice* (voice-note bana kar) ya *audio* (gaane ki tarah)');
+    if (!chf.hasForwardable(conn, mek)) return ctx.reply('❌ Jo message / gaana / voice forward karna hai, usay *REPLY* karke likho:\n*.gcforwardall*\n\nYe message aap ke un SAB groups par jayega jahan bot Admin hai.\nOptional: *voice* (voice-note bana kar) ya *audio* (gaane ki tarah)');
 
     let groups;
     try { groups = await adminGroups(conn); }
@@ -53,5 +53,8 @@ cmd({
     // (?!all) is liye ke ".chforwardall" dobara ".chforwardallall" na ban jaye.
     const wrapped = { ...ctx, reply: (t, o) => ctx.reply(String(t == null ? '' : t).replace(/\.chforward(?!all)/g, '.gcforwardall'), o) };
     const modes = (ctx.args || []).map(a => String(a).toLowerCase()).filter(a => MODE_WORDS.has(a));
-    return chf.run(conn, mek, wrapped, [...groups, ...modes].join(' '));
+    await ctx.reply(`👥 ${groups.length} groups mein bhej raha hoon jahan bot Admin hai…`);
+    return chf.run(conn, mek, wrapped, [...groups, ...modes].join(' '), { skipSource: true, kindLabel: 'groups' });
 });
+
+module.exports = { adminGroups };

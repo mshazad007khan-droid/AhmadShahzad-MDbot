@@ -29,12 +29,11 @@ cmd({
 }, async (conn, mek, m, ctx) => {
     if (!isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
     const chf = require('../lib/chforward');
-    if (!chf.getContext(mek)) return ctx.reply('❌ Jo post / gaana / voice forward karna hai, usay *REPLY* karke likho:\n*.chforwardall*\n\nYe message aap ke un SAB channels par jayega jahan bot Admin/Owner hai.\nOptional: *voice* (voice-note bana kar) ya *audio* (gaane ki tarah)');
+    if (!chf.hasForwardable(conn, mek)) return ctx.reply('❌ Jo post / gaana / voice forward karna hai, usay *REPLY* karke likho:\n*.chforwardall*\n\nYe message aap ke un SAB channels par jayega jahan bot Admin/Owner hai.\nOptional: *voice* (voice-note bana kar) ya *audio* (gaane ki tarah)');
 
     let channels;
     try {
-        const { adminChannels } = require('./forwardall-links');
-        channels = await adminChannels(conn);
+channels = await chf.adminChannels(conn);
     } catch (e) { return ctx.reply('❌ Channels ki list nahi mil saki: ' + (e.message || e)); }
     if (!channels || !channels.size) return ctx.reply('❌ Koi aisa channel nahi mila jahan bot Admin/Owner ho.');
 
@@ -42,5 +41,6 @@ cmd({
     // (?!all) is liye ke ".chforwardall" dobara ".chforwardallall" na ban jaye.
     const wrapped = { ...ctx, reply: (t, o) => ctx.reply(String(t == null ? '' : t).replace(/\.chforward(?!all)/g, '.chforwardall'), o) };
     const modes = (ctx.args || []).map(a => String(a).toLowerCase()).filter(a => MODE_WORDS.has(a));
-    return chf.run(conn, mek, wrapped, [...channels.keys(), ...modes].join(' '));
+    await ctx.reply(`📢 ${channels.size} channels mein bhej raha hoon jahan bot Admin/Owner hai…`);
+    return chf.run(conn, mek, wrapped, [...channels.keys(), ...modes].join(' '), { skipSource: true, kindLabel: 'channels' });
 });

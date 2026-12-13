@@ -19,25 +19,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const botKey = (conn) => String((conn.user && conn.user.id) || 'default').split(':')[0].split('@')[0];
 const bare = (jid) => String(jid || '').split('@')[0].split(':')[0];
 
-// Channels jin mein aap admin/owner ho
+// Channels jin mein aap admin/owner ho — asli engine lib/chforward.js mein hai
+// (stock Baileys mein newsletterSubscribed hai hi nahi; w:mex query use hoti hai)
 async function adminChannels(conn) {
-    const found = new Map();
-    for (const fn of ['newsletterSubscribed', 'newsletterFetchAllParticipating', 'newsletterFetchAllSubscribe']) {
-        if (typeof conn[fn] !== 'function') continue;
-        try {
-            const r = await conn[fn]();
-            const list = Array.isArray(r) ? r : Object.values(r || {});
-            for (const c of list) {
-                const jid = c && (c.id || c.jid);
-                const role = (c && ((c.viewer_metadata && c.viewer_metadata.role) || (c.viewerMetadata && c.viewerMetadata.role) || c.role)) || '';
-                if (String(jid || '').endsWith('@newsletter') && (!role || /OWNER|ADMIN/i.test(String(role)))) {
-                    found.set(jid, (c.thread_metadata && c.thread_metadata.name && c.thread_metadata.name.text) || c.name || jid);
-                }
-            }
-            break;
-        } catch (e) { console.warn(`[FORWARDALL] ${fn} failed:`, e && e.message); }
-    }
-    return found;
+    return require('../lib/chforward').adminChannels(conn);
 }
 
 // Groups jahan aap bhej sakte ho (announce-only mein sirf admin)

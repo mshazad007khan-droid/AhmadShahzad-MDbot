@@ -254,6 +254,8 @@ cmd({
     use: '.chstatforward <group_jid> (channel post pe reply)',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
+    const { isSessionUser } = require('../lib/premium-check');
+    if (!isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
     return require('../lib/chforward').run(conn, mek, ctx, (ctx.args || []).join(' '));
 });
 
