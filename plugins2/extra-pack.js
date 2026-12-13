@@ -485,43 +485,7 @@ cmd({
     return ctx.reply(`😂 ${lines[crypto.randomInt(lines.length)]}`);
 });
 
-// 23. GOODMORNING — Morning message
-cmd({
-    pattern: 'goodmorning',
-    alias: ['gm', 'subah'],
-    desc: 'Good morning message',
-    category: 'fun',
-    react: '🌅',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const moments = [
-        '🌅 *Good Morning!* Subah ki pehli roshni tumhare liye khushiyan laye!',
-        '🌅 *Good Morning!* Aaj ka din tumhara best din ho!',
-        '🌅 *Good Morning!* Utho, muskurao, duniya jeeto!',
-        '🌅 *Good Morning!* Chai piyo, kaam karo, khush raho!',
-        '🌅 *Good Morning!* Tumhari subah roshan ho!'
-    ];
-    return ctx.reply(moments[crypto.randomInt(moments.length)]);
-});
-
-// 24. GOODNIGHT — Night message
-cmd({
-    pattern: 'goodnight',
-    alias: ['gn', 'raat'],
-    desc: 'Good night message',
-    category: 'fun',
-    react: '🌙',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const moments = [
-        '🌙 *Good Night!* Meethe sapne! 💤',
-        '🌙 *Good Night!* Allah tumhe achi neend de! 😴',
-        '🌙 *Good Night!* Kal subah nayi umeed leke aana! ✨',
-        '🌙 *Good Night!* Chand tumhari hifazat kare! 🌟',
-        '🌙 *Good Night!* Sote waqt muskurao! 😊'
-    ];
-    return ctx.reply(moments[crypto.randomInt(moments.length)]);
-});
+// 23/24. GOODMORNING / GOODNIGHT — v29: ab plugins3/greetings.js mein (photo + bada stylish card; .goodevening bhi wahin)
 
 // 25. SHAYARI2 — Romantic shayari
 cmd({

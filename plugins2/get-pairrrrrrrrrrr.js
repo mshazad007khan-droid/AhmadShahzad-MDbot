@@ -1,8 +1,9 @@
 const { cmd, commands } = require('../ahmadcore');
-const { sendCopy } = require('../lib/copybtn');
+const { sendNative, copyBtn } = require('../lib/copybtn');
 const vipui = require('../lib/vipui');
 const langMod = require('../lib/language');
 const axios = require('axios');
+const config = require('../config');
 
 // Pairing code apne hi server (/code route) se aata hai. Purani Heroku API band thi.
 // Alag server use karna ho to env me PAIR_API set karo, e.g. https://mybot.up.railway.app
@@ -18,25 +19,69 @@ async function fetchPairCode(number) {
     }
 }
 
-// v14: VIP design — number, bada code, steps, aur copy ke liye code-block
+// v29: chhota, pyara, full-stylish pairing card.
+// Chhoti line (guide) user ki .botlanguage mein; baqi sab design hai.
+const PAIR_STR = {
+    valid: {
+        ur: 'sirf {s}s — usi number wale phone par daalo',
+        en: 'only {s}s — enter it on that number\'s phone',
+        ar: '{s} ثانية فقط — أدخله على هاتف هذا الرقم'
+    },
+    again: {
+        ur: '"galat code" aaye to dobara .pair karo',
+        en: 'if it says "wrong code", send .pair again',
+        ar: 'إذا ظهر "رمز خاطئ" أرسل .pair مرة أخرى'
+    },
+    copy: {
+        ur: 'neeche button se code copy karo',
+        en: 'tap the button below to copy the code',
+        ar: 'اضغط الزر بالأسفل لنسخ الرمز'
+    }
+};
+const ps = (key, lang, vars) => {
+    const row = PAIR_STR[key] || {};
+    let t = row[lang] || row.ur || '';
+    for (const k of Object.keys(vars || {})) t = t.split(`{${k}}`).join(String(vars[k]));
+    return t;
+};
+const plainCode = (code) => String(code).replace(/-/g, '');
+
 // expiresInSec: /code se bacha hua asal waqt (cached code par 60 nahi hota).
-function pairText(number, code, expiresInSec) {
+function pairText(number, code, expiresInSec, lang) {
+    lang = lang || 'ur';
+    const sec = Number(expiresInSec) || 60;
     const shown = vipui.bold(String(code));
-    const validSec = Number(expiresInSec) || 60;
-    return vipui.box('PAIRING CODE', [
-        `📱 ${vipui.smallCaps('number')} ➜ +${number}`,
-        '',
-        `      ✦ ⟦ ${shown} ⟧ ✦`,
-        '',
-        `⏳ ${vipui.smallCaps('valid')} ➜ sirf ${validSec} second — foran daalo`,
-        `📲 ${vipui.smallCaps('pehle')} WhatsApp mein Linked Devices khol lo, phir code daalo`
-    ], { icon: '🔐' }) +
-        `\n\n📲 *${vipui.smallCaps('how to link')}*\n` +
-        `1️⃣ WhatsApp ➜ ⋮ ➜ *Linked Devices*\n` +
-        `2️⃣ *Link with phone number*\n` +
-        `3️⃣ Ye code daalo 👇\n\n` +
-        '```' + code + '```';
+    return `╭━━❮ 🔐 ${vipui.bold('PAIRING CODE')} ❯━━⬣\n` +
+        `┃ 📱 +${number}\n` +
+        `┃\n` +
+        `┃      ✦ ⟦ ${shown} ⟧ ✦\n` +
+        `┃\n` +
+        `┃ ⏳ ${ps('valid', lang, { s: vipui.bold(sec) })}\n` +
+        `╰━━━━━━━━━━━━━━━━━━⬣\n` +
+        `🔗 WhatsApp ➜ *Linked Devices* ➜ *Link with phone number*\n` +
+        `💡 ${ps('again', lang)}\n\n` +
+        '```' + plainCode(code) + '```';
 }
+
+// Copy button — chhota alag message. Ye SIRF extra hai: asli code upar wale text mein pehle hi
+// pahunch chuka hota hai (interactive/native-flow messages kai receivers ko dikhte hi nahi —
+// sirf bhejne wale (bot ke phone) par dikhte hain; isi wajah se pehle .pair likhne wale ko code nahi milta tha).
+async function sendCopyButton(conn, jid, code, quoted, lang) {
+    try {
+        await sendNative(conn, jid, {
+            text: `📋 ${vipui.smallCaps(ps('copy', lang || 'ur'))}`,
+            buttons: [copyBtn('📋 Copy Code', plainCode(code))],
+            quoted
+        });
+        return true;
+    } catch (e) {
+        try { console.error('[pair] copy button skipped:', e && e.message); } catch (_) {}
+        return false;
+    }
+}
+
+// pair ke messages par auto-footer ("Downloaded By") band; apni ek chhoti powered-by line
+const pairFoot = () => `\n\n> ${config.BOT_FOOTER || '©𝐏𝐨𝐰𝐞𝐫𝐝 𝐁𝐲 𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'}`;
 
 function checkNumber(raw) {
     const n = String(raw || '').replace(/[^0-9]/g, '');
@@ -81,19 +126,16 @@ cmd({
 
         const pairingCode = response.data.code;
         const expiresInSec = Number(response.data.expiresInSec) || 60;
-        // PAIR-401: pichli koshish 401 se mari ho to /code ke saath warning aata hai
-        // (pichla code kyun mara) — code se pehle dikhao; neeche guide: code sirf usi
-        // number wale phone par, 60s ke andar (warna "number ya code galat" aata hai).
         const pairLang = langMod.getLang(senderNumber);
-        let pairMsg = pairText(phoneNumber, pairingCode, expiresInSec);
+        let pairMsg = pairText(phoneNumber, pairingCode, expiresInSec, pairLang);
+        // PAIR-401: pichli koshish 401 se mari ho to /code ke saath warning aata hai — code se pehle dikhao.
         if (response.data.warning) pairMsg = response.data.warning + '\n\n' + pairMsg;
-        pairMsg += '\n\n' + langMod.t('pair_code_guide', pairLang);
-        // ek hi message, neeche 📋 Copy Code button (na dikhe to code-block mein aata hai)
-        await sendCopy(conn, from, {
-            text: pairMsg,
-            copies: [{ label: '📋 Copy Code', value: String(pairingCode).replace(/-/g, '') }],
-            quoted: mek
-        });
+
+        // 1) CODE — hamesha plain text: .pair likhne wale ko har haal mein milta hai (long-press se bhi copy).
+        //    Jawab usi chat mein jata hai jahan .pair likha gaya (from) — reply-quote us ke message ka.
+        await conn.sendMessage(from, { text: pairMsg + pairFoot(), __noFooter: true }, { quoted: mek });
+        // 2) chhota 📋 Copy Code button (jin ko dikhe unke liye; na dikhe to koi nuqsan nahi)
+        await sendCopyButton(conn, from, pairingCode, mek, pairLang);
     } catch (error) {
         console.error("Pair command error:", error);
         await reply(error.userMessage ? `❌ ${error.userMessage}` : "❌ Pairing code lete waqt error aaya. Thori der baad dobara try karo.");
@@ -133,28 +175,21 @@ cmd({
         }
         const pairingCode = response.data.code;
         const expiresInSec = Number(response.data.expiresInSec) || 60;
+        const pair2Lang = langMod.getLang(senderNumber);
+        let card = pairText(phoneNumber, pairingCode, expiresInSec, pair2Lang);
+        if (response.data.warning) card = response.data.warning + '\n\n' + card;
 
-        // banner ke saath VIP caption
+        // banner ke saath wahi chhota card (code caption mein hi hai — alag message ki zaroorat nahi)
         try {
             await conn.sendMessage(from, {
                 image: { url: require('path').join(__dirname, '../data/assets/banner.jpg') },
-                caption: pairText(phoneNumber, pairingCode, expiresInSec)
+                caption: card + pairFoot(),
+                __noFooter: true
             }, { quoted: mek });
         } catch (_) {
-            await reply(pairText(phoneNumber, pairingCode, expiresInSec));
+            await conn.sendMessage(from, { text: card + pairFoot(), __noFooter: true }, { quoted: mek });
         }
-
-        // code alag message mein, 📋 Copy Code button ke saath
-        // PAIR-401: warning (pichla code 401 se mara) + guide yahan — caption lambi na ho.
-        const pair2Lang = langMod.getLang(senderNumber);
-        let pair2Msg = `🔢 *${vipui.smallCaps('pairing code')}*\n\n\`\`\`${pairingCode}\`\`\``;
-        if (response.data.warning) pair2Msg = response.data.warning + '\n\n' + pair2Msg;
-        pair2Msg += '\n\n' + langMod.t('pair_code_guide', pair2Lang);
-        await sendCopy(conn, from, {
-            text: pair2Msg,
-            copies: [{ label: '📋 Copy Code', value: String(pairingCode).replace(/-/g, '') }],
-            quoted: mek
-        });
+        await sendCopyButton(conn, from, pairingCode, mek, pair2Lang);
         await conn.sendMessage(from, { react: { text: "✅", key: mek.key } });
     } catch (error) {
         console.error("Pair command error:", error);
