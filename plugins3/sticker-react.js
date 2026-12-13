@@ -28,7 +28,12 @@ const RS_MAX = Math.max(1, parseInt(process.env.RS_MAX || '0', 10) || Number.MAX
 const RS_MODE = String(process.env.RS_MODE || 'native').toLowerCase();
 const RS_DELAY = Math.max(0, parseInt(process.env.RS_DELAY_MS || (RS_MODE === 'native' ? '300' : '90'), 10) || 0);   // native mein har sticker upload hota hai — thora gap zaroori
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const running = new Map();   // chat jid -> { stop }
+// v23: running ab per (bot-account + chat + target message) hai — pehle sirf chat jid key thi,
+// is liye ek chat mein .rs chalte hue doosre message par .rs block ho jata tha, aur multi-session
+// mein same group doosre account par bhi takra jata tha. Ab voice/video/sticker/text sab target
+// types par, aur ek saath kai messages/chats par reaction chal sakti hai.
+const running = new Map();   // `${connId}|${chat}|${targetId}` -> { stop, connId, from, targetId, active }
+const RS_MAX_CONCURRENT = Math.max(1, parseInt(process.env.RS_MAX_CONCURRENT || '4', 10) || 4);
 
 const numOf = (j) => String(j || '').split('@')[0].split(':')[0].replace(/\D/g, '');
 const allowed = (ctx) => Boolean(ctx.isOwner || ctx.isMe || isSessionUser(ctx));
@@ -67,21 +72,39 @@ function readSticker(conn, name) {
 const isAnimatedWebp = (b) => b.includes(Buffer.from('ANIM')) || b.includes(Buffer.from('ANMF'));
 
 // ---------- replied message nikalna ----------
-function getContext(mek) {
-    const msg = mek.message || {};
-    for (const k of Object.keys(msg)) {
-        const v = msg[k];
-        if (v && typeof v === 'object' && v.contextInfo && v.contextInfo.quotedMessage) return v.contextInfo;
-    }
-    return null;
-}
 function unwrap(m) {
     let x = m || {};
-    for (let i = 0; i < 4; i++) {
-        const nx = (x.ephemeralMessage || x.viewOnceMessage || x.viewOnceMessageV2 || x.documentWithCaptionMessage || {}).message;
+    for (let i = 0; i < 5; i++) {
+        const nx = (x.ephemeralMessage || x.viewOnceMessage || x.viewOnceMessageV2 || x.viewOnceMessageV2Extension || x.documentWithCaptionMessage || x.editedMessage || {}).message;
         if (!nx) break; x = nx;
     }
     return x;
+}
+function getContext(mek) {
+    // Command ephemeral/viewOnce wrapper ke andar ho ya kisi bhi type (text/photo/video caption)
+    // mein ho — andar tak dhoondo. quotedMessage kabhi media (voice/video/sticker) reply par
+    // halka/absent bhi ho sakta hai, stanzaId ho to bhi target mil jata hai.
+    const msg = unwrap((mek && mek.message) || {});
+    for (const k of Object.keys(msg)) {
+        const v = msg[k];
+        if (v && typeof v === 'object' && v.contextInfo && (v.contextInfo.quotedMessage || v.contextInfo.stanzaId)) return v.contextInfo;
+    }
+    return null;
+}
+// Target message ki type — voice (audio/ptt), video, sticker, photo, document, text sab valid hain.
+function targetType(quoted) {
+    const q = unwrap(quoted || {});
+    if (q.audioMessage) return q.audioMessage.ptt ? 'voice' : 'audio';
+    if (q.videoMessage) return 'video';
+    if (q.stickerMessage) return 'sticker';
+    if (q.imageMessage) return 'image';
+    if (q.documentMessage) return 'document';
+    if (q.conversation || q.extendedTextMessage) return 'text';
+    if (q.contactMessage) return 'contact';
+    if (q.locationMessage || q.liveLocationMessage) return 'location';
+    if (q.pollCreationMessage || q.pollCreationMessageV3) return 'poll';
+    const k = Object.keys(q).find(x => x !== 'messageContextInfo' && q[x] != null);
+    return k ? k.replace(/Message$/, '') : 'unknown';
 }
 function quotedTarget(conn, mek, from) {
     const ci = getContext(mek);
@@ -92,9 +115,12 @@ function quotedTarget(conn, mek, from) {
     const p = numOf(part);
     // LID FIX: participant ke saath alt (PN/LID) bhi check karo
     const alt = numOf(ci.participantAlt || ci.participantPn || '');
+    if (!ci.stanzaId) return null;
     return {
         key: { remoteJid: from, id: ci.stanzaId, participant: part || undefined, fromMe: Boolean((p && (p === mine || p === mineLid)) || (alt && (alt === mine || alt === mineLid))) },
-        message: ci.quotedMessage
+        // Quoted fallback ke liye unwrapped message (viewOnce/ephemeral wrapper quoted mein fail hota tha)
+        message: unwrap(ci.quotedMessage || {}),
+        type: targetType(ci.quotedMessage)
     };
 }
 
@@ -286,7 +312,7 @@ function nativeSupported() {
 function parentKey(conn, from, target) {
     const k = target.key;
     const key = { remoteJid: from, fromMe: Boolean(k.fromMe), id: k.id };
-    if (String(from).endsWith('@g.us') && k.participant) key.participant = k.participant;
+    if ((String(from).endsWith('@g.us') || String(from).endsWith('@broadcast') || String(from).endsWith('@newsletter')) && k.participant) key.participant = k.participant;
     return key;
 }
 
@@ -318,19 +344,47 @@ async function sendSticker(conn, from, target, buf) {
     return conn.sendMessage(from, { sticker: buf }, { quoted: target });
 }
 
-// ---------- bhejne ka kaam ----------
-async function fire(conn, from, target, picks, mek) {
-    const state = { stop: false };
-    running.set(from, state);
+// ---------- bhejne ka kaam (kai runs ek saath: alag messages / alag chats) ----------
+const connIdOf = (conn) => numOf(conn && conn.user && conn.user.id) || 'default';
+const runKeyOf = (conn, from, target) => `${connIdOf(conn)}|${from}|${target && target.key && target.key.id}`;
+// Same message par dobara .rs = duplicate (null). Alag message/chat = naya run, block nahi.
+function startRun(conn, from, target) {
+    const key = runKeyOf(conn, from, target);
+    if (running.has(key)) return null;
+    const state = { stop: false, active: false, connId: connIdOf(conn), from, targetId: target.key.id, key };
+    running.set(key, state);
+    return state;
+}
+function finishRun(state) { if (state && running.get(state.key) === state) running.delete(state.key); }
+// .rs stop = is chat ke saare runs; .rs stop all = is account ke saare chats ke runs.
+function stopRuns(conn, from, all) {
+    let n = 0;
+    for (const st of running.values()) {
+        if (st.connId !== connIdOf(conn)) continue;
+        if (!all && st.from !== from) continue;
+        if (!st.stop) { st.stop = true; n++; }
+    }
+    return n;
+}
+const activeCount = (connId) => [...running.values()].filter(st => st.connId === connId && st.active).length;
+
+async function fire(conn, from, target, picks, mek, state) {
+    state = state || startRun(conn, from, target);
+    if (!state) return { sent: 0, stopped: false, duplicate: true };
     let sent = 0, failed = 0;
     try {
+        // Ek account par ek waqt mein RS_MAX_CONCURRENT runs; zyada hon to queue mein rukte hain
+        // (reject nahi hote) taake WhatsApp rate-limit/ban ka risk na bane.
+        while (!state.stop && activeCount(state.connId) >= RS_MAX_CONCURRENT) await sleep(250);
+        state.active = true;
         for (const buf of picks) {
             if (state.stop) break;
             try { await sendSticker(conn, from, target, buf); sent++; failed = 0; }
             catch (e) { failed++; if (failed >= 10) throw e; await sleep(Math.min(30000, 1500 * failed)); }   // WhatsApp rate-limit par ruk kar dobara
-            if (RS_DELAY) await sleep(RS_DELAY);
+            // Jitne zyada runs saath chalein, gap utna bara — total speed mehfooz rehti hai.
+            if (RS_DELAY) await sleep(RS_DELAY * Math.min(3, Math.max(1, activeCount(state.connId))));
         }
-    } finally { if (running.get(from) === state) running.delete(from); }
+    } finally { state.active = false; finishRun(state); }
     return { sent, stopped: state.stop };
 }
 
@@ -347,9 +401,10 @@ cmd({
     if (!allowed(ctx)) return reply('*YEH COMMAND SIRF PAIRED BOT USER / OWNER KE LIYE HAI 😎*');
     const p = ctx.prefix || '.';
     if (String(args[0] || '').toLowerCase() === 'stop') {
-        const st = running.get(from);
-        if (!st) return reply('ℹ️ Is chat mein abhi koi sticker reaction nahi chal rahi.');
-        st.stop = true; return reply('🛑 Roka ja raha hai…');
+        const all = String(args[1] || '').toLowerCase() === 'all';
+        const n = stopRuns(conn, from, all);
+        if (!n) return reply(all ? 'ℹ️ Abhi kahin koi sticker reaction nahi chal rahi.' : 'ℹ️ Is chat mein abhi koi sticker reaction nahi chal rahi.');
+        return reply(`🛑 ${n} reaction${n > 1 ? 's' : ''} roki ja rahi ${n > 1 ? 'hain' : 'hai'}…`);
     }
     const help =
 `╭━━〔 ⚡ STICKER REACTION (.rs) 〕━━╮
@@ -361,17 +416,21 @@ cmd({
 ┃ 👉 *${p}rs 10*  _(10 baar combo)_
 ┃ 👉 *${p}rs <name> <times>*  _(jaise ${p}rs dog 5)_
 ┃ 👉 *${p}was*  _(single sticker reaction)_
-┃ 👉 *${p}rs stop*  _(rok do)_
+┃ 👉 *${p}rs stop*  _(rok do · stop all = saari chats)_
+┃ 🎤 Voice, 🎬 video, 🖼️ sticker/photo, text — sab par chalta hai
+┃ 🔀 Ek saath kai messages/chats par bhi chal sakta hai
 ┃
 ┃ 💡 Saved stickers: *${p}sts list*
 ╰━━━━━━━━━━━━━━━━━━━━╯`;
     const target = quotedTarget(conn, mek, from);
     if (!target) return reply(help);
-    if (running.has(from)) return reply(`⏳ Is chat mein pehle se reaction chal rahi hai. Rokne ke liye *${p}rs stop*`);
+    // Sirf SAME message par duplicate roko; doosra message/chat ho to saath chalega.
+    const state = startRun(conn, from, target);
+    if (!state) return reply(`⏳ Isi message par pehle se reaction chal rahi hai. Rokne ke liye *${p}rs stop*`);
 
     const idx = loadIndex(conn);
     const names = Object.keys(idx);
-    if (!names.length) return reply('📭 Pehle koi sticker save karo: sticker par reply karke `.sts <name>`');
+    if (!names.length) { finishRun(state); return reply('📭 Pehle koi sticker save karo: sticker par reply karke `.sts <name>`'); }
 
     // parse: "<n>" = combo; "<name> <n>" = ek sticker n baar; "<name>" = ek baar
     let times, pool;
@@ -380,21 +439,21 @@ cmd({
     else if (a0 && /^\d+$/.test(a0) && a1 && /^\d+$/.test(a1) && idx[a0]) { times = parseInt(a1, 10); pool = [a0]; }
     else if (a0) {
         const n = cleanName(a0);
-        if (!idx[n]) return reply(`❌ *${a0}* naam ka sticker save nahi.\n\n${help}\n\n🗂️ Saved: ${names.join(', ')}`);
+        if (!idx[n]) { finishRun(state); return reply(`❌ *${a0}* naam ka sticker save nahi.\n\n${help}\n\n🗂️ Saved: ${names.join(', ')}`); }
         times = a1 ? parseInt(a1, 10) : 1; pool = [n];
     } else { times = names.length; pool = names; }
-    if (!Number.isFinite(times) || times < 1) return reply(help);
+    if (!Number.isFinite(times) || times < 1) { finishRun(state); return reply(help); }
     if (times > RS_MAX) times = RS_MAX;
 
     const bufs = pool.map(n => readSticker(conn, n)).filter(Boolean);
-    if (!bufs.length) return reply('❌ Saved sticker file nahi mili — dobara `.sts <name>` se save karo.');
+    if (!bufs.length) { finishRun(state); return reply('❌ Saved sticker file nahi mili — dobara `.sts <name>` se save karo.'); }
     const picks = (function* () { for (let i = 0; i < times; i++) yield bufs[i % bufs.length]; })();   // baari baari (Mixup) — lazy, bari ginti par bhi memory nahi bharti
 
     if (times >= 200) await reply(`⚡ *${times}* stickers bhej raha hoon (~${Math.ceil(times * (RS_DELAY + 250) / 1000)}s)…\nRokne ke liye *${p}rs stop*`);
     try {
-        const r = await fire(conn, from, target, picks, mek);
+        const r = await fire(conn, from, target, picks, mek, state);
         if (times >= 200 || r.stopped) await reply(`${r.stopped ? '🛑 Roka gaya' : '✅ Ho gaya'} — ${r.sent}/${times} stickers bheje.`);
-    } catch (e) { await reply('❌ Beech mein ruk gaya: ' + (e.message || e)); }
+    } catch (e) { finishRun(state); await reply('❌ Beech mein ruk gaya: ' + (e.message || e)); }
 });
 
 cmd({
@@ -421,3 +480,6 @@ cmd({
     try { await sendSticker(conn, from, target, buf); }
     catch (e) { await reply('❌ ' + (e.message || e)); }
 });
+
+// Tests ke liye internals (dummy messages, network nahi).
+module.exports = { getContext, unwrap, quotedTarget, targetType, parentKey, running, startRun, finishRun, stopRuns, runKeyOf };
