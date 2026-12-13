@@ -55,8 +55,8 @@ test.beforeEach(() => { clearCookieEnv(); });
 test.afterEach(() => { clearCookieEnv(); });
 
 test('YT_CLIENTS ladder: v31 list + cookies ke saath web-family', () => {
-    assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv', 'web_safari', 'mweb', 'tv_simply']);
-    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'mweb', 'web_safari', 'android_vr', 'tv']);
+    assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv_downgraded', 'web_embedded', 'tv', 'web_safari', 'mweb', 'tv_simply']);
+    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'mweb', 'web_safari', 'tv_downgraded', 'web_embedded', 'android_vr', 'tv']);
 });
 
 // ── v32: hedged search ──
@@ -369,4 +369,52 @@ test('explainError: format fail + cookies lagi hon to "cookies lagao" nahi, asli
     assert.doesNotMatch(msg, /YTDLP_COOKIES_B64 env mein daalo/);
     assert.match(msg, /Requested format is not available/);
     assert.doesNotMatch(msg, /no link/);
+});
+
+
+// ── Hedged download race: .song late wala masla ──
+test('raceHedged: primary fast ho to fallback kabhi nahi chalta', async () => {
+    let fb = false;
+    const r = await mediaDl.raceHedged(async () => ({ buffer: Buffer.from('a') }),
+        [['api', async () => { fb = true; return { buffer: Buffer.from('b') }; }]], 50);
+    await sleep(80);
+    assert.equal(r.buffer.toString(), 'a');
+    assert.equal(fb, false);
+});
+
+test('raceHedged: primary slow/blocked ho to fallback hedge ke baad jeet jata hai', async () => {
+    const t0 = Date.now();
+    const r = await mediaDl.raceHedged(async () => { await sleep(2000); throw new Error('Requested format is not available'); },
+        [['api', async () => ({ buffer: Buffer.from('fast') })]], 50);
+    assert.equal(r.buffer.toString(), 'fast');
+    assert.ok(Date.now() - t0 < 1000, 'blocked YouTube ka poora intezar nahi hona chahiye');
+});
+
+test('raceHedged: primary fail ho to fallback foran (hedge ka intezar nahi)', async () => {
+    const t0 = Date.now();
+    const r = await mediaDl.raceHedged(async () => { throw new Error('no formats'); },
+        [['soundcloud', async () => ({ buffer: Buffer.from('sc') })]], 60000);
+    assert.equal(r.buffer.toString(), 'sc');
+    assert.ok(Date.now() - t0 < 1000);
+});
+
+test('raceHedged: sab fail hon to details ke saath error', async () => {
+    await assert.rejects(
+        mediaDl.raceHedged(async () => { throw new Error('Requested format is not available'); },
+            [['api', async () => { throw new Error('no link'); }]], 10),
+        (e) => { assert.match(JSON.stringify(e.details), /Requested format/); assert.match(JSON.stringify(e.details), /no link/); return true; }
+    );
+});
+
+test('isNoFormatsError + nodeMajor', () => {
+    assert.equal(mediaDl.isNoFormatsError(new Error('Requested format is not available')), true);
+    assert.equal(mediaDl.isNoFormatsError(new Error('HTTP Error 403')), false);
+    assert.ok(mediaDl.nodeMajor() >= 18);
+});
+
+test('diagnose: Node version + EJS + PO token lines aati hain', async () => {
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', diagDeps()));
+    assert.match(s, /JS runtime: node v/);
+    assert.match(s, /EJS solver:/);
+    assert.match(s, /PO token:/);
 });
