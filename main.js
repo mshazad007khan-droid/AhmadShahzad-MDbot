@@ -2260,10 +2260,11 @@ async function ahmadPair(number, res = null) {
                         try {
                             // 📂 CONNECTED message ke andar hi tappable categories (ek hi message). Fail ho to purana image message.
                             let sentInteractive = false;
-                            // Connect par: pehle chhota CONNECTED message, phir EK lambi VIP list mein saari commands
+                            // Connect par: pehle chhota CONNECTED message, phir EK stylish .cmdlist (sirf command names, ek hi message).
+                            // v29: purani lambi "commands + tafseel" (help jaisi) list hata di — ab wahi .cmdlist jati hai jo user .cmdlist likhne par dekhta hai.
                             try { await conn.sendMessage(userJid, { image: getBotPic(conn), caption: greetText }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
-                            try { await conn.sendMessage(userJid, { text: require('./plugins3/carousel-menu').fullListText(require('./lib/language').getLang(sanitizedNumber)) }); }
-                            catch (e) { ahmadLog(`Full command list failed: ${e.message}`, 'warning'); }
+                            try { await conn.sendMessage(userJid, { text: require('./plugins3/carousel-menu').cmdListText(require('./lib/language').getLang(sanitizedNumber)) }); }
+                            catch (e) { ahmadLog(`Connect cmdlist failed: ${e.message}`, 'warning'); }
                             sentInteractive = true;
                             greeted = true;
                         } catch (e) {
@@ -2361,8 +2362,11 @@ async function ahmadPair(number, res = null) {
                     const cfgPrefix = String(config.PREFIX || '.');
                     const isOwnerCmd = selfBody.startsWith(cfgPrefix);
                     // v7: status par reply karke bina dot ke "save/send/sendme" likhna bhi chalega (status save)
-                    const isStatusSaveWord = /^(save|send|sendme|sv|snd|ok|theek|nice|good|acha|sahi|thanks)$/i.test(selfBody) &&
-                        Boolean(extractCtxInfo(mek.message));
+                    // v29: status par EMOJI se reply (like/react) bhi guzarne do — statussave on ho to wo status inbox mein save hota hai
+                    const _selfCi = extractCtxInfo(mek.message) || {};
+                    const isStatusEmojiReply = Boolean(selfBody) && selfBody.length <= 16 && !/[\p{L}\p{N}]/u.test(selfBody) && _selfCi.remoteJid === 'status@broadcast';
+                    const isStatusSaveWord = (/^(save|send|sendme|sv|snd|ok|theek|nice|good|acha|sahi|thanks)$/i.test(selfBody) &&
+                        Boolean(extractCtxInfo(mek.message))) || isStatusEmojiReply;
                     // v15: view-once keyword (nice / wow / ⚡ / 💜 ... — .vvkeywords) bhi apne phone se chalna chahiye
                     let isVvKeyword = false;
                     try { isVvKeyword = !isOwnerCmd && !isStatusSaveWord && typeof global.__vvIsKeyword === 'function' && Boolean(selfBody) && Boolean(extractCtxInfo(mek.message)) && global.__vvIsKeyword(conn, selfBody); } catch (_) {}
