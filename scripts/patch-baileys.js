@@ -326,6 +326,38 @@ const GROUPS = [
         ]],
         doneIf: s => /ahmad-patch:mex-nonjson/.test(s),
         skip: () => process.env.BAILEYS_MEX_NONJSON === '0'
+    },
+    {
+        id: 'sticker-premium', file: 'WAProto/index.js', legacy: false,
+        // .premiumsticker: WhatsApp ke StickerMessage mein premium field
+        // (24, int32) hai jo stock rc14 proto mein nahi (aakhri field 23
+        // mediaKeyDomain). Bina is ke {sticker, premium:1} ka flag encode
+        // mein gir jata hai. Sirf StickerMessage mein field jodte hain.
+        // Band karna ho: BAILEYS_STICKER_PREMIUM=0
+        edits: [
+            [
+                '            StickerMessage.prototype.mediaKeyDomain = null;',
+                '            StickerMessage.prototype.mediaKeyDomain = null;\n            StickerMessage.prototype.premium = null; /* ahmad-patch:sticker-premium */'
+            ],
+            [
+                '                if (m.isLottie != null && Object.hasOwnProperty.call(m, "isLottie"))\n                    w.uint32(168).bool(m.isLottie);\n                if (m.accessibilityLabel != null && Object.hasOwnProperty.call(m, "accessibilityLabel"))\n                    w.uint32(178).string(m.accessibilityLabel);\n                if (m.mediaKeyDomain != null && Object.hasOwnProperty.call(m, "mediaKeyDomain"))\n                    w.uint32(184).int32(m.mediaKeyDomain);',
+                '                if (m.isLottie != null && Object.hasOwnProperty.call(m, "isLottie"))\n                    w.uint32(168).bool(m.isLottie);\n                if (m.accessibilityLabel != null && Object.hasOwnProperty.call(m, "accessibilityLabel"))\n                    w.uint32(178).string(m.accessibilityLabel);\n                if (m.mediaKeyDomain != null && Object.hasOwnProperty.call(m, "mediaKeyDomain"))\n                    w.uint32(184).int32(m.mediaKeyDomain);\n                if (m.premium != null && Object.hasOwnProperty.call(m, "premium"))\n                    w.uint32(192).int32(m.premium);'
+            ],
+            [
+                '                    case 21: {\n                            m.isLottie = r.bool();\n                            break;\n                        }\n                    case 22: {\n                            m.accessibilityLabel = r.string();\n                            break;\n                        }\n                    case 23: {\n                            m.mediaKeyDomain = r.int32();\n                            break;\n                        }',
+                '                    case 21: {\n                            m.isLottie = r.bool();\n                            break;\n                        }\n                    case 22: {\n                            m.accessibilityLabel = r.string();\n                            break;\n                        }\n                    case 23: {\n                            m.mediaKeyDomain = r.int32();\n                            break;\n                        }\n                    case 24: {\n                            m.premium = r.int32();\n                            break;\n                        }'
+            ],
+            [
+                '                if (d.isLottie != null) {\n                    m.isLottie = Boolean(d.isLottie);\n                }\n                if (d.accessibilityLabel != null) {\n                    m.accessibilityLabel = String(d.accessibilityLabel);\n                }\n                switch (d.mediaKeyDomain) {',
+                '                if (d.isLottie != null) {\n                    m.isLottie = Boolean(d.isLottie);\n                }\n                if (d.accessibilityLabel != null) {\n                    m.accessibilityLabel = String(d.accessibilityLabel);\n                }\n                if (d.premium != null) {\n                    m.premium = d.premium | 0;\n                }\n                switch (d.mediaKeyDomain) {'
+            ],
+            [
+                '                if (m.isLottie != null && m.hasOwnProperty("isLottie")) {\n                    d.isLottie = m.isLottie;\n                    if (o.oneofs)\n                        d._isLottie = "isLottie";\n                }\n                if (m.accessibilityLabel != null && m.hasOwnProperty("accessibilityLabel")) {\n                    d.accessibilityLabel = m.accessibilityLabel;\n                    if (o.oneofs)\n                        d._accessibilityLabel = "accessibilityLabel";\n                }',
+                '                if (m.isLottie != null && m.hasOwnProperty("isLottie")) {\n                    d.isLottie = m.isLottie;\n                    if (o.oneofs)\n                        d._isLottie = "isLottie";\n                }\n                if (m.accessibilityLabel != null && m.hasOwnProperty("accessibilityLabel")) {\n                    d.accessibilityLabel = m.accessibilityLabel;\n                    if (o.oneofs)\n                        d._accessibilityLabel = "accessibilityLabel";\n                }\n                if (m.premium != null && m.hasOwnProperty("premium")) {\n                    d.premium = m.premium;\n                    if (o.oneofs)\n                        d._premium = "premium";\n                }'
+            ]
+        ],
+        doneIf: s => /ahmad-patch:sticker-premium/.test(s),
+        skip: () => process.env.BAILEYS_STICKER_PREMIUM === '0'
     }
 ];
 
