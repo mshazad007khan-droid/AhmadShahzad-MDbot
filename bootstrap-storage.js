@@ -12,6 +12,64 @@ const path = require('path');
 // FIX 38: ./tmp kabhi create nahi hota tha — boot me bana do (pehle se ho to harmless)
 try { fs.mkdirSync(path.join(__dirname, 'tmp'), { recursive: true }); } catch (e) { console.log('⚠️ ./tmp create failed:', e.message); }
 
+// v30: Railway Variables mein naam galti se DATA-DIR / SESSION-DIR (hyphen) likha ho to bhi chale.
+for (const k of ['DATA_DIR', 'SESSION_DIR']) {
+    const alt = process.env[k.replace('_', '-')];
+    if (!String(process.env[k] || '').trim() && alt && String(alt).trim()) process.env[k] = String(alt).trim();
+}
+
+// v30: kya ye folder SACH MEIN alag disk (Railway Volume) hai, ya container ka apna normal folder?
+// Container ka apna folder redeploy par ud jata hai — isi se "update dene par sab users / channels ud jate hain" hota hai.
+// true = asli mount · false = mount nahi (ephemeral) · null = pata nahi chala (is surat mein koi darawa nahi dikhate)
+function isRealMount(dir) {
+    let viaInfo = null, viaDev = null;
+    try {
+        const target = path.resolve(dir);
+        const lines = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean);
+        if (lines.length) viaInfo = lines.some((l) => String(l.split(' ')[4] || '').replace(/\\040/g, ' ') === target);
+    } catch (_) {}
+    try { viaDev = fs.statSync(dir).dev !== fs.statSync('/').dev; } catch (_) {}
+    if (viaInfo === true || viaDev === true) return true;
+    if (viaInfo === false && viaDev === false) return false;
+    return null;
+}
+
+// v30: DATA_DIR badalne (jaise Variable DATA_DIR=/data lagane) se purani settings / channels / numbers wali folder nazar nahi aati thi
+// (<vol>/db mein thin, ab <vol> mein dhoond raha hai) — naya folder khali ho to purani jagah se ZARURI files ek baar copy kar do (overwrite kabhi nahi).
+function migrateLegacyData(target, candidates) {
+    const KEY_FILES = ['numbers.json', 'channels.json', 'user-configs.json', 'global-settings.json', 'groups.json'];
+    const COPY_DIRS = ['sessions', 'botpics', 'stickers', 'bgmusic'];
+    const copied = [];
+    try {
+        if (KEY_FILES.some((f) => fs.existsSync(path.join(target, f)))) return copied;   // naya folder pehle se istemal ho raha hai
+        const copyTree = (src, dst) => {
+            fs.mkdirSync(dst, { recursive: true });
+            for (const name of fs.readdirSync(src)) {
+                const s = path.join(src, name), d = path.join(dst, name);
+                try {
+                    const st = fs.statSync(s);
+                    if (st.isDirectory()) copyTree(s, d);
+                    else if (!fs.existsSync(d)) { fs.copyFileSync(s, d); copied.push(path.relative(target, d)); }
+                } catch (_) {}
+            }
+        };
+        for (const cand of candidates) {
+            if (!cand || path.resolve(cand) === path.resolve(target) || !fs.existsSync(cand)) continue;
+            if (!KEY_FILES.some((f) => fs.existsSync(path.join(cand, f)))) continue;   // is jagah koi asli data nahi
+            for (const name of fs.readdirSync(cand)) {
+                const s = path.join(cand, name), d = path.join(target, name);
+                try {
+                    const st = fs.statSync(s);
+                    if (st.isFile() && /\.json$/.test(name) && !fs.existsSync(d)) { fs.mkdirSync(target, { recursive: true }); fs.copyFileSync(s, d); copied.push(name); }
+                    else if (st.isDirectory() && COPY_DIRS.includes(name)) copyTree(s, d);
+                } catch (_) {}
+            }
+            if (copied.length) break;   // pehli jagah jahan data mila wahi se
+        }
+    } catch (e) { console.log('legacy data migrate skipped:', e.message); }
+    return copied;
+}
+
 const envVol = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
 let vol = envVol;
 let volFallback = false;
@@ -23,6 +81,19 @@ if (vol) {
     if (!process.env.SESSION_DIR) process.env.SESSION_DIR = path.join(vol, 'session');
     try { fs.mkdirSync(process.env.DATA_DIR, { recursive: true }); } catch (e) { console.log('⚠️ DATA_DIR mkdir failed:', e.message); }
     try { fs.mkdirSync(process.env.SESSION_DIR, { recursive: true }); } catch (e) { console.log('⚠️ SESSION_DIR mkdir failed:', e.message); }
+
+    // v30: purani DATA_DIR (<vol>/db ya <vol> ya <vol>/data) se settings wapas jodo (sirf jab naya folder khali ho)
+    try {
+        const mig = migrateLegacyData(process.env.DATA_DIR, [path.join(vol, 'db'), vol, path.join(vol, 'data')]);
+        if (mig.length) console.log(`♻️ Purani jagah se ${mig.length} file(s) DATA_DIR mein wapas aayi (${mig.slice(0, 6).join(', ')}${mig.length > 6 ? ', …' : ''}) — settings / channels / numbers wapas`);
+    } catch (_) {}
+    // v30: volume asli mount hai ya nahi — saaf log
+    try {
+        const rm = isRealMount(vol);
+        global.__volMount = rm;
+        if (rm === false) console.log(`🚨 VOLUME MOUNT NAHI HUA: "${vol}" container ka apna normal folder hai (asli Railway Volume nahi) — redeploy par sessions / channels / settings SAB ud jayenge. Railway > is service > Volumes: volume isi service se attached ho aur Mount Path bilkul "${vol}" ho.`);
+        else if (rm === true) console.log(`✅ Volume asli mount hai: ${vol}`);
+    } catch (_) {}
 
     // FIX 13: volume verify — marker file likh kar dobara parho; fail ho to zor se log karo.
     // DATA_DIR/SESSION_DIR fail hone par bhi nahi badalte, sirf warn karte hain.
@@ -78,7 +149,7 @@ try {
         try { const j = JSON.parse(fs.readFileSync(mf, 'utf8')); seenBefore = true; boots = (j.boots || 1) + 1; } catch (_) {}
         try { fs.writeFileSync(mf, JSON.stringify({ boots, at: Date.now() })); } catch (_) {}
     }
-    global.__storageInfo = { vol: vol || null, persistent: !!vol && seenBefore, firstBoot: !!vol && !seenBefore, boots, sessionDir: process.env.SESSION_DIR || null };
+    global.__storageInfo = { vol: vol || null, persistent: !!vol && seenBefore, firstBoot: !!vol && !seenBefore, boots, sessionDir: process.env.SESSION_DIR || null, dataDir: process.env.DATA_DIR || null, realMount: (global.__volMount === undefined ? null : global.__volMount) };
 } catch (_) {}
 
 // 2026-12-03 DISK GUARD (boot): main.js load hone se PEHLE volume mein jagah banao — volume full ho to pairing,
