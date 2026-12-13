@@ -14,6 +14,12 @@
 //      (PAIRING CODE)                        'Safari (Mac OS)' + platform id '6' (WA_ANDROID_SAFARI_ID=1 se id '1'); DEFAULT OFF
 //   J) pair-android-safari-class/-display/-id WA_ANDROID_SAFARI_CLASS=1 experiment B3: Android tuple/UA, DeviceProps
 //      (PAIRING CODE)                        SAFARI + os 'Mac OS', display 'Safari (Mac OS)' + id '6'; DEFAULT OFF
+//   K) newsletter-media-* (CHANNELS)         upstream #2199/#2434/#2562: channel media /mms paths se upload hoti thi,
+//                                            server /o1/ directPath deta tha -> post channel par dikhti hi nahi (ACK 479).
+//                                            Ab /newsletter/newsletter-* paths, image/video par server_thumb_gen=1,
+//                                            thumbnailDirectPath/Sha256 proto mein, plaintext par mediatype.
+//                                            Document upstream/WA-Web ke mutabiq /mms/document hi rehta hai.
+//                                            Band karna ho: env BAILEYS_NEWSLETTER_MEDIA=0 (patch + runtime dono)
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -326,6 +332,73 @@ const GROUPS = [
         ]],
         doneIf: s => /ahmad-patch:mex-nonjson/.test(s),
         skip: () => process.env.BAILEYS_MEX_NONJSON === '0'
+    },
+    {
+        id: 'newsletter-media-upload', file: 'lib/Utils/messages-media.js', legacy: false,
+        // K1: getWAUploadToServer newsletter flag qabool kare; channel upload
+        // /newsletter/newsletter-{audio,gif,image,ptt,ptv,sticker,video} par
+        // jaye (upstream current map), image/video par server_thumb_gen=1,
+        // aur jawab ka thumbnail_info wapas mile. Document map mein nahi —
+        // WA Web channel document /mms/document par hi bhejta hai.
+        edits: [
+            [
+                '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs }) => {',
+                '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter }) => { /* ahmad-patch:newsletter-media-upload */'
+            ],
+            [
+                '            const url = `https://${hostname}${MEDIA_PATH_MAP[mediaType]}/${fileEncSha256B64}?auth=${auth}&token=${fileEncSha256B64}`;',
+                "            const __nlPaths = { audio: '/newsletter/newsletter-audio', gif: '/newsletter/newsletter-gif', image: '/newsletter/newsletter-image', ptt: '/newsletter/newsletter-ptt', ptv: '/newsletter/newsletter-ptv', sticker: '/newsletter/newsletter-sticker', video: '/newsletter/newsletter-video' }; /* ahmad-patch:newsletter-media-upload */\n" +
+                "            const __nl = newsletter && process.env.BAILEYS_NEWSLETTER_MEDIA !== '0';\n" +
+                '            const __mediaPath = (__nl ? __nlPaths[mediaType] : undefined) || MEDIA_PATH_MAP[mediaType];\n' +
+                "            const url = `https://${hostname}${__mediaPath}/${fileEncSha256B64}?auth=${auth}&token=${fileEncSha256B64}${__nl && (mediaType === 'image' || mediaType === 'video') ? '&server_thumb_gen=1' : ''}`;"
+            ],
+            [
+                '                    urls = {\n                        mediaUrl: result.url,\n                        directPath: result.direct_path,\n                        meta_hmac: result.meta_hmac,\n                        fbid: result.fbid,\n                        ts: result.ts\n                    };',
+                '                    urls = {\n                        mediaUrl: result.url,\n                        directPath: result.direct_path,\n                        meta_hmac: result.meta_hmac,\n                        fbid: result.fbid,\n                        ts: result.ts,\n' +
+                '                        ...(result.thumbnail_info?.thumbnail_direct_path ? { thumbnailDirectPath: result.thumbnail_info.thumbnail_direct_path, thumbnailSha256: result.thumbnail_info.thumbnail_sha256 } : {}) /* ahmad-patch:newsletter-media-upload */\n' +
+                '                    };'
+            ]
+        ],
+        doneIf: s => /ahmad-patch:newsletter-media-upload/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
+    },
+    {
+        id: 'newsletter-media-prepare', file: 'lib/Utils/messages.js', legacy: false,
+        // K2: prepareWAMessageMedia ki newsletter branch upload ko
+        // newsletter:true + sahi uploadType (ptt/gif/ptv) de, server
+        // thumbnail proto mein lagaye. url upstream ki tarah rehta hai.
+        // Channel media mediaCache se bhi na aaye (cached chat proto
+        // encrypted hota hai, channel par nahi chalta).
+        edits: [
+            [
+                "    const cacheableKey = typeof uploadData.media === 'object' &&\n        'url' in uploadData.media &&\n        !!uploadData.media.url &&\n        !!options.mediaCache &&\n        mediaType + ':' + uploadData.media.url.toString();",
+                "    const cacheableKey = typeof uploadData.media === 'object' &&\n        'url' in uploadData.media &&\n        !!uploadData.media.url &&\n        !!options.mediaCache &&\n        !(options.jid && isJidNewsletter(options.jid)) && /* ahmad-patch:newsletter-media-prepare */\n        mediaType + ':' + uploadData.media.url.toString();"
+            ],
+            [
+                '        const { mediaUrl, directPath } = await options.upload(filePath, {\n            fileEncSha256B64: fileSha256B64,\n            mediaType: mediaType,\n            timeoutMs: options.mediaUploadTimeoutMs\n        });',
+                "        const __uploadType = mediaType === 'video' ? (uploadData.ptv ? 'ptv' : uploadData.gifPlayback ? 'gif' : 'video') : (mediaType === 'audio' && uploadData.ptt ? 'ptt' : mediaType); /* ahmad-patch:newsletter-media-prepare */\n" +
+                '        const { mediaUrl, directPath, thumbnailDirectPath, thumbnailSha256 } = await options.upload(filePath, {\n            fileEncSha256B64: fileSha256B64,\n            mediaType: __uploadType,\n            timeoutMs: options.mediaUploadTimeoutMs,\n            newsletter: true\n        });'
+            ],
+            [
+                '            [`${mediaType}Message`]: MessageTypeProto[mediaType].fromObject({\n                url: mediaUrl,\n                directPath,\n                fileSha256,\n                fileLength,\n                ...uploadData,\n                media: undefined\n            })',
+                '            [`${mediaType}Message`]: MessageTypeProto[mediaType].fromObject({\n                url: mediaUrl,\n                directPath,\n                fileSha256,\n                fileLength,\n' +
+                "                ...(thumbnailDirectPath && thumbnailSha256 ? { thumbnailDirectPath, thumbnailSha256: Buffer.from(thumbnailSha256, 'base64') } : {}), /* ahmad-patch:newsletter-media-prepare */\n" +
+                '                ...uploadData,\n                media: undefined\n            })'
+            ]
+        ],
+        doneIf: s => /ahmad-patch:newsletter-media-prepare/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
+    },
+    {
+        id: 'newsletter-plaintext-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
+        // K3: channel stanza ke plaintext node par mediatype attr
+        // (upstream NEWSLETTER_MEDIA_TYPES wali list; text par khali).
+        edits: [[
+            "                binaryNodeContent.push({\n                    tag: 'plaintext',\n                    attrs: {},\n                    content: bytes\n                });",
+            "                binaryNodeContent.push({\n                    tag: 'plaintext',\n                    attrs: (process.env.BAILEYS_NEWSLETTER_MEDIA !== '0' && ['audio', 'document', 'gif', 'image', 'ptt', 'ptv', 'sticker', 'url', 'vcard', 'video'].includes(mediaType)) ? { mediatype: mediaType } : {}, /* ahmad-patch:newsletter-plaintext-mediatype */\n                    content: bytes\n                });"
+        ]],
+        doneIf: s => /ahmad-patch:newsletter-plaintext-mediatype/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
     },
     {
         id: 'sticker-premium', file: 'WAProto/index.js', legacy: false,

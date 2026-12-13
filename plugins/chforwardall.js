@@ -42,5 +42,5 @@ channels = await chf.adminChannels(conn);
     const wrapped = { ...ctx, reply: (t, o) => ctx.reply(String(t == null ? '' : t).replace(/\.chforward(?!all)/g, '.chforwardall'), o) };
     const modes = (ctx.args || []).map(a => String(a).toLowerCase()).filter(a => MODE_WORDS.has(a));
     await ctx.reply(`📢 ${channels.size} channels mein bhej raha hoon jahan bot Admin/Owner hai…`);
-    return chf.run(conn, mek, wrapped, [...channels.keys(), ...modes].join(' '), { skipSource: true, kindLabel: 'channels' });
+    return chf.run(conn, mek, wrapped, [...channels.keys(), ...modes].join(' '), { skipSource: true, kindLabel: 'channels', progress: true });
 });

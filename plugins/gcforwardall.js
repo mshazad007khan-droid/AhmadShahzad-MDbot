@@ -20,12 +20,31 @@ const MODE_WORDS = new Set(['voice', 'ptt', 'vn', 'audio', 'song', 'gana', 'musi
 const bare = (jid) => String(jid || '').split('@')[0].split(':')[0];
 
 // Groups jahan bot Admin ho (groupFetchAllParticipating + apna participant entry dekho)
+// LID groups mein participant sirf @lid se aata hai aur conn.user.lid kabhi
+// ghayab hota hai — is liye id/lid/jid/phoneNumber sab forms, aur signal
+// lidMapping (getLIDForPN/getPNForLID) accessible ho to wo bhi, bounded.
 async function adminGroups(conn) {
     const chats = await conn.groupFetchAllParticipating();
-    const me = [bare(conn.user && conn.user.id), bare(conn.user && conn.user.lid)].filter(Boolean);
+    const me = new Set([bare(conn.user && conn.user.id), bare(conn.user && conn.user.lid)].filter(Boolean));
+    try {
+        const lm = conn.signalRepository && conn.signalRepository.lidMapping;
+        if (lm) {
+            const withTO = (p) => Promise.race([p, new Promise(r => setTimeout(() => r(null), 5000))]);
+            const pn = conn.user && conn.user.id;
+            const lid = conn.user && conn.user.lid;
+            if (pn && typeof lm.getLIDForPN === 'function') {
+                const v = await withTO(lm.getLIDForPN(pn)).catch(() => null);
+                if (v) me.add(bare(v));
+            }
+            if (lid && typeof lm.getPNForLID === 'function') {
+                const v = await withTO(lm.getPNForLID(lid)).catch(() => null);
+                if (v) me.add(bare(v));
+            }
+        }
+    } catch (_) { /* mapping na mile to upar wale forms hi kaafi */ }
     const out = [];
     for (const [jid, g] of Object.entries(chats || {})) {
-        const mine = (g && g.participants || []).find(p => [p.id, p.lid, p.jid, p.phoneNumber].some(v => me.includes(bare(v))));
+        const mine = (g && g.participants || []).find(p => [p.id, p.lid, p.jid, p.phoneNumber, p.phone_number].some(v => v && me.has(bare(v))));
         if (mine && (mine.admin === 'admin' || mine.admin === 'superadmin' || mine.admin === true)) out.push(jid);
     }
     return out;
@@ -54,7 +73,7 @@ cmd({
     const wrapped = { ...ctx, reply: (t, o) => ctx.reply(String(t == null ? '' : t).replace(/\.chforward(?!all)/g, '.gcforwardall'), o) };
     const modes = (ctx.args || []).map(a => String(a).toLowerCase()).filter(a => MODE_WORDS.has(a));
     await ctx.reply(`👥 ${groups.length} groups mein bhej raha hoon jahan bot Admin hai…`);
-    return chf.run(conn, mek, wrapped, [...groups, ...modes].join(' '), { skipSource: true, kindLabel: 'groups' });
+    return chf.run(conn, mek, wrapped, [...groups, ...modes].join(' '), { skipSource: true, kindLabel: 'groups', progress: true });
 });
 
 module.exports = { adminGroups };

@@ -11,6 +11,8 @@
 
 const { cmd } = require('../ahmadcore');
 
+const { isSessionUser } = require('../lib/premium-check');
+
 const DELAY_MIN = Number(process.env.FORWARDALL_DELAY_MIN) || 4000;
 const DELAY_MAX = Math.max(DELAY_MIN, Number(process.env.FORWARDALL_DELAY_MAX) || 9000);
 const MAX_TARGETS = Number(process.env.FORWARDALL_MAX) || 300;
@@ -33,7 +35,7 @@ async function sendableGroups(conn) {
     let skipped = 0;
     for (const [jid, g] of Object.entries(chats || {})) {
         if (g && g.announce) {
-            const mine = (g.participants || []).find(p => me.includes(bare(p.id)) || me.includes(bare(p.lid)) || me.includes(bare(p.jid)));
+            const mine = (g.participants || []).find(p => [p.id, p.lid, p.jid, p.phoneNumber, p.phone_number].some(v => v && me.includes(bare(v))));
             if (!(mine && mine.admin)) { skipped++; continue; }
         }
         ok.push(jid);
@@ -48,17 +50,35 @@ async function runForward(conn, from, payloadFor, targets, skipped) {
     const state = { stop: false };
     running.set(key, state);
     let sent = 0, failed = 0, i = 0;
+    const fails = [];
+    const chf = require('../lib/chforward');
     try {
         for (const t of targets) {
             if (state.stop) break;
             i++;
-            try { await conn.sendMessage(t.jid, payloadFor()); sent++; }
-            catch (e) { failed++; console.warn('[FORWARDALL] failed', t.jid, e && e.message); }
+            try {
+                const payload = payloadFor();
+                // Channel par text bhi delivery-verify ke saath (warna reject
+                // hui post bhi "sent" gin li jati thi)
+                if (String(t.jid).endsWith('@newsletter') && payload.text != null) {
+                    await chf.sendToChannelChecked(conn, t.jid, payload, null, null);
+                } else {
+                    await conn.sendMessage(t.jid, payload);
+                }
+                sent++;
+            }
+            catch (e) { failed++; fails.push({ jid: t.jid, reason: chf.shortReason(e) }); console.warn('[FORWARDALL] failed', t.jid, e && e.message); }
+            if (i % 10 === 0 && i < targets.length && !state.stop) {
+                try { await conn.sendMessage(from, { text: `⏳ ${i}/${targets.length} ho gaya (✅ ${sent} ❌ ${failed})…` }); } catch (_) {}
+            }
             if (i < targets.length && !state.stop) await sleep(DELAY_MIN + Math.floor(Math.random() * (DELAY_MAX - DELAY_MIN + 1)));
         }
     } finally { running.delete(key); }
     const left = targets.length - i;
-    const txt = `${state.stop ? '🛑 *Forward roka gaya*' : '✅ *Forward mukammal*'}\n\n📤 Sent: *${sent}*\n❌ Failed: *${failed}*` +
+    const reasonCounts = new Map();
+    for (const f of fails) reasonCounts.set(f.reason, (reasonCounts.get(f.reason) || 0) + 1);
+    const reasonTxt = fails.length ? '\n❌ Wajah:\n' + [...reasonCounts.entries()].slice(0, 3).map(([r, n]) => '• ' + r + (n > 1 ? ' (' + n + ' jagah)' : '')).join('\n') : '';
+    const txt = `${state.stop ? '🛑 *Forward roka gaya*' : '✅ *Forward mukammal*'}\n\n📤 Sent: *${sent}*\n❌ Failed: *${failed}*` + reasonTxt +
         (skipped ? `\n⏭️ Skipped (announce-only, admin nahi): *${skipped}*` : '') + (left > 0 && state.stop ? `\n⏸️ Baqi: *${left}*` : '');
     try { await conn.sendMessage(from, { text: txt }); } catch (_) {}
 }
@@ -72,8 +92,8 @@ cmd({
     react: '↗️',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    const { from, args, isCreator, reply } = ctx;
-    if (!isCreator) return reply('⛔ Sirf bot owner.');
+    const { from, args, reply } = ctx;
+    if (!isSessionUser(ctx)) return reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
 
     const first = String(args[0] || '').toLowerCase();
     if (first === 'stop' || first === 'cancel') {
@@ -113,6 +133,19 @@ cmd({
         (capped ? `⚠️ ${capped} chats limit ki wajah se chhod diye (max ${MAX_TARGETS}).\n` : '') +
         '\nRokne ke liye: `.forwardall stop`'
     );
+    if (!text && quoted) {
+        // Reply wala message asli engine (lib/chforward) se jaye: media
+        // download/convert, channel role warn+delivery verify, short
+        // summary wajah ke saath. Raw {forward} channel media tod deta tha.
+        const chf = require('../lib/chforward');
+        const state = { stop: false };
+        running.set(botKey(conn), state);
+        chf.run(conn, mek, { from, reply }, targets.map(t => t.jid).join(' '),
+            { skipSource: true, kindLabel: 'chats', progress: true, delayMs: 5000, shouldStop: () => state.stop })
+            .catch(e => console.error('[FORWARDALL]', e))
+            .finally(() => running.delete(botKey(conn)));
+        return;
+    }
     runForward(conn, from, payloadFor, targets, skipped).catch(e => console.error('[FORWARDALL]', e));   // background
 });
 
