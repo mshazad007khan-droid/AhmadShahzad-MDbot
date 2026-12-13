@@ -91,7 +91,7 @@ if (vol) {
     try {
         const rm = isRealMount(vol);
         global.__volMount = rm;
-        if (rm === false) console.log(`🚨 VOLUME MOUNT NAHI HUA: "${vol}" container ka apna normal folder hai (asli Railway Volume nahi) — redeploy par sessions / channels / settings SAB ud jayenge. Railway > is service > Volumes: volume isi service se attached ho aur Mount Path bilkul "${vol}" ho.`);
+        if (rm === false) console.log(`⚠️ Mount detect nahi hua: "${vol}" abhi container ke folder jaisa dikh raha hai (detection galat bhi ho sakti hai). Asli faisla redeploy ke baad: logs mein "STORAGE OK" aaye to volume theek hai; na aaye to Railway > Volumes check karo (mount path "${vol}").`);
         else if (rm === true) console.log(`✅ Volume asli mount hai: ${vol}`);
     } catch (_) {}
 
@@ -143,13 +143,20 @@ if (vol) {
 // v28: volume sach mein redeploy se bachta hai ya nahi — volume mein ek marker file rakhte hain.
 // Agli boot par wo mil jaye = volume persistent hai (saboot). Pehli boot par "pehli baar" likha aata hai.
 try {
-    let seenBefore = false, boots = 1;
+    let seenBefore = false, boots = 1, prevDep = null;
+    const curDep = String(process.env.RAILWAY_DEPLOYMENT_ID || '').trim() || null;
     if (vol) {
         const mf = path.join(vol, '.ahmad-boot-marker');
-        try { const j = JSON.parse(fs.readFileSync(mf, 'utf8')); seenBefore = true; boots = (j.boots || 1) + 1; } catch (_) {}
-        try { fs.writeFileSync(mf, JSON.stringify({ boots, at: Date.now() })); } catch (_) {}
+        try { const j = JSON.parse(fs.readFileSync(mf, 'utf8')); seenBefore = true; boots = (j.boots || 1) + 1; prevDep = j.dep || null; } catch (_) {}
+        try { fs.writeFileSync(mf, JSON.stringify({ boots, at: Date.now(), dep: curDep })); } catch (_) {}
     }
-    global.__storageInfo = { vol: vol || null, persistent: !!vol && seenBefore, firstBoot: !!vol && !seenBefore, boots, sessionDir: process.env.SESSION_DIR || null, dataDir: process.env.DATA_DIR || null, realMount: (global.__volMount === undefined ? null : global.__volMount) };
+    // v30.1: asli saboot = marker PICHLI DEPLOYMENT se bacha (deployment id badli, marker wahi). Sirf process restart (supervisor)
+    // se marker bachna volume ka saboot nahi (container ka apna folder bhi process restart par rehta hai).
+    const survivedRedeploy = !!vol && seenBefore && !!curDep && !!prevDep && prevDep !== curDep;
+    const persistent = !!vol && seenBefore && (curDep ? (survivedRedeploy || !prevDep) : true);
+    // mount-detection galat (false negative) ho sakti hai — redeploy se bacha hua marker uska sab se pakka jawab hai
+    if (survivedRedeploy) global.__volMount = true;
+    global.__storageInfo = { vol: vol || null, persistent, survivedRedeploy, firstBoot: !!vol && !seenBefore, boots, sessionDir: process.env.SESSION_DIR || null, dataDir: process.env.DATA_DIR || null, realMount: (global.__volMount === undefined ? null : global.__volMount) };
 } catch (_) {}
 
 // 2026-12-03 DISK GUARD (boot): main.js load hone se PEHLE volume mein jagah banao — volume full ho to pairing,

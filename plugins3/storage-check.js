@@ -41,14 +41,14 @@ cmd({
         let mongo = false; try { mongo = require('mongoose').connection.readyState === 1; } catch (_) {}
         let channels = 0; try { channels = (JSON.parse(fs.readFileSync(path.join(dataDir, 'channels.json'), 'utf8')) || []).length; } catch (_) {}
 
-        const mountTxt = si.realMount === true ? '✅ haan (asli volume)' : si.realMount === false ? '❌ NAHI (container ka apna folder)' : '❔ pata nahi chala';
-        const persistTxt = si.persistent ? `✅ haan — pichle redeploy se bacha (boot #${si.boots || '?'})` : si.firstBoot ? '🆕 is boot par pehli baar mila — ek redeploy karke dobara .storage chalao' : '❌ volume nahi mila';
+        const mountTxt = (si.realMount === true || si.survivedRedeploy) ? '✅ haan (asli volume)' : si.realMount === false ? '❌ NAHI (container ka apna folder)' : '❔ pata nahi chala';
+        const persistTxt = si.survivedRedeploy ? `✅ haan — pichle redeploy se bacha (boot #${si.boots || '?'})` : si.firstBoot ? '🆕 is boot par pehli baar mila — ek redeploy karke dobara .storage chalao' : '❌ volume nahi mila';
 
         let verdict;
-        if (si.realMount === false || !si.vol) verdict = mongo
+        if ((si.realMount === false && !si.survivedRedeploy) || !si.vol) verdict = mongo
             ? '🟡 Volume nahi hai magar MongoDB connected hai — sessions MongoDB se wapas aayengi.'
             : '🔴 REDEPLOY PAR SAB UD JAYEGA. Railway > Service > Volumes: volume isi service se attached ho, Mount Path /data ho. Ya MONGODB_URI lagao.';
-        else if (si.persistent) verdict = '🟢 Sab theek: volume redeploy se bach raha hai.';
+        else if (si.survivedRedeploy) verdict = '🟢 Sab theek: volume redeploy se bach raha hai.';
         else verdict = '🟡 Volume laga hai magar abhi saboot nahi — ek redeploy ke baad dobara .storage chalao, "pichle redeploy se bacha" aana chahiye.';
 
         const t =
