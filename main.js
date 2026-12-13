@@ -2589,7 +2589,7 @@ async function ahmadPair(number, res = null) {
                     incrementStats(sanitizedNumber, 'commandsUsed').catch(() => {});
                     const cmd = typeof events.findCommand === 'function' ? events.findCommand(command) : (events.commands.find(c => c.pattern === command) || events.commands.find(c => c.alias && c.alias.includes(command))); 
                     if (cmd) {
-                        if (sessionWorkType === 'private' && !isOwner) {
+                        if (sessionWorkType === 'private' && !isOwner && !cmd.allowInPrivate) {   // v31: .pair sab ke liye chalta hai (allowInPrivate)
                             ahmadLog(`⛔ Private mode blocked: ${senderNumber} → ${command}`, 'warning');
                             return;
                         }
