@@ -1,4 +1,5 @@
-// tests/ufpp.test.js — .ufpp full DP v5: lazy attempts, sahi-to pano pehle, 8s query timeout,
+// tests/ufpp.test.js — .ufpp full DP v6: pano fullsize 720x720 box, sharp-jaisa encode,
+// target/@ variants nahi, har attempt ka code reply mein, ack-unverified 406 se nahi chhupta,
 // success SIRF profilePictureUrl badalne par (fake ack-success nahi), NO square-stretch
 const assert = require('assert');
 const fs = require('fs');
@@ -89,7 +90,7 @@ function ppSock(queryImpl, extra = {}) {
         assert.strictEqual(width, 360); assert.strictEqual(height, 640);
     });
 
-    await ok('fake socket: pehla attempt Baileys-shaped image-only, to=s.whatsapp.net (bina @)', async () => {
+    await ok('fake socket: pehla attempt Baileys-shaped image-only, to=@s.whatsapp.net (rc14 S_WHATSAPP_NET)', async () => {
         let node = null;
         const sock = ppSock(async (n, sk) => { node = n; sk.changePP(); return {}; },
             { updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); } });
@@ -104,7 +105,7 @@ function ppSock(queryImpl, extra = {}) {
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
         assert.strictEqual(done.label, 'fit640');
         assert.strictEqual(done.attempt, 1);
-        assert.strictEqual(node.attrs.to, 's.whatsapp.net', 'galat @ wala to har attempt reject karta tha');
+        assert.strictEqual(node.attrs.to, '@s.whatsapp.net', 'Baileys rc14 S_WHATSAPP_NET @ ke saath hai — bina @ sirf token string, JID nahi');
         assert.ok(!('target' in node.attrs), 'self par target attr nahi (Baileys shakl)');
         assert.strictEqual(node.attrs.xmlns, 'w:profile:picture');
         assert.strictEqual(node.attrs.type, 'set');
@@ -170,27 +171,30 @@ function ppSock(queryImpl, extra = {}) {
         assert.ok(!/1920/.test(code), 'code mein 1920 nahi');
         assert.ok(src.includes('dabaa kar square nahi lagayi'), 'imaandaar Urdu fallback');
         assert.ok(src.includes("attrs: { type: 'preview' }"), 'preview child jata hai');
-        assert.ok(code.includes("'s.whatsapp.net'"), 'sahi to (bina @)');
+        assert.ok(code.includes("a.to || '@s.whatsapp.net'"), 'default to exact Baileys rc14 shakl');
         assert.ok(code.includes("type: 'fullsize'"), 'panoramic fullsize child');
-        assert.ok(code.includes('pano720'), 'pano attempt pehle');
+        assert.ok(code.includes('pano-fit720'), 'pano attempt pehle');
         assert.ok(!/long1080|width640/.test(code), 'oversize attempts gaye');
-        // v5: lazy + sahi-to pehle + verify-before-success + 8s timeout
-        assert.ok(src.includes('build: panoBuild'), 'pano attempt lazy build');
+        // v5/v6: lazy + verify-before-success + 8s timeout
         assert.ok(!/const full720 = await|const cover = await makeCover/.test(code), 'saari images pehle nahi banti');
-        const iPlain = src.indexOf("label: 'pano720',"), iTarget = src.indexOf("label: 'pano720-target'"), iAt = src.indexOf("label: 'pano720-at'");
-        assert.ok(iPlain > -1 && iPlain < iTarget && iTarget < iAt, 'sahi-to pano sab se pehle, @ wala aakhir mein');
-        assert.ok(!src.slice(iPlain, iTarget).includes('@s.whatsapp.net'), 'pehle attempt par malformed @ to nahi');
+        // v6: target/@ variants handler se gaye (self par target = server chup)
+        assert.ok(!code.includes('pano720-target') && !code.includes('pano720-at'), 'target/@ pano variants gaye');
+        assert.ok(code.includes("label: 'pano-fit720-plain'"), 'plain-to hedge attempt maujood');
+        const iPano = code.indexOf("label: 'pano-fit720'"), iPrev = code.indexOf("label: 'pano-fit720+preview'");
+        assert.ok(iPano > -1 && iPrev > iPano, 'pano-fit720 pehle, +preview doosra');
+        assert.ok(!code.includes('yuvj420p'), 'full-range yuvj420p gaya, sharp-jaisa yuv420p');
+        assert.ok(code.includes('ufppResults'), 'attempt codes reply tak jate hain');
         assert.ok(code.includes('profilePictureUrl'), 'before/after verify maujood');
         assert.ok(src.includes('verify=${changed'), '[UFPP] log mein verify result');
         assert.ok(code.includes('queryTimeoutMs || 8000'), 'har query 8s timeout');
         assert.ok(src.includes('change nazar nahi aaya'), 'imaandaar unverified Urdu error');
     });
 
-    await ok('panoDims: fullsize poori photo asal aspect, width 720/324, upscale nahi', async () => {
-        assert.deepStrictEqual(panoDims(720, 1280, 720), { width: 720, height: 1280 });
-        assert.deepStrictEqual(panoDims(720, 1280, 324), { width: 324, height: 576 });
-        assert.deepStrictEqual(panoDims(1280, 720, 720), { width: 720, height: 406 });
-        assert.deepStrictEqual(panoDims(300, 400, 720), { width: 300, height: 400 });
+    await ok('panoDims v6: fullsize 720x720 BOX ke andar (720x1280 oversize gaya)', async () => {
+        assert.deepStrictEqual(panoDims(720, 1280, 720, 720), { width: 406, height: 720 });
+        assert.deepStrictEqual(panoDims(720, 1280, 324, 720), { width: 324, height: 576 });
+        assert.deepStrictEqual(panoDims(1280, 720, 720, 720), { width: 720, height: 406 });
+        assert.deepStrictEqual(panoDims(300, 400, 720, 720), { width: 300, height: 400 });
         assert.strictEqual(panoDims(0, 0), null);
     });
 
@@ -207,19 +211,19 @@ function ppSock(queryImpl, extra = {}) {
             { updateProfilePicture: async () => { throw new Error('baileys nahi'); } });
         const buf = makeImage(720, 1280, 'cyan');
         const cover = await makeCover(buf, 640);
-        const pd = panoDims(720, 1280, 720);
+        const pd = panoDims(720, 1280, 720, 720);
         const full = await makeSized(buf, pd.width, pd.height);
         const attempts = [
-            { label: 'pano720', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null },
-            { label: 'pano720-target', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null, target: true }
+            { label: 'pano-fit720', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null },
+            { label: 'pano-fit720+preview', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: Buffer.alloc(400) }
         ];
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
-        assert.strictEqual(done.label, 'pano720-target');
+        assert.strictEqual(done.label, 'pano-fit720+preview');
         assert.deepStrictEqual(nodes[0].content.map(c => c.attrs.type), ['image', 'fullsize']);
-        assert.strictEqual(nodes[0].attrs.to, 's.whatsapp.net', 'sahi-to variant sab se pehle');
-        assert.ok(!('target' in nodes[0].attrs), 'pehle attempt par target nahi');
-        assert.strictEqual(nodes[1].attrs.to, 's.whatsapp.net');
-        assert.strictEqual(nodes[1].attrs.target, '923001234567@s.whatsapp.net');
+        assert.strictEqual(nodes[0].attrs.to, '@s.whatsapp.net', 'Baileys-to variant sab se pehle');
+        assert.ok(!('target' in nodes[0].attrs), 'self par target attr nahi');
+        assert.deepStrictEqual(nodes[1].content.map(c => c.attrs.type), ['image', 'fullsize', 'preview']);
+        assert.ok(!('target' in nodes[1].attrs), 'doosre attempt par bhi target nahi');
         assert.strictEqual(nodes[1].content[1].content, full, 'fullsize mein poori photo');
     });
 
@@ -289,6 +293,50 @@ function ppSock(queryImpl, extra = {}) {
             [{ label: 'a1', width: 100, height: 100, img: Buffer.alloc(10) }], { verifyDelays: [0] });
         assert.strictEqual(done.verified, true);
         assert.deepStrictEqual(events, ['pp-url', 'query', 'pp-url']);
+    });
+
+    await ok('v6 codes: sab 406 hon to error par har attempt ka code (ufppResults)', async () => {
+        const sock = ppSock(async () => { throw notAcceptable(); });
+        const attempts = ['pano-fit720', 'pano-fit720+preview', 'fit640'].map(label =>
+            ({ label, width: 406, height: 720, img: Buffer.alloc(10), fullsize: Buffer.alloc(10) }));
+        await assert.rejects(() => setOwnPP(sock, 'x@s.whatsapp.net', attempts, { verifyDelays: [0] }),
+            (e) => Array.isArray(e.ufppResults) &&
+                e.ufppResults.join(' ') === 'pano-fit720:406 pano-fit720+preview:406 fit640:406');
+    });
+
+    await ok('v6 ack-unverified baad ke 406 se nahi chhupta (masking fix)', async () => {
+        let calls = 0;
+        const sock = ppSock(async () => { calls++; if (calls === 1) return {}; throw notAcceptable(); });
+        const attempts = [
+            { label: 'pano-fit720', width: 406, height: 720, img: Buffer.alloc(10), fullsize: Buffer.alloc(10) },
+            { label: 'fit640', width: 360, height: 640, img: Buffer.alloc(10) }
+        ];
+        await assert.rejects(() => setOwnPP(sock, 'x@s.whatsapp.net', attempts, { verifyDelays: [0] }),
+            (e) => e.ufppUnverified === true &&
+                e.ufppResults.join(' ') === 'pano-fit720:ack-unverified fit640:406');
+    });
+
+    await ok('v6 verify: image URL na mile to preview URL se change verify', async () => {
+        let prev = 'https://cdn.example/old-preview.jpg';
+        const sock = {
+            profilePictureUrl: async (jid, kind) => {
+                if (kind === 'image') throw new Error('not-authorized');
+                return prev;
+            },
+            query: async () => { prev = 'https://cdn.example/new-preview.jpg'; return {}; }
+        };
+        const done = await setOwnPP(sock, 'x@s.whatsapp.net',
+            [{ label: 'pano-fit720', width: 406, height: 720, img: Buffer.alloc(10), fullsize: Buffer.alloc(10) }],
+            { verifyDelays: [0] });
+        assert.strictEqual(done.verified, true);
+    });
+
+    await ok('v6 encode: cover/sized jpeg halka (sharp q50 ke qareeb size)', async () => {
+        const buf = makeImage(720, 1280, 'teal');
+        const cover = await makeCover(buf, 640);
+        const full = await makeSized(buf, 406, 720);
+        assert.ok(cover.length < 120 * 1024, 'cover bytes=' + cover.length);
+        assert.ok(full.length < 120 * 1024, 'fullsize bytes=' + full.length);
     });
 
     console.log(`\n${passed} passed`);
