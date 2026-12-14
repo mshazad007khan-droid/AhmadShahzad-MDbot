@@ -52,7 +52,7 @@ async function toStickerWebp(buffer, kind) {
     }
 }
 
-// Tray icon: 96x96 PNG (pack cover). Fail ho to null — pack bina cover bhi jata hai.
+// Tray icon: 252x252 PNG (pack cover). Fail ho to null — pack bina cover bhi jata hai.
 async function toTrayPng(webpBuffer) {
     const ffmpegPath = require('@ffmpeg-installer/ffmpeg').path;
     const ffmpeg = require('fluent-ffmpeg');
@@ -64,7 +64,7 @@ async function toTrayPng(webpBuffer) {
     try {
         await new Promise((resolve, reject) => {
             ffmpeg(inPath).on('error', reject).on('end', () => resolve(true))
-                .addOutputOptions(['-frames:v', '1', '-vf', 'scale=96:96:force_original_aspect_ratio=decrease,pad=96:96:-1:-1:color=white@0.0'])
+                .addOutputOptions(['-frames:v', '1', '-vf', 'scale=252:252:force_original_aspect_ratio=decrease,pad=252:252:-1:-1:color=white@0.0'])
                 .toFormat('png').save(outPath);
         });
         return fs.readFileSync(outPath);

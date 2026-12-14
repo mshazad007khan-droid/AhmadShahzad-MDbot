@@ -110,3 +110,156 @@ test('command register hota hai', () => {
     assert.ok(findCommand('premiumsticker'));
     assert.ok(findCommand('psticker'));
 });
+
+test('sticker-pack-mediatype patch group: getMediaType sticker_pack, kill-switch', () => {
+    const g = GROUPS.find(x => x.id === 'sticker-pack-mediatype');
+    assert.ok(g, 'patch group missing');
+    assert.equal(g.file, 'lib/Socket/messages-send.js');
+    const [[from, to]] = g.edits;
+    assert.ok(from instanceof RegExp);
+    assert.match("const getMediaType = (message) => {\n    if (message.imageMessage) { return 'image'; }\n};", from);
+    assert.match(to, /message\.stickerPackMessage/);
+    assert.match(to, /return 'sticker_pack'/);
+    assert.match(to, /BAILEYS_STICKER_PACK_MEDIATYPE !== '0'/);
+    assert.equal(typeof g.skip, 'function');
+    process.env.BAILEYS_STICKER_PACK_MEDIATYPE = '0';
+    try { assert.equal(g.skip(), true); } finally { delete process.env.BAILEYS_STICKER_PACK_MEDIATYPE; }
+    assert.equal(g.skip(), false);
+});
+
+test('sticker-pack-media-maps patch group: Defaults maps bake, kill-switch', () => {
+    const g = GROUPS.find(x => x.id === 'sticker-pack-media-maps');
+    assert.ok(g, 'patch group missing');
+    assert.equal(g.file, 'lib/Defaults/index.js');
+    const sample = "exports.MEDIA_PATH_MAP = {\n    image: '/mms/image'\n};\nexports.MEDIA_HKDF_KEY_MAPPING = {\n    image: 'Image'\n};";
+    let out = sample;
+    for (const [from, to] of g.edits) {
+        assert.ok(from instanceof RegExp && from.test(out), 'anchor sample par match kare');
+        out = out.replace(from, to);
+    }
+    assert.match(out, /'sticker-pack': '\/mms\/sticker-pack'/);
+    assert.match(out, /'thumbnail-sticker-pack': '\/mms\/thumbnail-sticker-pack'/);
+    assert.match(out, /'sticker-pack': 'Sticker Pack'/);
+    assert.match(out, /'thumbnail-sticker-pack': 'Sticker Pack Thumbnail'/);
+    const m = { exports: {} };
+    new Function('module', 'exports', out)(m, m.exports);
+    assert.equal(m.exports.MEDIA_PATH_MAP['sticker-pack'], '/mms/sticker-pack');
+    assert.equal(m.exports.MEDIA_HKDF_KEY_MAPPING['thumbnail-sticker-pack'], 'Sticker Pack Thumbnail');
+    process.env.BAILEYS_STICKER_PACK_MEDIA_MAPS = '0';
+    try { assert.equal(g.skip(), true); } finally { delete process.env.BAILEYS_STICKER_PACK_MEDIA_MAPS; }
+});
+
+test('pack message: fileLength encrypted, tray sirf ho to, thumbnail 252', () => {
+    const { buildPackMessage } = require('../lib/stickerpack');
+    const base = {
+        packId: 'x', name: 'N', publisher: 'P', stickers: [{}, {}, {}],
+        zipLength: 100, fileLength: 138,
+        fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32),
+        mediaKey: Buffer.alloc(32), directPath: '/v/x'
+    };
+    const noTray = buildPackMessage(base).stickerPackMessage;
+    assert.equal(noTray.fileLength, 138);
+    assert.equal(noTray.stickerPackSize, 100);
+    assert.equal('trayIconFileName' in noTray, false);
+    assert.equal(noTray.stickerPackOrigin, 2);
+    const withTray = buildPackMessage({
+        ...base, trayIconFileName: 'tray.png',
+        thumbnail: { directPath: '/v/t', fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32) }
+    }).stickerPackMessage;
+    assert.equal(withTray.trayIconFileName, 'tray.png');
+    assert.equal(withTray.thumbnailWidth, 252);
+    assert.equal(withTray.thumbnailHeight, 252);
+});
+
+test('sendStickerPack dummy: fileLength = encrypted length, tray na ho to naam bhi nahi', async () => {
+    const { sendStickerPack } = require('../lib/stickerpack');
+    const mk = () => {
+        const uploads = [];
+        let relayed = null;
+        return {
+            uploads, get relayed() { return relayed; },
+            conn: {
+                user: { id: '923000000000@s.whatsapp.net' },
+                waUploadToServer: async (tmp, o) => { uploads.push(o.mediaType); return { directPath: '/v/' + o.mediaType }; },
+                relayMessage: async (jid, message, opts) => { relayed = { jid, message, opts }; }
+            }
+        };
+    };
+    const a = mk();
+    await sendStickerPack(a.conn, 'j', { webps: [Buffer.from('RIFFxxxxWEBP')], trayPng: Buffer.from('png'), name: 'N', publisher: 'P' });
+    const sp = a.relayed.message.stickerPackMessage;
+    // AES-256-CBC padded length + 10 byte MAC
+    assert.equal(sp.fileLength, Math.ceil((sp.stickerPackSize + 1) / 16) * 16 + 10);
+    assert.ok(sp.fileLength > sp.stickerPackSize);
+    assert.equal(sp.trayIconFileName, 'tray.png');
+    assert.equal(sp.thumbnailWidth, 252);
+    assert.equal(sp.stickerPackOrigin, 2);
+    assert.ok(sp.stickers.every(s => s.premium === 1));
+
+    const b = mk();
+    await sendStickerPack(b.conn, 'j', { webps: [Buffer.from('RIFFxxxxWEBP')], trayPng: null, name: 'N', publisher: 'P' });
+    const sp2 = b.relayed.message.stickerPackMessage;
+    assert.deepEqual(b.uploads, ['sticker-pack']);
+    assert.equal('trayIconFileName' in sp2, false);
+    assert.equal(sp2.thumbnailDirectPath, undefined);
+});
+
+test('sendStickerPack relay fail par throw (caller fallback karega)', async () => {
+    const { sendStickerPack } = require('../lib/stickerpack');
+    const conn = {
+        user: { id: 'x' },
+        waUploadToServer: async () => ({ directPath: '/v/x' }),
+        relayMessage: async () => { throw new Error('relay down'); }
+    };
+    await assert.rejects(() => sendStickerPack(conn, 'j', { webps: [Buffer.from('w')], trayPng: null, name: 'N', publisher: 'P' }), /relay down/);
+});
+
+test('mediaMapsReady: entries hon to true, na hon to false', () => {
+    const { mediaMapsReady, patchMediaMaps } = require('../lib/stickerpack');
+    assert.equal(mediaMapsReady({ MEDIA_PATH_MAP: {}, MEDIA_HKDF_KEY_MAPPING: {} }), false);
+    const lib = { MEDIA_PATH_MAP: {}, MEDIA_HKDF_KEY_MAPPING: {} };
+    patchMediaMaps(lib);
+    assert.equal(mediaMapsReady(lib), true);
+});
+
+test('patch-baileys scratch: mediatype + media-maps idempotent, getMediaType asal jawab', () => {
+    const os = require('os');
+    const { run } = require('../scripts/patch-baileys');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stickerpack-patch-'));
+    try {
+        fs.mkdirSync(path.join(root, 'lib', 'Socket'), { recursive: true });
+        fs.mkdirSync(path.join(root, 'lib', 'Defaults'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@whiskeysockets/baileys', version: '7.0.0-rc14' }));
+        fs.writeFileSync(path.join(root, 'lib', 'Socket', 'messages-send.js'),
+            "const getMediaType = (message) => {\n    if (message.imageMessage) { return 'image'; }\n    return '';\n};\nmodule.exports = { getMediaType };\n");
+        fs.writeFileSync(path.join(root, 'lib', 'Defaults', 'index.js'),
+            "exports.MEDIA_PATH_MAP = {\n    image: '/mms/image'\n};\nexports.MEDIA_HKDF_KEY_MAPPING = {\n    image: 'Image'\n};\n");
+        process.env.BAILEYS_NEWSLETTER_MEDIA = '0'; // chain warn scratch mein na aaye
+        let r1, r2;
+        try {
+            r1 = run({ root, quiet: true });
+            r2 = run({ root, quiet: true });
+        } finally { delete process.env.BAILEYS_NEWSLETTER_MEDIA; }
+        assert.ok(r1.applied.includes('sticker-pack-mediatype'), JSON.stringify(r1));
+        assert.ok(r1.applied.includes('sticker-pack-media-maps'), JSON.stringify(r1));
+        assert.ok(r2.already.includes('sticker-pack-mediatype'), JSON.stringify(r2));
+        assert.ok(r2.already.includes('sticker-pack-media-maps'), JSON.stringify(r2));
+        const sendSrc = fs.readFileSync(path.join(root, 'lib', 'Socket', 'messages-send.js'), 'utf8');
+        assert.equal((sendSrc.match(/ahmad-patch:sticker-pack-mediatype/g) || []).length, 2); // header + injected line
+        assert.equal((sendSrc.match(/return 'sticker_pack'/g) || []).length, 1);
+        const defSrc = fs.readFileSync(path.join(root, 'lib', 'Defaults', 'index.js'), 'utf8');
+        assert.equal((defSrc.match(/'sticker-pack': '\/mms\/sticker-pack'/g) || []).length, 1);
+        const { getMediaType } = require(path.join(root, 'lib', 'Socket', 'messages-send.js'));
+        assert.equal(getMediaType({ stickerPackMessage: {} }), 'sticker_pack');
+        assert.equal(getMediaType({ imageMessage: {} }), 'image');
+        assert.equal(getMediaType({ conversation: 'hi' }), '');
+        process.env.BAILEYS_STICKER_PACK_MEDIATYPE = '0';
+        try { assert.equal(getMediaType({ stickerPackMessage: {} }), ''); }
+        finally { delete process.env.BAILEYS_STICKER_PACK_MEDIATYPE; }
+        const defs = require(path.join(root, 'lib', 'Defaults', 'index.js'));
+        assert.equal(defs.MEDIA_PATH_MAP['thumbnail-sticker-pack'], '/mms/thumbnail-sticker-pack');
+        assert.equal(defs.MEDIA_HKDF_KEY_MAPPING['sticker-pack'], 'Sticker Pack');
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

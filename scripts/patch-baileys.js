@@ -22,6 +22,11 @@
 //                                            K4-K6 upstream #2992 wala hissa: upload handle stanza ke media_id
 //                                            attr mein, aur newsletter proto mein url field omit (sirf directPath).
 //                                            Band karna ho: env BAILEYS_NEWSLETTER_MEDIA=0 (patch + runtime dono)
+//   L) sticker-pack-*    (.premiumsticker)  rc14 getMediaType stickerPackMessage ko nahi pehchanta, is liye <enc> par
+//                                            mediatype attr lagta hi nahi tha aur server pack chup-chaap drop kar deta tha
+//                                            (type:'media' akela kaafi nahi; WA Web mediatype="sticker_pack" bhejta hai).
+//                                            Saath mein Defaults ke MEDIA_PATH_MAP/HKDF maps mein sticker-pack types bake.
+//                                            Band karna ho: BAILEYS_STICKER_PACK_MEDIATYPE=0 / BAILEYS_STICKER_PACK_MEDIA_MAPS=0
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
 //              par bhi patch lage; (2) package.json ka path "exports" map ki wajah se na milay to bhi root dhoondh leti hai;
@@ -524,6 +529,44 @@ const GROUPS = [
         ],
         doneIf: s => /ahmad-patch:sticker-pack-premium/.test(s) || /Sticker\.prototype\.premium/.test(s),
         skip: () => process.env.BAILEYS_STICKER_PACK_PREMIUM === '0'
+    },
+    {
+        id: 'sticker-pack-mediatype', file: 'lib/Socket/messages-send.js', legacy: false,
+        // .premiumsticker pack: rc14 ka getMediaType() stickerPackMessage ko
+        // nahi pehchanta, '' deta hai, is liye <enc> node par mediatype attr
+        // lagta hi nahi aur server media message chup-chaap drop kar deta
+        // hai (koi error nahi, fallback bhi nahi chalta tha). WA Web is par
+        // mediatype="sticker_pack" bhejta hai. chat-theme-mediatype wala hi
+        // tareeqa: function ke shuru mein check. Runtime env check bhi hai,
+        // taake bake ho jane ke baad bhi band ho sake.
+        // Band karna ho: BAILEYS_STICKER_PACK_MEDIATYPE=0
+        edits: [[
+            /(const getMediaType\s*=\s*\(\s*message\s*\)\s*=>\s*\{)/,
+            "$1\n        if (process.env.BAILEYS_STICKER_PACK_MEDIATYPE !== '0' && message && message.stickerPackMessage) { return 'sticker_pack'; } /* ahmad-patch:sticker-pack-mediatype */"
+        ]],
+        doneIf: s => /ahmad-patch:sticker-pack-mediatype/.test(s),
+        skip: () => process.env.BAILEYS_STICKER_PACK_MEDIATYPE === '0'
+    },
+    {
+        id: 'sticker-pack-media-maps', file: 'lib/Defaults/index.js', legacy: false,
+        // .premiumsticker pack upload: rc14 ke MEDIA_PATH_MAP /
+        // MEDIA_HKDF_KEY_MAPPING mein sticker-pack types nahi hain. Pehle ye
+        // sirf runtime par lib/stickerpack.js patchMediaMaps() se judte the;
+        // ab Defaults mein bake bhi kar do taake upload path/HKDF hamesha
+        // mile (runtime wala idempotent belt waisa hi rehta hai).
+        // Band karna ho: BAILEYS_STICKER_PACK_MEDIA_MAPS=0
+        edits: [
+            [
+                /(MEDIA_PATH_MAP\s*=\s*\{)/,
+                "$1 'sticker-pack': '/mms/sticker-pack', 'thumbnail-sticker-pack': '/mms/thumbnail-sticker-pack', /* ahmad-patch:sticker-pack-media-maps */"
+            ],
+            [
+                /(MEDIA_HKDF_KEY_MAPPING\s*=\s*\{)/,
+                "$1 'sticker-pack': 'Sticker Pack', 'thumbnail-sticker-pack': 'Sticker Pack Thumbnail', /* ahmad-patch:sticker-pack-media-maps */"
+            ]
+        ],
+        doneIf: s => /ahmad-patch:sticker-pack-media-maps/.test(s),
+        skip: () => process.env.BAILEYS_STICKER_PACK_MEDIA_MAPS === '0'
     }
 ];
 
