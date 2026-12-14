@@ -313,6 +313,14 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     $('sysInfo').innerHTML=chips.map(function(c){return '<span class="chip p">'+esc(c)+'</span>'}).join('');$('sysCard').classList.toggle('hide',!chips.length);
     var n=s.connected!=null?s.connected:0;$('reNums').textContent=n;$('reNums2').textContent=n}
 
+  function ago(t){if(!t)return '';var s=Math.max(0,Math.floor((Date.now()-t)/1000));if(s<60)return 'abhi';var m=Math.floor(s/60);if(m<60)return m+'m pehle';var h=Math.floor(m/60);if(h<24)return h+'h pehle';return Math.floor(h/24)+'d pehle'}
+  function reactChip(c){var r=c.lastReact;if(!r)return '<span class="chip">😍 react: abhi check nahi</span>';
+    if(r.ok>0)return '<span class="chip g">😍 react ✓ '+r.ok+'/'+(r.total||r.ok)+' · '+ago(r.at)+'</span>';
+    return '<span class="chip" style="color:#ffb3bd;border-color:rgba(255,107,125,.4)">😍 react ✗ fail '+(r.fail||0)+'/'+(r.total||r.fail||0)+' · '+ago(r.at)+'</span>'}
+  function subChip(c){var r=c.lastSubscribe;if(!r)return '';
+    if(r.ok>0)return '<span class="chip g">🔔 subscribe ✓ '+r.ok+'/'+(r.total||r.ok)+'</span>';
+    return '<span class="chip" style="color:#ffb3bd;border-color:rgba(255,107,125,.4)">🔔 subscribe ✗</span>'}
+
   /* job widget (feature-detected) */
   function jobHtml(j,verb){
     if(!j||(!j.running&&!j.total))return '';
@@ -331,9 +339,12 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       var id=c.jid||c.code,fo=followedOf(c),fl=c.followers!=null?c.followers:(c.subscribers!=null?c.subscribers:null);
       var chips='';
       if(n!=null)chips+='<span class="chip g">📱 '+n+' numbers</span><span class="chip p">😍 ~'+n+' reactions / post</span>';
-      if(fo!=null)chips+='<span class="chip g">✓ '+fo+(n!=null?'/'+n:'')+' followed</span>';
+      if(!c.jid)chips+='<span class="chip">➕ follow: unknown (JID resolve nahi)</span>';
+      else if(fo!=null&&fo>0)chips+='<span class="chip g">✓ '+fo+(n!=null?'/'+n:'')+' followed</span>';
+      else chips+='<span class="chip">➕ follow: abhi confirm nahi</span>';
+      chips+=reactChip(c)+subChip(c);
       if(fl!=null)chips+='<span class="chip">👥 '+num(fl)+' followers</span>';
-      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">📢</div><div class="info"><div class="nm">'+esc(c.name||'Channel')+'</div>'+(c.link?'<a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a>':'')+(c.jid||!c.link?'<span class="xs mut" style="word-break:break-all">'+esc(id)+'</span>':'')+'<div class="chips">'+chips+'</div></div><div class="acts"><button class="btn s sq" data-copy="'+esc(c.link||id)+'" title="Copy">📋</button><button class="btn d sq" data-rmc="'+esc(c.code)+'" data-nm="'+esc(c.name||'Channel')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi channel add nahi hai.</div>';
+      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">📢</div><div class="info"><div class="nm">'+esc(c.name||'Channel — naam resolve ho raha…')+'</div>'+(c.link?'<a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a>':'')+(c.jid||!c.link?'<span class="xs mut" style="word-break:break-all">'+esc(id)+'</span>':'')+'<div class="chips">'+chips+'</div></div><div class="acts"><button class="btn s sq" data-copy="'+esc(c.link||id)+'" title="Copy">📋</button><button class="btn d sq" data-rmc="'+esc(c.code)+'" data-nm="'+esc(c.name||'Channel')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi channel add nahi hai.</div>';
     $('chJob').innerHTML=jobHtml(j,'Follow');
     $('apply').disabled=!!j.running;
     jobPrev.ch=!!j.running}
@@ -343,14 +354,18 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var list=d.groups||[],n=d.connectedNumbers,j=d.job||{};$('gCount').textContent=list.length;
     $('gs').innerHTML=list.length?list.map(function(c){
       var jo=c.joined!=null?c.joined:(c.joinedCount!=null?c.joinedCount:null),chips='';
-      var rx=c.react!==false;if(n!=null)chips+='<span class="chip g">📱 '+n+' numbers</span>';if(jo!=null)chips+='<span class="chip g">✓ '+jo+(n!=null?'/'+n:'')+' joined</span>';chips+=rx?'<span class="chip r">😍 react ON</span>':'<span class="chip">🚪 sirf join</span>';
-      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">👥</div><div class="info"><div class="nm">'+esc(c.name||'Group')+'</div><a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a><div class="chips">'+chips+'</div></div><div class="acts"><button class="btn rt sq'+(rx?'':' off')+'" data-gtg="'+esc(c.code)+'" data-on="'+(rx?'1':'0')+'" title="'+(rx?'React ON — band karne ke liye dabayein':'React OFF — on karne ke liye dabayein')+'">'+(rx?'✅':'⬜')+'</button><button class="btn s sq" data-copy="'+esc(c.link)+'" title="Copy">📋</button><button class="btn d sq" data-rmg="'+esc(c.code)+'" data-nm="'+esc(c.name||'Group')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi group add nahi hai.</div>';
+      if(n!=null)chips+='<span class="chip g">📱 '+n+' numbers</span>';
+      if(jo!=null&&jo>0)chips+='<span class="chip g">✓ '+jo+(n!=null?'/'+n:'')+' joined</span>';
+      else chips+='<span class="chip">👥 join: '+(c.jid?'abhi confirm nahi':'unknown (JID resolve nahi)')+'</span>';
+      var rx=c.react!==false;chips+=rx?'<span class="chip r">😍 react ON</span>':'<span class="chip">🚪 sirf join</span>';
+      chips+=reactChip(c);
+      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">👥</div><div class="info"><div class="nm">'+esc(c.name||'Group — naam resolve ho raha…')+'</div><a class="lk" href="'+esc(c.link)+'" target="_blank" rel="noopener">'+esc(c.link)+'</a>'+(c.jid?'<span class="xs mut" style="word-break:break-all">'+esc(c.jid)+'</span>':'')+'<div class="chips">'+chips+'</div></div><div class="acts"><button class="btn s sq" data-copy="'+esc(c.link)+'" title="Copy">📋</button><button class="btn d sq" data-rmg="'+esc(c.code)+'" data-nm="'+esc(c.name||'Group')+'" title="Remove">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi group add nahi hai.</div>';
     $('gJob').innerHTML=jobHtml(j,'Join');$('gapply').disabled=!!j.running;jobPrev.gr=!!j.running}
   var jobPrev={ch:false,gr:false};
 
   function loadReacts(){return api('/api/panel/reacts').then(function(d){var r=d.reacts||[],n=lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.connected:(lastCh?lastCh.connectedNumbers:null);
     $('rcs').innerHTML=r.length?r.map(function(x){var ch=x.type!=='group';
-      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">'+(ch?'📢':'👥')+'</div><div class="info"><div class="nm">'+esc(x.name||x.jid)+' <span class="chip '+(ch?'p':'')+'">'+(ch?'Channel':'Group')+'</span></div><span class="xs mut" style="word-break:break-all">'+esc(x.jid)+'</span>'+(ch&&n!=null?'<div class="chips"><span class="chip g">😍 ~'+n+' reactions / post</span></div>':'')+'</div><div style="font-size:22px;letter-spacing:2px;text-align:right">'+esc((x.emojis||[]).join(' '))+'</div></div>'}).join(''):'<div class="empty">Abhi koi auto react set nahi hai.</div>'}).catch(function(e){$('rcs').innerHTML='<div class="empty er">'+esc(e.message)+'</div>'})}
+      return '<div class="item"><div class="logo" style="width:40px;height:40px;font-size:18px">'+(ch?'📢':'👥')+'</div><div class="info"><div class="nm">'+esc(x.name||(ch?'Channel':'Group')+' — naam resolve ho raha…')+' <span class="chip '+(ch?'p':'')+'">'+(ch?'Channel':'Group')+'</span></div>'+(x.link?'<a class="lk" href="'+esc(x.link)+'" target="_blank" rel="noopener">'+esc(x.link)+'</a>':'')+'<span class="xs mut" style="word-break:break-all">'+esc(x.jid)+'</span><div class="chips">'+(ch&&n!=null?'<span class="chip g">😍 ~'+n+' reactions / post</span>':'')+reactChip(x)+subChip(x)+'</div></div><div style="font-size:22px;letter-spacing:2px;text-align:right">'+esc((x.emojis||[]).join(' '))+'</div></div>'}).join(''):'<div class="empty">Abhi koi auto react set nahi hai.</div>'}).catch(function(e){$('rcs').innerHTML='<div class="empty er">'+esc(e.message)+'</div>'})}
 
   /* logs */
   function renderLvSeg(){var lv=['all','info','success','warning','error'];

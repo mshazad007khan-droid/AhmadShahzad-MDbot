@@ -40,6 +40,15 @@ function fakeSock(num, opts = {}) {
             s.reacts.push({ jid, serverId, emoji });
         },
         async newsletterFollow() { s.follows++; },
+        async newsletterMetadata() {
+            if (opts.metaFail) throw new Error(opts.metaFail);
+            return { viewer_metadata: { role: opts.role || 'SUBSCRIBER' } };
+        },
+        async newsletterFetchMessages() {
+            if (opts.fetchFail) throw new Error(opts.fetchFail);
+            // rc14 raw BinaryNode shape
+            return { tag: 'iq', content: [{ tag: 'message_updates', content: (opts.posts || [11, 12]).map(id => ({ tag: 'message', attrs: { server_id: String(id) } })) }] };
+        },
     };
     return s;
 }
@@ -170,6 +179,95 @@ test('ensureOne (reconnect/restart): registry ke sab channels subscribe', async 
     const r = await chauto.ensureOne(sock);
     assert.deepEqual({ ok: r.ok, total: r.total }, { ok: 1, total: 1 });
     assert.equal(sock.subscribes, 1);
+});
+
+const EMOJI19 = ['❤️', '🔥', '😍', '👍', '😂', '😮', '🥰', '🎉', '💯', '🙏', '😎', '✨', '🚀', '🌟', '💥', '👏', '🙌', '🤩', '😘'];
+
+test('parseEmojis: saare 19 emoji, koi 4-cap nahi, duplicates bhi rehte hain', () => {
+    assert.deepEqual(chauto.parseEmojis(EMOJI19.join(' ')), EMOJI19);
+    assert.deepEqual(chauto.parseEmojis(EMOJI19.join('')), EMOJI19);
+    assert.deepEqual(chauto.parseEmojis('❤️❤️ 🔥'), ['❤️', '❤️', '🔥']);
+    const src = fs.readFileSync(path.join(__dirname, '..', 'plugins3', 'zz-chreact-all.js'), 'utf8');
+    assert.ok(!/slice\(0,\s*4\)/.test(src), 'plugin mein 4-emoji cap nahi');
+});
+
+test('19 emoji + 20 user: 20 reactions, 19 types, pehla emoji 2 dafa (protocol 1/user)', async () => {
+    const socks = Array.from({ length: 20 }, (_, i) => fakeSock('9230000000' + String(i + 10)));
+    setup(socks);
+    chauto.set(JID, EMOJI19, 'x', LINK);
+    const r = await chauto.handlePost(socks[0], mek('701'), 'notify');
+    assert.deepEqual({ ok: r.ok, fail: r.fail, total: r.total }, { ok: 20, fail: 0, total: 20 });
+    assert.equal(r.shownTypes, 19);
+    assert.equal(r.totalTypes, 19);
+    assert.deepEqual(r.notShown, []);
+    assert.equal(r.perEmoji['❤️'], 2);
+    for (const e of EMOJI19.slice(1)) assert.equal(r.perEmoji[e], 1, e);
+    // har user ka sirf EK final reaction (doosra pehla replace karta)
+    for (const s of socks) assert.equal(s.reacts.length, 1);
+    assert.deepEqual(socks.map(s => s.reacts[0].emoji), [...EMOJI19, '❤️']);
+});
+
+test('emoji users se zyada: rotation se agle post par baqi emoji, sab bari bari', async () => {
+    const socks = [fakeSock('923000000001'), fakeSock('923000000002'), fakeSock('923000000003')];
+    setup(socks);
+    const five = ['❤️', '🔥', '😍', '👍', '😂'];
+    chauto.set(JID, five, 'x', LINK);
+    const r1 = await chauto.handlePost(socks[0], mek('801'), 'notify');
+    assert.deepEqual(socks.map(s => s.reacts[0].emoji), ['❤️', '🔥', '😍']);
+    assert.deepEqual(r1.notShown, ['👍', '😂']);
+    assert.equal(r1.shownTypes, 3);
+    const r2 = await chauto.handlePost(socks[0], mek('802'), 'notify');
+    assert.deepEqual(socks.map(s => s.reacts[1].emoji), ['👍', '😂', '❤️']);
+    assert.deepEqual(r2.notShown, ['🔥', '😍']);
+    // do posts mein saare 5 types aa gaye; offset registry mein save hai
+    assert.equal(chauto.list()[JID].rotateOffset, 1);
+});
+
+test('missing type rescue: ek emoji ke saare user fail hon to redundant user switch', async () => {
+    // 3 emoji, 4 user: ❤️ 🔥 😍 ❤️ — 🔥 wala 403, to doosra ❤️ wala 🔥 par switch
+    const socks = [fakeSock('923000000001'), fakeSock('923000000002', { reactFail: '403 forbidden' }), fakeSock('923000000003'), fakeSock('923000000004')];
+    setup(socks);
+    chauto.set(JID, ['❤️', '🔥', '😍'], 'x', LINK);
+    const r = await chauto.handlePost(socks[0], mek('901'), 'notify');
+    assert.equal(r.ok, 3);
+    assert.equal(r.fail, 1);
+    assert.equal(r.shownTypes, 3);
+    assert.deepEqual(r.notShown, []);
+    assert.equal(r.rescued, 1);
+    assert.deepEqual(r.perEmoji, { '❤️': 1, '😍': 1, '🔥': 1 });
+});
+
+test('reactNow: post number na ho to latest post fetch kar ke abhi react + dedupe', async () => {
+    const socks = [fakeSock('923000000001', { posts: [41, 42, 43] }), fakeSock('923000000002')];
+    setup(socks);
+    chauto.set(JID, ['❤️', '🔥'], 'x', LINK);
+    const r = await chauto.reactNow(socks[0], JID, ['❤️', '🔥'], null);
+    assert.equal(r.serverId, 43);
+    assert.equal(r.ok, 2);
+    assert.deepEqual(socks.map(s => s.reacts[0].serverId), ['43', '43']);
+    // wahi post event se aaye to dobara react nahi
+    assert.equal((await chauto.handlePost(socks[1], mek('43'), 'notify')).skipped, 'duplicate');
+});
+
+test('reactNow: latest na mile to honest latestMissing, auto ON rehta hai', async () => {
+    const socks = [fakeSock('923000000001', { fetchFail: 'timeout' })];
+    setup(socks);
+    const r = await chauto.reactNow(socks[0], JID, ['❤️'], null);
+    assert.equal(r.latestMissing, true);
+    assert.equal(r.ok, 0);
+    assert.ok(chauto.list()[JID], 'registry mein ab bhi hai');
+});
+
+test('verifyFollow: following/notFollowing/unknown asal counts, follow force nahi', async () => {
+    const socks = [
+        fakeSock('923000000001', { role: 'SUBSCRIBER' }),
+        fakeSock('923000000002', { role: 'GUEST' }),
+        fakeSock('923000000003', { metaFail: '500' }),
+    ];
+    setup(socks);
+    const r = await chauto.verifyFollow(JID);
+    assert.deepEqual({ f: r.following, n: r.notFollowing, u: r.unknown, t: r.total }, { f: 1, n: 1, u: 1, t: 3 });
+    assert.equal(socks.reduce((a, s) => a + s.follows, 0), 0);
 });
 
 test('sirf ek chstatreact registration (zz-chreact-all)', () => {
