@@ -30,10 +30,10 @@ async function prepare(conn, args, reply) {
 
     const resolved = await voter.resolveChannelLink(conn, link);
     if (!resolved.ok) { await reply(`❌ *Channel nahi mila:* ${resolved.error}`); return null; }
-    if (!resolved.serverId) { await reply('❌ Link mein post number nahi hai. Poll par long-press → *Share link* se poora link lo (…/1673).'); return null; }
-
     let info = null;
     try { info = await voter.fetchPollOptions(conn, resolved.channelJid, resolved.serverId); } catch (_) {}
+    if (!resolved.serverId && info && info.serverId) resolved.serverId = info.serverId;
+    if (!resolved.serverId) { await reply('❌ Is channel mein poll nahi mila. Poll wali post ka link do (…/1673).'); return null; }
     const options = info && info.options;
     const option = voter.pickOption(choice, options);
     if (!option) {
@@ -83,7 +83,7 @@ cmd({
 👥 Users   : ${r.total}
 ✅ Vote hue : *${r.success}*
 ❌ Fail     : ${r.failed}
-🎯 Option   : *${option}* (poll #${resolved.serverId})${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}`);
+🎯 Option   : *${option}* (poll #${resolved.serverId})${r.tallyAfter != null && r.tallyBefore != null ? `\n📊 Votes    : ${r.tallyBefore} → *${r.tallyAfter}*` : ''}${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}`);
     } catch (err) { return reply(`❌ ${err.message}`); }
 });
 
