@@ -51,14 +51,19 @@ async function prepare(conn, args, reply, onStage) {
     await reply('✅ Channel mil gaya — poll dhoondh raha hoon…').catch(() => {});
     let info = null;
     try { info = await voter.fetchPollOptions(conn, resolved.channelJid, resolved.serverId); } catch (_) {}
-    if (!resolved.serverId && info && info.serverId) resolved.serverId = info.serverId;
+    if (info && info.serverId) {
+        // v8: vote hamesha asal mili hui poll par — link /122 magar poll
+        // #121 ho to server_id bhi #121 (warna sab vote 400 reject)
+        if (info.fallback) await reply('ℹ️ Link wali post #' + resolved.serverId + ' par poll nahi, qareebi poll #' + info.serverId + ' par vote hoga.').catch(() => {});
+        resolved.serverId = info.serverId;
+    }
     if (!resolved.serverId) { await reply('❌ *Poll nahi mili.* Poll wali post ka poora link do (…/1673).'); return null; }
     stage('option check kar raha hoon');
     const options = info && info.options;
     const parsed = voter.parseOption(choice, options);
     if (!parsed.ok) {
         if (parsed.reason === 'options-unknown') {
-            await reply('❌ *Poll nahi mili* (options fetch nahi hue), isliye number/letter nahi chalega. Option ka *poora naam* likho jaisa poll mein hai — naam se vote phir bhi jayega.');
+            await reply('❌ *Poll nahi mili* (options fetch nahi hue) — blind vote nahi bhejta, warna sab reject hote hain. Poll wali post ka sahi link do ya dobara try karo.');
         } else if (options && options.length) {
             const list = options.map((o, i) => `${i + 1} (${String.fromCharCode(65 + i)}). ${o}`).join('\n');
             await reply(parsed.reason === 'ambiguous'
@@ -69,7 +74,8 @@ async function prepare(conn, args, reply, onStage) {
         }
         return null;
     }
-    return { resolved, option: parsed.option, options };
+    const tallyBefore = info && info.tally ? (info.tally[require('crypto').createHash('sha256').update(parsed.option).digest('hex')] || 0) : null;
+    return { resolved, option: parsed.option, options, tallyBefore };
 }
 
 
@@ -115,6 +121,7 @@ cmd({
         await reply(`🗳️ *VOTING*\n👥 Users: *${stats.total}*\n✅ Option: *${option}*\n🎯 Poll: #${resolved.serverId}\n_(har user ke beech chhota gap hai — thora wait)_`);
         let lastPct = 0;
         const r = await voter.voteAllSessions(resolved.channelJid, resolved.serverId, option, {
+            tallyBefore: p.tallyBefore,
             onProgress: (done, total, ok, bad) => {
                 const pct = Math.floor(done / total * 100);
                 if (total > 8 && pct >= lastPct + 25 && pct < 100) {
