@@ -26,23 +26,24 @@ async function prepare(conn, args, reply) {
     const link = args[0];
     const choice = args.slice(1).join(' ').replace(/^["']|["']$/g, '').trim();
     if (!link || !choice) { await reply(HELP); return null; }
-    if (!/whatsapp\.com\/channel\//.test(link)) { await reply('❌ *Invalid channel link!* Poll wali post ka link do (…/1673).'); return null; }
+    if (!/whatsapp\.com\/channel\//.test(link) && !/@newsletter/.test(link)) { await reply('❌ *Link galat hai.* Poll wali post ka link do (…/1673) ya channel JID.'); return null; }
 
     const resolved = await voter.resolveChannelLink(conn, link);
-    if (!resolved.ok) { await reply(`❌ *Channel nahi mila:* ${resolved.error}`); return null; }
+    if (!resolved.ok) { await reply('❌ *Channel nahi mila.* Link check karo — channel bot ke panel/config mein ho to foran milta hai.'); return null; }
     let info = null;
     try { info = await voter.fetchPollOptions(conn, resolved.channelJid, resolved.serverId); } catch (_) {}
     if (!resolved.serverId && info && info.serverId) resolved.serverId = info.serverId;
-    if (!resolved.serverId) { await reply('❌ Is channel mein poll nahi mila. Poll wali post ka link do (…/1673).'); return null; }
+    if (!resolved.serverId) { await reply('❌ *Poll nahi mili.* Poll wali post ka poora link do (…/1673).'); return null; }
     const options = info && info.options;
     const option = voter.pickOption(choice, options);
     if (!option) {
-        return reply(options
-            ? `❌ Ye option poll mein nahi mila.\n\n📋 *Options:*\n${options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
-            : '❌ Poll ke options nahi mile.') && null;
+        await reply(options
+            ? `❌ *Option galat hai.*\n\n📋 *Options:*\n${options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
+            : '❌ *Poll nahi mili* (options fetch nahi hue).');
+        return null;
     }
     if (!options && /^\d+$|^[a-z]$/i.test(choice)) {
-        await reply('⚠️ Poll ke options fetch nahi hue, isliye number/letter nahi chalega. Option ka *poora naam* likho (jaisa poll mein hai).');
+        await reply('❌ *Poll nahi mili* (options fetch nahi hue), isliye number nahi chalega. Option ka *poora naam* likho jaisa poll mein hai — naam se vote phir bhi jayega.');
         return null;
     }
     return { resolved, option, options };
@@ -82,7 +83,7 @@ cmd({
 `${r.success ? '✅' : '⚠️'} *CHPOLL DONE*
 👥 Users   : ${r.total}
 ✅ Vote hue : *${r.success}*
-❌ Fail     : ${r.failed}
+❌ Fail     : ${r.failed}${r.uncertain ? `\n❔ Ack nahi mila: ${r.uncertain} (vote gaya ho sakta hai — tally dekho)` : ''}
 🎯 Option   : *${option}* (poll #${resolved.serverId})${r.tallyAfter != null && r.tallyBefore != null ? `\n📊 Votes    : ${r.tallyBefore} → *${r.tallyAfter}*` : ''}${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}`);
     } catch (err) { return reply(`❌ ${err.message}`); }
 });
@@ -101,7 +102,9 @@ cmd({
         const p = await prepare(conn, args, reply);
         if (!p) return;
         const r = await voter.voteOneAccount(conn, p.resolved.channelJid, p.resolved.serverId, p.option);
-        return reply(r.ok ? `✅ *VOTE SENT*\n🎯 Poll #${p.resolved.serverId}\n✅ Option: *${p.option}*` : `⚠️ *Failed:* ${r.error}`);
+        return reply(r.ok ? `✅ *VOTE SENT*\n🎯 Poll #${p.resolved.serverId}\n✅ Option: *${p.option}*`
+            : r.uncertain ? '❔ *Vote bheja, ack nahi mila* — poll par tally check karo, vote gaya ho sakta hai.'
+            : '❌ *Vote reject ho gaya.* Poll link/option dobara check karo.');
     } catch (err) { return reply(`❌ ${err.message}`); }
 });
 

@@ -125,5 +125,57 @@ function fakeSock(id, posts, opts = {}) {
         assert.strictEqual(r.tallyBefore, 5);
     });
 
-    console.log(`\n${passed}/6 pass`);
+
+    await ok('persistent cache: restart (cold memory) par bhi resolve, mex nahi chala', async () => {
+        const os = require('os'), path = require('path'), fs = require('fs');
+        const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chpoll-')), 'cache.json');
+        voter._setCacheFileForTest(file);
+        voter.rememberChannelJid('CODEP', '120363777@newsletter');
+        global.__chJidCache = new Map(); // restart simulation
+        const bad = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        global.activeSockets = new Map([['923001', bad]]);
+        const r = await voter.resolveChannelLink(bad, 'https://whatsapp.com/channel/CODEP/42');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363777@newsletter');
+        assert.strictEqual(bad.calls.meta, 0);
+        voter._setCacheFileForTest(null);
+    });
+
+    await ok('fetch count ladder: 50 reject, 20 par poll mila', async () => {
+        const sock = fakeSock('923001@s.whatsapp.net', [pollNode(1673, ['Yes', 'No'])]);
+        const orig = sock.newsletterFetchMessages;
+        sock.newsletterFetchMessages = async (jid, count, since, after) => {
+            if (count === 50) throw new Error('bad-request');
+            return orig(jid, count, since, after);
+        };
+        global.activeSockets = new Map();
+        const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '1673');
+        assert.deepStrictEqual(info.options, ['Yes', 'No']);
+    });
+
+    await ok('purani poll batch se bahar: anchor after=serverId-1 se mili', async () => {
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        sock.newsletterFetchMessages = async (jid, count, since, after) => {
+            sock.calls.fetch.push([jid, count, since, after]);
+            return fetchResult(after === 99 ? [pollNode(100, ['X', 'Y'])] : [pollNode(500, ['A', 'B'])]);
+        };
+        global.activeSockets = new Map();
+        const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '100');
+        assert.strictEqual(info.serverId, 100);
+        assert.deepStrictEqual(info.options, ['X', 'Y']);
+    });
+
+    await ok('ack na mile to uncertain, retry nahi; bare JID parse', async () => {
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        sock.query = async (node, timeoutMs) => { sock.calls.query.push([node, timeoutMs]); return undefined; };
+        const r = await voter.voteOneAccount(sock, '120363111@newsletter', '1673', 'Yes');
+        assert.strictEqual(r.ok, false);
+        assert.strictEqual(r.uncertain, true);
+        assert.strictEqual(sock.calls.query.length, 1);
+        assert.strictEqual(sock.calls.query[0][1], 8000);
+        assert.deepStrictEqual(voter.parseChannelLink('120363111@newsletter/1673'),
+            { inviteCode: null, serverId: '1673', channelJid: '120363111@newsletter' });
+    });
+
+    console.log(`\n${passed}/10 pass`);
 })().catch(e => { console.error(e); process.exit(1); });
