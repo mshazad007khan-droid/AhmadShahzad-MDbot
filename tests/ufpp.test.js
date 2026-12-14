@@ -1,4 +1,5 @@
-// tests/ufpp.test.js — .ufpp full DP v3: to='s.whatsapp.net', fit640-first asal aspect, chhota preview, NO square-stretch
+// tests/ufpp.test.js — .ufpp full DP v5: lazy attempts, sahi-to pano pehle, 8s query timeout,
+// success SIRF profilePictureUrl badalne par (fake ack-success nahi), NO square-stretch
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -17,6 +18,17 @@ function makeImage(w, h, color) {
     return fs.readFileSync(out);
 }
 const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = { statusCode: 406 }; return e; };
+// fake sock jiska profilePictureUrl success par asal mein badalta hai (verify ke liye)
+function ppSock(queryImpl, extra = {}) {
+    let url = 'https://cdn.example/old.jpg';
+    const sock = {
+        profilePictureUrl: async () => url,
+        changePP: () => { url = 'https://cdn.example/new-' + Math.random() + '.jpg'; },
+        query: (n) => queryImpl(n, sock),
+        ...extra
+    };
+    return sock;
+}
 
 (async () => {
     const { makeFull, makeSized, makeFit, makeCover, ladderDims, previewDims, panoDims, setOwnPP, ppErrorInfo } = require('../plugins3/zz-ahmad-fixes');
@@ -79,10 +91,8 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
 
     await ok('fake socket: pehla attempt Baileys-shaped image-only, to=s.whatsapp.net (bina @)', async () => {
         let node = null;
-        const sock = {
-            query: async (n) => { node = n; return {}; },
-            updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); }
-        };
+        const sock = ppSock(async (n, sk) => { node = n; sk.changePP(); return {}; },
+            { updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); } });
         const buf = makeImage(720, 1280, 'green');
         const attempts = [];
         for (const d of ladderDims(720, 1280)) {
@@ -106,15 +116,12 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
     await ok('fake socket: 406 par agla attempt, doosra chhota preview ke saath', async () => {
         const shapes = [];
         let calls = 0;
-        const sock = {
-            query: async (n) => {
-                calls++;
-                shapes.push(n.content.map(c => c.attrs.type).join('+'));
-                if (calls < 3) throw notAcceptable();
-                return {};
-            },
-            updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); }
-        };
+        const sock = ppSock(async (n, sk) => {
+            calls++;
+            shapes.push(n.content.map(c => c.attrs.type).join('+'));
+            if (calls < 3) throw notAcceptable();
+            sk.changePP(); return {};
+        }, { updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); } });
         const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(5000), preview: d.preview === 'small' ? Buffer.alloc(500) : null }));
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
         assert.strictEqual(calls, 3);
@@ -124,10 +131,8 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
 
     await ok('sab reject hon to error — Baileys square fallback full mode mein NAHI', async () => {
         let baileysCalled = false;
-        const sock = {
-            query: async () => { throw notAcceptable(); },
-            updateProfilePicture: async () => { baileysCalled = true; return {}; }
-        };
+        const sock = ppSock(async () => { throw notAcceptable(); },
+            { updateProfilePicture: async () => { baileysCalled = true; return {}; } });
         const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(50), preview: d.preview === 'small' ? Buffer.alloc(50) : null }));
         await assert.rejects(() => setOwnPP(sock, '923001234567@s.whatsapp.net', attempts), /not-acceptable/);
         assert.strictEqual(baileysCalled, false, 'dabbi square photo kabhi nahi lagegi');
@@ -135,10 +140,8 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
 
     await ok('explicit square mode (allowBaileys) par hi Baileys fallback', async () => {
         let baileysDims = null;
-        const sock = {
-            query: async () => { throw notAcceptable(); },
-            updateProfilePicture: async (jid, img, dims) => { baileysDims = dims; return {}; }
-        };
+        const sock = ppSock(async () => { throw notAcceptable(); });
+        sock.updateProfilePicture = async (jid, img, dims) => { baileysDims = dims; sock.changePP(); return {}; };
         const attempts = [{ label: 'blur640', width: 640, height: 640, img: Buffer.alloc(100), preview: Buffer.alloc(100), allowBaileys: true }];
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
         assert.strictEqual(done.attempt, 'baileys');
@@ -147,10 +150,8 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
 
     await ok('permission error par ladder ruk jata hai', async () => {
         let calls = 0;
-        const sock = {
-            query: async () => { calls++; const e = new Error('not-authorized'); e.output = { statusCode: 401 }; throw e; },
-            updateProfilePicture: async () => { calls += 100; }
-        };
+        const sock = ppSock(async () => { calls++; const e = new Error('not-authorized'); e.output = { statusCode: 401 }; throw e; },
+            { updateProfilePicture: async () => { calls += 100; } });
         const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(10), preview: null }));
         await assert.rejects(() => setOwnPP(sock, 'x@s.whatsapp.net', attempts), /not-authorized/);
         assert.strictEqual(calls, 1);
@@ -173,6 +174,16 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
         assert.ok(code.includes("type: 'fullsize'"), 'panoramic fullsize child');
         assert.ok(code.includes('pano720'), 'pano attempt pehle');
         assert.ok(!/long1080|width640/.test(code), 'oversize attempts gaye');
+        // v5: lazy + sahi-to pehle + verify-before-success + 8s timeout
+        assert.ok(src.includes('build: panoBuild'), 'pano attempt lazy build');
+        assert.ok(!/const full720 = await|const cover = await makeCover/.test(code), 'saari images pehle nahi banti');
+        const iPlain = src.indexOf("label: 'pano720',"), iTarget = src.indexOf("label: 'pano720-target'"), iAt = src.indexOf("label: 'pano720-at'");
+        assert.ok(iPlain > -1 && iPlain < iTarget && iTarget < iAt, 'sahi-to pano sab se pehle, @ wala aakhir mein');
+        assert.ok(!src.slice(iPlain, iTarget).includes('@s.whatsapp.net'), 'pehle attempt par malformed @ to nahi');
+        assert.ok(code.includes('profilePictureUrl'), 'before/after verify maujood');
+        assert.ok(src.includes('verify=${changed'), '[UFPP] log mein verify result');
+        assert.ok(code.includes('queryTimeoutMs || 8000'), 'har query 8s timeout');
+        assert.ok(src.includes('change nazar nahi aaya'), 'imaandaar unverified Urdu error');
     });
 
     await ok('panoDims: fullsize poori photo asal aspect, width 720/324, upscale nahi', async () => {
@@ -192,25 +203,92 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
     await ok('fake socket panoramic: image square + fullsize poori photo, famous variants', async () => {
         const nodes = [];
         let calls = 0;
-        const sock = {
-            query: async (n) => { calls++; nodes.push(n); if (calls < 2) throw notAcceptable(); return {}; },
-            updateProfilePicture: async () => { throw new Error('baileys nahi'); }
-        };
+        const sock = ppSock(async (n, sk) => { calls++; nodes.push(n); if (calls < 2) throw notAcceptable(); sk.changePP(); return {}; },
+            { updateProfilePicture: async () => { throw new Error('baileys nahi'); } });
         const buf = makeImage(720, 1280, 'cyan');
         const cover = await makeCover(buf, 640);
         const pd = panoDims(720, 1280, 720);
         const full = await makeSized(buf, pd.width, pd.height);
         const attempts = [
-            { label: 'pano720', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null, to: '@s.whatsapp.net' },
+            { label: 'pano720', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null },
             { label: 'pano720-target', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null, target: true }
         ];
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
         assert.strictEqual(done.label, 'pano720-target');
         assert.deepStrictEqual(nodes[0].content.map(c => c.attrs.type), ['image', 'fullsize']);
-        assert.strictEqual(nodes[0].attrs.to, '@s.whatsapp.net');
+        assert.strictEqual(nodes[0].attrs.to, 's.whatsapp.net', 'sahi-to variant sab se pehle');
+        assert.ok(!('target' in nodes[0].attrs), 'pehle attempt par target nahi');
         assert.strictEqual(nodes[1].attrs.to, 's.whatsapp.net');
         assert.strictEqual(nodes[1].attrs.target, '923001234567@s.whatsapp.net');
         assert.strictEqual(nodes[1].content[1].content, full, 'fullsize mein poori photo');
+    });
+
+
+    await ok('v5 fake ack: photo na badle to success NAHI, agla variant chalta hai', async () => {
+        let calls = 0;
+        const sock = ppSock(async (n, sk) => { calls++; if (calls === 2) sk.changePP(); return {}; },
+            { updateProfilePicture: async () => { throw new Error('baileys nahi'); } });
+        const attempts = [
+            { label: 'pano720-at', width: 720, height: 1280, img: Buffer.alloc(100), to: '@s.whatsapp.net' },
+            { label: 'pano720', width: 720, height: 1280, img: Buffer.alloc(100) }
+        ];
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts, { verifyDelays: [0] });
+        assert.strictEqual(calls, 2, 'pehla ack-unchanged fake success nahi bana');
+        assert.strictEqual(done.label, 'pano720');
+        assert.strictEqual(done.verified, true);
+    });
+
+    await ok('v5 sab ack magar photo kabhi na badle to imaandaar error (fake ho-gayi nahi)', async () => {
+        let calls = 0;
+        const sock = ppSock(async () => { calls++; return {}; },
+            { updateProfilePicture: async () => { throw new Error('baileys nahi'); } });
+        const attempts = [1, 2, 3].map(i => ({ label: 'a' + i, width: 100, height: 100, img: Buffer.alloc(10) }));
+        await assert.rejects(
+            () => setOwnPP(sock, '923001234567@s.whatsapp.net', attempts, { verifyDelays: [0] }),
+            (e) => e.ufppUnverified === true && /verify nahi hua/.test(e.message));
+        assert.strictEqual(calls, 3, 'teeno variants try hue');
+    });
+
+    await ok('v5 lazy: pehla kamyaab ho to baqi attempts ki image banti hi nahi', async () => {
+        const built = [];
+        const sock = ppSock(async (n, sk) => { sk.changePP(); return {}; });
+        const mk = (label) => ({ label, width: 100, height: 100, build: async () => { built.push(label); return { img: Buffer.alloc(10) }; } });
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', [mk('first'), mk('second'), mk('third')], { verifyDelays: [0] });
+        assert.strictEqual(done.label, 'first');
+        assert.deepStrictEqual(built, ['first'], 'sirf pehli image bani — fast');
+    });
+
+    await ok('v5 lazy: pehla fail ho tabhi doosri image banti hai', async () => {
+        const built = [];
+        let calls = 0;
+        const sock = ppSock(async (n, sk) => { calls++; if (calls < 2) throw notAcceptable(); sk.changePP(); return {}; });
+        const mk = (label) => ({ label, width: 100, height: 100, build: async () => { built.push(label); return { img: Buffer.alloc(10) }; } });
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', [mk('first'), mk('second'), mk('third')], { verifyDelays: [0] });
+        assert.strictEqual(done.label, 'second');
+        assert.deepStrictEqual(built, ['first', 'second']);
+    });
+
+    await ok('v5 timeout: latki query 8s cap par rukti hai, agla attempt chalta hai', async () => {
+        let calls = 0;
+        const sock = ppSock(async (n, sk) => { calls++; if (calls < 2) return new Promise(() => {}); sk.changePP(); return {}; });
+        const attempts = [1, 2].map(i => ({ label: 'a' + i, width: 100, height: 100, img: Buffer.alloc(10) }));
+        const t0 = Date.now();
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts, { verifyDelays: [0], queryTimeoutMs: 60 });
+        assert.strictEqual(done.label, 'a2');
+        assert.ok(Date.now() - t0 < 2000, 'latki query par boht der nahi lagi');
+    });
+
+    await ok('v5 verify-before: profilePictureUrl pehli query se PEHLE parha jata hai', async () => {
+        const events = [];
+        let url = 'https://cdn.example/old.jpg';
+        const sock = {
+            profilePictureUrl: async () => { events.push('pp-url'); return url; },
+            query: async () => { events.push('query'); url = 'https://cdn.example/new.jpg'; return {}; }
+        };
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net',
+            [{ label: 'a1', width: 100, height: 100, img: Buffer.alloc(10) }], { verifyDelays: [0] });
+        assert.strictEqual(done.verified, true);
+        assert.deepStrictEqual(events, ['pp-url', 'query', 'pp-url']);
     });
 
     console.log(`\n${passed} passed`);

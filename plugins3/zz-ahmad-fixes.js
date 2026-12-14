@@ -205,6 +205,17 @@ cmd({
 // fit720/fit640 image-only. Square-stretch/side-bg default kabhi nahi;
 // gol thumbnail ka center-cover sirf avatar hai, fullsize poori hai.
 // Sab reject hon to imaandaar short Urdu error — dabaa kar square NAHI lagayegi.
+// v5 (2026-12-15 live: "upload ho gayi kehta hai halanke hoti nahi, boht der
+// baad kehta hai"): do masle thay — (a) SAARI attempt images (cover+full720+
+// full324+poori ladder) pehle sequentially banti thi, pehli try us ke baad;
+// (b) success sirf sock.query resolve par tha, photo asal mein badli ya nahi
+// check hi nahi hota tha — pehla attempt malformed to='@s.whatsapp.net' tha
+// jo ack de kar ignore ho sakta hai = fake success. Ab: attempts LAZY hain
+// (sirf jo attempt chalega usi ki image banti hai, shared images memo),
+// sahi to='s.whatsapp.net' wala pano variant SAB SE PEHLE, har query 8s
+// timeout, aur success SIRF tab jab profilePictureUrl pehle se badla ho
+// (before/after compare) — ack milay magar photo na badle to agla variant,
+// sab aise hon to imaandaar short Urdu error, fake "ho gayi" kabhi nahi.
 // Modes: (default) full/raw = ladder | circle/blur/white/black = square canvas (sirf option)
 // Har PAIRED bot user apni hi photo badal sakta hai.
 const { isSessionUser } = require('../lib/premium-check');
@@ -362,43 +373,96 @@ function ppErrorInfo(e) {
 }
 
 // Ladder chalaao: har attempt seedha w:profile:picture iq (Baileys ka 640 crop bypass).
-// attempts = [{label,width,height,img,preview?,allowBaileys?}]
+// attempts = [{label,width,height,img?,preview?,fullsize?,to?,target?,allowBaileys?,build?}]
+// build = async () => ({img,fullsize?,preview?}) LAZY: image sirf tab banti hai
+// jab attempt asal mein chale — pehla kamyaab ho to baqi ffmpeg kaam hota hi nahi.
 // preview buffer ho to doosra child picture type=preview bhi jata hai (chhota thumbnail).
 // attrs.to = 's.whatsapp.net' (Baileys S_WHATSAPP_NET, bina @); self par target attr nahi.
-// Full mode mein Baileys square fallback NAHI — sab reject hon to error, dabbi photo nahi.
-async function setOwnPP(sock, jid, attempts) {
-    let lastErr = null;
+// Har query 8s timeout (Baileys default ~60s tak latka sakta tha = "boht der").
+// FAKE SUCCESS NAHI: query ack kaafi nahi — profilePictureUrl before/after
+// compare hota hai, success SIRF photo asal mein badalne par. Ack milay magar
+// URL wahi purana ho to woh variant ignore hua samjho, agla variant chalao.
+// Full mode mein Baileys square fallback NAHI — sab fail hon to error, dabbi photo nahi.
+function ufppTimeout(promise, ms, label) {
+    return Promise.race([
+        Promise.resolve(promise),
+        new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' timed out')), ms))
+    ]);
+}
+async function fetchPPUrl(sock, jid, timeoutMs = 5000) {
+    if (!sock || typeof sock.profilePictureUrl !== 'function') return null;
+    try { return (await ufppTimeout(sock.profilePictureUrl(jid, 'image'), timeoutMs, 'pp-url')) || null; }
+    catch (_) { return null; }
+}
+async function setOwnPP(sock, jid, attempts, opts = {}) {
+    const queryTimeoutMs = opts.queryTimeoutMs || 8000;
+    const verifyDelays = opts.verifyDelays || [0, 700, 1400];
+    const before = await fetchPPUrl(sock, jid);
+    console.log('[UFPP] verify-before pp=' + (before ? 'present' : 'absent'));
+    // ack ke baad photo badli? thora propagation time de kar dobara dekho
+    const verifyChanged = async () => {
+        for (const d of verifyDelays) {
+            if (d) await sleep(d);
+            const after = await fetchPPUrl(sock, jid);
+            if (after && after !== before) return true;
+        }
+        return false;
+    };
+    let lastErr = null, lastAcked = null;
     for (let i = 0; i < attempts.length; i++) {
         const a = attempts[i];
-        const content = [{ tag: 'picture', attrs: { type: 'image' }, content: a.img }];
-        if (a.fullsize) content.push({ tag: 'picture', attrs: { type: 'fullsize' }, content: a.fullsize });
-        if (a.preview) content.push({ tag: 'picture', attrs: { type: 'preview' }, content: a.preview });
+        let built;
+        try { built = a.build ? { ...a, ...(await a.build()) } : a; }
+        catch (e) {
+            const info = ppErrorInfo(e); lastErr = e;
+            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} result=build-error category=${info.category} msg=${info.msg.slice(0, 120)}`);
+            continue;
+        }
+        const content = [{ tag: 'picture', attrs: { type: 'image' }, content: built.img }];
+        if (built.fullsize) content.push({ tag: 'picture', attrs: { type: 'fullsize' }, content: built.fullsize });
+        if (built.preview) content.push({ tag: 'picture', attrs: { type: 'preview' }, content: built.preview });
         const attrs = { to: a.to || 's.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' };
         if (a.target) attrs.target = jid;
+        const logBase = `[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${built.width || a.width}x${built.height || a.height} bytes=${built.img.length} fullsize=${built.fullsize ? built.fullsize.length : 0} preview=${built.preview ? built.preview.length : 0} to=${attrs.to} target=${a.target ? 1 : 0}`;
         try {
-            await sock.query({ tag: 'iq', attrs, content });
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} fullsize=${a.fullsize ? a.fullsize.length : 0} preview=${a.preview ? a.preview.length : 0} to=${attrs.to} target=${a.target ? 1 : 0} result=ok`);
-            return { ...a, attempt: i + 1 };
+            await ufppTimeout(sock.query({ tag: 'iq', attrs, content }), queryTimeoutMs, 'ufpp query');
         } catch (e) {
             const info = ppErrorInfo(e);
             lastErr = e;
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} fullsize=${a.fullsize ? a.fullsize.length : 0} preview=${a.preview ? a.preview.length : 0} to=${attrs.to} target=${a.target ? 1 : 0} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
+            console.log(`${logBase} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
             if (info.category === 'permission') break;   // size badalne se permission nahi milegi
+            continue;
         }
+        const changed = await verifyChanged();
+        console.log(`${logBase} result=ack verify=${changed ? 'changed' : 'unchanged'}`);
+        if (changed) return { ...built, attempt: i + 1, verified: true };
+        lastAcked = { ...built, attempt: i + 1 };
+        lastErr = new Error('photo change verify nahi hua');
+        lastErr.ufppUnverified = true;
     }
     // Baileys fallback SIRF explicit square modes ke liye (input pehle se square hai,
     // is liye us ka crop photo nahi dabata). Full mode yahan kabhi nahi aata.
     const sq = attempts.find(a => a.allowBaileys);
     if (sq && typeof sock.updateProfilePicture === 'function' && ppErrorInfo(lastErr).category !== 'permission') {
         try {
-            await sock.updateProfilePicture(jid, sq.img, { width: sq.width, height: sq.height });
-            console.log(`[UFPP] attempt=baileys label=${sq.label} size=${sq.width}x${sq.height} bytes=${sq.img.length} result=ok`);
-            return { ...sq, attempt: 'baileys' };
+            const built = sq.build ? { ...sq, ...(await sq.build()) } : sq;
+            await ufppTimeout(sock.updateProfilePicture(jid, built.img, { width: sq.width, height: sq.height }), queryTimeoutMs, 'ufpp baileys');
+            const changed = await verifyChanged();
+            console.log(`[UFPP] attempt=baileys label=${sq.label} size=${sq.width}x${sq.height} bytes=${built.img.length} result=ack verify=${changed ? 'changed' : 'unchanged'}`);
+            if (changed) return { ...built, attempt: 'baileys', verified: true };
+            lastAcked = { ...built, attempt: 'baileys' };
+            lastErr = new Error('photo change verify nahi hua');
+            lastErr.ufppUnverified = true;
         } catch (e) {
             const info = ppErrorInfo(e);
-            console.log(`[UFPP] attempt=baileys label=${sq.label} size=${sq.width}x${sq.height} bytes=${sq.img.length} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
+            console.log(`[UFPP] attempt=baileys label=${sq.label} size=${sq.width}x${sq.height} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
             lastErr = e;
         }
+    }
+    // Aakhri recheck: kisi ack ka asar dair se nazar aaya ho to wohi asal success hai
+    if (lastAcked && await verifyChanged()) {
+        console.log('[UFPP] verify-late changed label=' + lastAcked.label);
+        return { ...lastAcked, verified: true };
     }
     throw lastErr || new Error('not-acceptable');
 }
@@ -469,51 +533,66 @@ cmd({
     try {
         conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
         const me = String(target.user.id).split(':')[0].split('@')[0] + '@s.whatsapp.net';
+        // LAZY attempts: har attempt ki image sirf tab banti hai jab woh chale.
+        // Shared images (cover/full720/ladder sizes) memo — dobara ffmpeg nahi.
+        const memo = new Map();
+        const once = (k, fn) => { if (!memo.has(k)) memo.set(k, Promise.resolve().then(fn)); return memo.get(k); };
         let attempts;
         if (mode === 'circle' || mode === 'blur' || mode === 'white' || mode === 'black') {
             // square canvas option bhi 640 par (800 server reject kar sakta hai)
-            const img = await makeSquare(buf, mode === 'circle' ? 'blur' : mode, 640, mode === 'circle' ? 0.8 : 1);
-            attempts = [{ label: mode + '640', width: 640, height: 640, img, preview: await makeSquare(buf, mode === 'circle' ? 'blur' : mode, 96, mode === 'circle' ? 0.8 : 1).catch(() => null), allowBaileys: true }];
+            const sqMode = mode === 'circle' ? 'blur' : mode, sqScale = mode === 'circle' ? 0.8 : 1;
+            attempts = [{
+                label: mode + '640', width: 640, height: 640, allowBaileys: true,
+                build: async () => ({
+                    img: await once('sq640', () => makeSquare(buf, sqMode, 640, sqScale)),
+                    preview: await once('sq96', () => makeSquare(buf, sqMode, 96, sqScale)).catch(() => null)
+                })
+            }];
         } else {
             const src = await probeBuffer(buf);
             console.log('[UFPP] mode=' + mode + ' src=' + (src ? src.width + 'x' + src.height : 'unknown') + ' srcBytes=' + buf.length);
             attempts = [];
             if (src && src.width && src.height) {
-                // 1) Panoramic famous-bot mechanism: square image + fullsize poori photo
-                const cover = await makeCover(buf, 640).catch(() => null);
+                // 1) Panoramic famous-bot mechanism: square image + fullsize poori photo.
+                //    Sahi to='s.whatsapp.net' (bina @, bina target) SAB SE PEHLE —
+                //    malformed '@' wala variant ack de kar ignore ho sakta tha.
                 const pd720 = panoDims(src.width, src.height, 720);
                 const pd324 = panoDims(src.width, src.height, src.width > src.height ? 720 : 324);
-                if (cover && pd720) {
-                    const full720 = await makeSized(buf, pd720.width, pd720.height);
-                    attempts.push({ label: 'pano720', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null, to: '@s.whatsapp.net' });
-                    attempts.push({ label: 'pano720-target', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null, target: true });
-                    attempts.push({ label: 'pano720-plain', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null });
+                const cover = () => once('cover', () => makeCover(buf, 640));
+                const full720 = () => once('full720', () => makeSized(buf, pd720.width, pd720.height));
+                if (pd720) {
+                    const panoBuild = async () => ({ img: await cover(), fullsize: await full720(), preview: null });
+                    attempts.push({ label: 'pano720', width: pd720.width, height: pd720.height, build: panoBuild });
+                    attempts.push({ label: 'pano720-target', width: pd720.width, height: pd720.height, build: panoBuild, target: true });
+                    attempts.push({ label: 'pano720-at', width: pd720.width, height: pd720.height, build: panoBuild, to: '@s.whatsapp.net' });
                     if (pd324 && (pd324.width !== pd720.width || pd324.height !== pd720.height)) {
-                        const full324 = await makeSized(buf, pd324.width, pd324.height);
-                        attempts.push({ label: 'pano324', width: pd324.width, height: pd324.height, img: cover, fullsize: full324, preview: null, to: '@s.whatsapp.net' });
-                        attempts.push({ label: 'pano324-target', width: pd324.width, height: pd324.height, img: cover, fullsize: full324, preview: null, target: true });
+                        const pano324Build = async () => ({ img: await cover(), fullsize: await once('full324', () => makeSized(buf, pd324.width, pd324.height)), preview: null });
+                        attempts.push({ label: 'pano324', width: pd324.width, height: pd324.height, build: pano324Build });
+                        attempts.push({ label: 'pano324-target', width: pd324.width, height: pd324.height, build: pano324Build, target: true });
                     }
                 }
             }
             const dims = ladderDims(src && src.width, src && src.height);
             if (!dims.length) {
                 // size na parha jaye to ffmpeg se asal-aspect fit640 — square dabaa kar kabhi nahi
-                const fit = await makeFit(buf, 640);
-                attempts.push({ label: 'fit640-auto', width: fit.width, height: fit.height, img: fit.img, preview: null });
+                attempts.push({
+                    label: 'fit640-auto', width: 0, height: 0,
+                    build: async () => { const fit = await makeFit(buf, 640); return { img: fit.img, preview: null, width: fit.width, height: fit.height }; }
+                });
             }
-            const imgCache = new Map();
             for (const d of dims) {
-                const k = d.width + 'x' + d.height;
-                if (!imgCache.has(k)) imgCache.set(k, await makeSized(buf, d.width, d.height));
-                const img = imgCache.get(k);
-                let preview = null;
-                if (d.preview === 'small') {
-                    const pd = previewDims(d.width, d.height);
-                    const pk = 'p' + pd.width + 'x' + pd.height;
-                    if (!imgCache.has(pk)) imgCache.set(pk, await makeSized(buf, pd.width, pd.height));
-                    preview = imgCache.get(pk);
-                }
-                attempts.push({ ...d, img, preview });
+                attempts.push({
+                    ...d,
+                    build: async () => {
+                        const img = await once(d.width + 'x' + d.height, () => makeSized(buf, d.width, d.height));
+                        let preview = null;
+                        if (d.preview === 'small') {
+                            const pd = previewDims(d.width, d.height);
+                            preview = await once('p' + pd.width + 'x' + pd.height, () => makeSized(buf, pd.width, pd.height));
+                        }
+                        return { img, preview };
+                    }
+                });
             }
         }
         const done = await setOwnPP(target, me, attempts);
@@ -524,7 +603,8 @@ cmd({
     } catch (e) {
         await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
         const cat = ppErrorInfo(e).category;
-        const why = cat === 'size-reject' ? 'WhatsApp ne poori (bina crop) photo accept nahi ki, is liye dabaa kar square nahi lagayi. Chaho to ' + p + 'ufpp blur likh kar try karo.'
+        const why = e && e.ufppUnverified ? 'WhatsApp ne photo accept ki lekin profile par change nazar nahi aaya — dobara try karo.'
+            : cat === 'size-reject' ? 'WhatsApp ne poori (bina crop) photo accept nahi ki, is liye dabaa kar square nahi lagayi. Chaho to ' + p + 'ufpp blur likh kar try karo.'
             : cat === 'permission' ? 'WhatsApp ne permission nahi di — thori dair baad try karo.'
             : cat === 'network' ? 'Connection ka masla hai — dobara try karo.'
             : 'Dobara try karo, na ho to dusri photo lagao.';
@@ -532,4 +612,4 @@ cmd({
     }
 });
 
-module.exports = { makeSquare, makeFull, makeSized, makeFit, makeCover, ladderDims, previewDims, panoDims, setOwnPP, ppErrorInfo };
+module.exports = { makeSquare, makeFull, makeSized, makeFit, makeCover, ladderDims, previewDims, panoDims, setOwnPP, ppErrorInfo, fetchPPUrl, ufppTimeout };
