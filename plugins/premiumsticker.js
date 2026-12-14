@@ -101,8 +101,8 @@ cmd({
     const reply = ctx.reply;
     try {
         // Numbered pack: .premiumsticker 1..5, reply ki shart nahi.
-        // Har pack 60 ANIMATED stickers; WhatsApp ek pack mein max 30
-        // rakhta hai, is liye do pack cards (30+30) jate hain.
+        // Har pack 30 heavy ANIMATED stickers, sirf EK pack card
+        // (user spec 2026-12-14 19:41: do pack nahi, ek aana chahiye).
         const sel = parsePackNumber(ctx.q);
         if (sel.kind === 'pack') {
             if (!isPackCached(sel.n)) {
@@ -111,15 +111,13 @@ cmd({
             const built = await buildNumberedPack(sel.n);
             const trayPng = await toTrayPng(built.webps[0]);
             try {
-                for (let part = 0; part < built.parts.length; part++) {
-                    await sendStickerPack(conn, ctx.from, {
-                        webps: built.parts[part], trayPng,
-                        name: `${built.pack.name} (${part + 1}/2)`,
-                        publisher: BRANDED_PACK.publisher,
-                        emojis: [built.pack.emoji],
-                        description: `${built.pack.name} (${built.pack.theme}) 60 animated stickers — AhmadShahzad-MD`
-                    });
-                }
+                await sendStickerPack(conn, ctx.from, {
+                    webps: built.webps, trayPng,
+                    name: built.pack.name,
+                    publisher: BRANDED_PACK.publisher,
+                    emojis: [built.pack.emoji],
+                    description: `${built.pack.name} (${built.pack.theme}) 30 heavy animated stickers — AhmadShahzad-MD`
+                });
             } catch (e) {
                 console.error('[premiumsticker] pack fail, single sticker fallback:', e.message);
                 await conn.sendMessage(ctx.from, premiumContent(built.webps[0]), { quoted: mek });

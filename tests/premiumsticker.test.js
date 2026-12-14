@@ -276,16 +276,16 @@ test('numbered packs: parse, list, invalid', () => {
     assert.deepEqual(PACKS.map(p => p.kind), ['laugh', 'cry', 'love', 'fire', 'crown']);
     const list = packListText();
     for (let i = 1; i <= 5; i++) assert.match(list, new RegExp(`Premium Pack ${i}`));
-    assert.match(list, /60 animated/);
+    assert.match(list, /30 animated/);
     assert.match(list, /\.premiumsticker 1/);
 });
 
-test('animated packs v3: 12 scene templates/theme x 5 species = 60 distinct, motions >=6', () => {
+test('animated packs: ek card 30 distinct scene+species, motions >=6', () => {
     const { PACKS, SCENES, MOTIONS, stickerSpec, STICKERS_PER_PACK, FRAMES, FPS, CACHE_VERSION } = require('../lib/premiumpacks');
-    assert.equal(STICKERS_PER_PACK, 60);
+    assert.equal(STICKERS_PER_PACK, 30);
     assert.equal(FRAMES, 20);
     assert.equal(FPS, 14);
-    assert.equal(CACHE_VERSION, 'v4-branded');
+    assert.equal(CACHE_VERSION, 'v5-single');
     assert.ok(MOTIONS.length >= 6, 'motion types: ' + MOTIONS.join(','));
     for (const pack of PACKS) {
         const scenes = SCENES[pack.kind];
@@ -296,12 +296,12 @@ test('animated packs v3: 12 scene templates/theme x 5 species = 60 distinct, mot
         assert.ok(new Set(scenes.map(x => x[4])).size >= 7, pack.name + ' props distinct');
         const combos = new Set();
         const first12Scenes = new Set();
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 30; i++) {
             const sp = stickerSpec(pack, i);
             combos.add(sp.scene + '|' + sp.species);
             if (i < 12) first12Scenes.add(sp.scene);
         }
-        assert.equal(combos.size, 60, pack.name + ' scene+species distinct');
+        assert.equal(combos.size, 30, pack.name + ' scene+species distinct');
         assert.equal(first12Scenes.size, 12, pack.name + ' pehle 12 hi saare scenes');
     }
 });
@@ -330,7 +330,7 @@ test('v3 frames: border-breaking foreground, har scene ka frame distinct', () =>
     }
 });
 
-test('animated pack build: 60 distinct animated WebP, 512x512, limit ke andar, parts 30+30', async (t) => {
+test('animated pack build: 30 distinct animated WebP, 512x512, limit ke andar, ek card', async (t) => {
     const os = require('os');
     const crypto = require('crypto');
     const pp = require('../lib/premiumpacks');
@@ -343,10 +343,10 @@ test('animated pack build: 60 distinct animated WebP, 512x512, limit ke andar, p
             if (/ENOENT/.test(e.message)) return t.skip('ffmpeg nahi mila');
             throw e;
         }
-        assert.equal(built.webps.length, 60);
-        assert.deepEqual(built.parts.map(p => p.length), [30, 30]);
+        assert.equal(built.webps.length, 30);
+        assert.equal(built.parts, undefined, 'doosra card/parts nahi');
         const hashes = new Set(built.webps.map(w => crypto.createHash('sha256').update(w).digest('hex')));
-        assert.equal(hashes.size, 60, 'har sticker distinct');
+        assert.equal(hashes.size, 30, 'har sticker distinct');
         for (const w of built.webps) {
             assert.ok(pp.isAnimatedWebp(w), 'RIFF/WEBP + ANIM');
             assert.ok(w.includes(Buffer.from('ANMF')), 'ANMF frames');
@@ -360,7 +360,7 @@ test('animated pack build: 60 distinct animated WebP, 512x512, limit ke andar, p
         assert.equal(MAX_STICKERS, 30);
         const m = buildPackMessage({
             packId: 'x', name: 'N', publisher: 'P',
-            stickers: built.parts[0].map(data => ({ isAnimated: isAnimatedWebp(data), emojis: ['😂'] })),
+            stickers: built.webps.map(data => ({ isAnimated: isAnimatedWebp(data), emojis: ['😂'] })),
             zipLength: 10, fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32),
             mediaKey: Buffer.alloc(32), directPath: '/v/x'
         }).stickerPackMessage;
@@ -373,10 +373,11 @@ test('animated pack build: 60 distinct animated WebP, 512x512, limit ke andar, p
     }
 });
 
-test('plugin numbered pack path: 60 animated do cards mein, progress, no FIRST_PARTY', () => {
+test('plugin numbered pack path: sirf EK card, progress, no FIRST_PARTY', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'premiumsticker.js'), 'utf8');
     assert.match(src, /buildNumberedPack/);
-    assert.match(src, /built\.parts/);
+    assert.doesNotMatch(src, /built\.parts/);
+    assert.doesNotMatch(src, /\(1\/2\)|part \+ 1/);
     assert.match(src, /isPackCached/);
     assert.match(src, /BRANDED_PACK\.publisher/);
     assert.doesNotMatch(src, /FIRST_PARTY/);
