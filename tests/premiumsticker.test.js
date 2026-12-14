@@ -273,36 +273,77 @@ test('numbered packs: parse, list, invalid', () => {
     assert.equal(parsePackNumber('0').kind, 'invalid');
     assert.equal(parsePackNumber('abc').kind, 'invalid');
     assert.equal(PACKS.length, 5);
+    assert.deepEqual(PACKS.map(p => p.kind), ['laugh', 'cry', 'love', 'fire', 'crown']);
     const list = packListText();
     for (let i = 1; i <= 5; i++) assert.match(list, new RegExp(`Premium Pack ${i}`));
+    assert.match(list, /60 animated/);
     assert.match(list, /\.premiumsticker 1/);
 });
 
-test('numbered packs: har pack 4 distinct original stickers, PNG valid', () => {
-    const { PACKS, renderStickerPng } = require('../lib/premiumpacks');
-    const crypto = require('crypto');
-    const seen = new Set();
+test('animated packs: har pack 60 distinct design specs (species x rang x accessory)', () => {
+    const { PACKS, stickerSpec, STICKERS_PER_PACK } = require('../lib/premiumpacks');
+    assert.equal(STICKERS_PER_PACK, 60);
     for (const pack of PACKS) {
-        assert.equal(pack.shapes.length, 4);
-        for (let i = 0; i < 4; i++) {
-            const png = renderStickerPng(pack, pack.shapes[i], i);
-            assert.equal(png.toString('ascii', 1, 4), 'PNG');
-            assert.equal(png.readUInt32BE(16), 512);
-            assert.equal(png.readUInt32BE(20), 512);
-            const h = crypto.createHash('sha256').update(png).digest('hex');
-            assert.ok(!seen.has(h), 'sticker duplicate nahi hona chahiye');
-            seen.add(h);
+        const combos = new Set();
+        for (let i = 0; i < 60; i++) {
+            const sp = stickerSpec(pack, i);
+            combos.add(`${sp.species}|${sp.fur.fur.join(',')}|${sp.accessory}`);
         }
+        assert.equal(combos.size, 60, pack.name);
     }
-    assert.equal(seen.size, 20);
 });
 
-test('plugin numbered pack path: list, invalid, no FIRST_PARTY', () => {
+test('animated pack build: 60 distinct animated WebP, 512x512, limit ke andar, parts 30+30', async (t) => {
+    const os = require('os');
+    const crypto = require('crypto');
+    const pp = require('../lib/premiumpacks');
+    const prevDataDir = process.env.DATA_DIR;
+    process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ppack-test-'));
+    try {
+        let built;
+        try { built = await pp.buildNumberedPack(1); }
+        catch (e) {
+            if (/ENOENT/.test(e.message)) return t.skip('ffmpeg nahi mila');
+            throw e;
+        }
+        assert.equal(built.webps.length, 60);
+        assert.deepEqual(built.parts.map(p => p.length), [30, 30]);
+        const hashes = new Set(built.webps.map(w => crypto.createHash('sha256').update(w).digest('hex')));
+        assert.equal(hashes.size, 60, 'har sticker distinct');
+        for (const w of built.webps) {
+            assert.ok(pp.isAnimatedWebp(w), 'RIFF/WEBP + ANIM');
+            assert.ok(w.includes(Buffer.from('ANMF')), 'ANMF frames');
+            assert.ok(w.length < 500 * 1024, `animated limit 500KB, mila ${w.length}`);
+            assert.equal(w.toString('ascii', 12, 16), 'VP8X');
+            assert.equal(w.readUIntLE(24, 3) + 1, 512);
+            assert.equal(w.readUIntLE(27, 3) + 1, 512);
+        }
+        // pack proto mein har sticker isAnimated + premium
+        const { buildPackMessage, isAnimatedWebp, MAX_STICKERS } = require('../lib/stickerpack');
+        assert.equal(MAX_STICKERS, 30);
+        const m = buildPackMessage({
+            packId: 'x', name: 'N', publisher: 'P',
+            stickers: built.parts[0].map(data => ({ isAnimated: isAnimatedWebp(data), emojis: ['😂'] })),
+            zipLength: 10, fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32),
+            mediaKey: Buffer.alloc(32), directPath: '/v/x'
+        }).stickerPackMessage;
+        assert.equal(m.stickers.length, 30);
+        assert.ok(m.stickers.every(s => s.isAnimated === true && s.premium === 1));
+        // cache: doosri build foran (memory/disk)
+        assert.equal(pp.isPackCached(1), true);
+    } finally {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = prevDataDir;
+    }
+});
+
+test('plugin numbered pack path: 60 animated do cards mein, progress, no FIRST_PARTY', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'premiumsticker.js'), 'utf8');
     assert.match(src, /buildNumberedPack/);
-    assert.match(src, /packListText/);
+    assert.match(src, /built\.parts/);
+    assert.match(src, /isPackCached/);
     assert.match(src, /publisher: 'AhmadShahzad-MD'/);
     assert.doesNotMatch(src, /FIRST_PARTY/);
     const lib = fs.readFileSync(path.join(__dirname, '..', 'lib', 'premiumpacks.js'), 'utf8');
     assert.doesNotMatch(lib, /FIRST_PARTY/);
+    assert.doesNotMatch(lib, /\.was|isLottie/);
 });
