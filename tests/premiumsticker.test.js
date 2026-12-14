@@ -280,16 +280,53 @@ test('numbered packs: parse, list, invalid', () => {
     assert.match(list, /\.premiumsticker 1/);
 });
 
-test('animated packs: har pack 60 distinct design specs (species x rang x accessory)', () => {
-    const { PACKS, stickerSpec, STICKERS_PER_PACK } = require('../lib/premiumpacks');
+test('animated packs v3: 12 scene templates/theme x 5 species = 60 distinct, motions >=6', () => {
+    const { PACKS, SCENES, MOTIONS, stickerSpec, STICKERS_PER_PACK, FRAMES, FPS, CACHE_VERSION } = require('../lib/premiumpacks');
     assert.equal(STICKERS_PER_PACK, 60);
+    assert.equal(FRAMES, 18);
+    assert.equal(FPS, 14);
+    assert.equal(CACHE_VERSION, 'v3-variety');
+    assert.ok(MOTIONS.length >= 6, 'motion types: ' + MOTIONS.join(','));
     for (const pack of PACKS) {
+        const scenes = SCENES[pack.kind];
+        assert.ok(scenes.length >= 10, pack.name + ' templates ' + scenes.length);
+        assert.equal(new Set(scenes.map(x => x[0])).size, scenes.length, pack.name + ' scene naam distinct');
+        assert.ok(new Set(scenes.map(x => x[1])).size >= 6, pack.name + ' motions distinct');
+        assert.ok(new Set(scenes.map(x => x[2])).size >= 4, pack.name + ' poses distinct');
+        assert.ok(new Set(scenes.map(x => x[4])).size >= 7, pack.name + ' props distinct');
         const combos = new Set();
+        const first12Scenes = new Set();
         for (let i = 0; i < 60; i++) {
             const sp = stickerSpec(pack, i);
-            combos.add(`${sp.species}|${sp.fur.fur.join(',')}|${sp.accessory}`);
+            combos.add(sp.scene + '|' + sp.species);
+            if (i < 12) first12Scenes.add(sp.scene);
         }
-        assert.equal(combos.size, 60, pack.name);
+        assert.equal(combos.size, 60, pack.name + ' scene+species distinct');
+        assert.equal(first12Scenes.size, 12, pack.name + ' pehle 12 hi saare scenes');
+    }
+});
+
+test('v3 frames: border-breaking foreground, har scene ka frame distinct', () => {
+    const crypto = require('crypto');
+    const pp = require('../lib/premiumpacks');
+    for (const pack of pp.PACKS) {
+        const hashes = new Set();
+        for (let i = 0; i < 12; i++) {
+            const buf = pp.renderFrame(pp.stickerSpec(pack, i), 4);
+            hashes.add(crypto.createHash('sha256').update(buf).digest('hex'));
+            // kinaron par kuch na kuch ho (particles/props edge tak): chaaron kinare check
+            let edge = 0;
+            for (let x = 0; x < 512; x += 4) {
+                if (buf[(2 * 512 + x) * 4 + 3] > 40) edge++;
+                if (buf[(509 * 512 + x) * 4 + 3] > 40) edge++;
+            }
+            for (let y = 0; y < 512; y += 4) {
+                if (buf[(y * 512 + 2) * 4 + 3] > 40) edge++;
+                if (buf[(y * 512 + 509) * 4 + 3] > 40) edge++;
+            }
+            assert.ok(edge > 40, pack.name + ' scene ' + i + ' kinare khaali: ' + edge);
+        }
+        assert.equal(hashes.size, 12, pack.name + ' 12 scenes ke frames distinct');
     }
 });
 

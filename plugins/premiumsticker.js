@@ -168,4 +168,16 @@ cmd({
     }
 });
 
+// Background prewarm: redeploy ke baad packs pehle se ban jayein taake
+// user ko pehli dafa intezaar na karna pare. Test mein band, kill-switch
+// PREMIUM_PREWARM=0. Ek ek karke, bot ke kaam ke saath yield hota hai.
+if (process.env.PREMIUM_PREWARM !== '0' && !process.env.NODE_TEST_CONTEXT) {
+    const prewarmTimer = setTimeout(async () => {
+        for (const n of [1, 5, 2, 3, 4]) {
+            try { if (!isPackCached(n)) await buildNumberedPack(n); } catch (_) {}
+        }
+    }, 20000);
+    if (prewarmTimer.unref) prewarmTimer.unref();
+}
+
 module.exports = { premiumContent, toStickerWebp, toTrayPng };
