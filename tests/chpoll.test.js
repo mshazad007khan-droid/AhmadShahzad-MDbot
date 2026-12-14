@@ -1,4 +1,4 @@
-// tests/chpoll.test.js — .chpoll channel poll vote (fake sockets, no network)
+// tests/chpoll.test.js — .chvote (purana .chpoll) channel poll vote (fake sockets, no network)
 const assert = require('assert');
 const crypto = require('crypto');
 const { proto } = require('@whiskeysockets/baileys');
@@ -289,6 +289,63 @@ function fakeSock(id, posts, opts = {}) {
         assert.strictEqual(voter.extractArgoJid(null), null);
         const e = new Error('boom'); e.data = { preview: 'xx120363123456789012@newsletteryy' };
         assert.strictEqual(voter.extractArgoJid(e), '120363123456789012@newsletter');
+    });
+
+    await ok('v6 .chvote primary, .chpoll alias; .chvoteme primary, .chpollme alias (dono copies)', () => {
+        require('../plugins/chpoll');
+        require('../plugins2/chpoll');
+        const { findCommand } = require('../ahmadcore');
+        assert.strictEqual(findCommand('chvote').pattern, 'chvote');
+        assert.strictEqual(findCommand('chpoll'), findCommand('chvote'));
+        assert.strictEqual(findCommand('chvoteme').pattern, 'chvoteme');
+        assert.strictEqual(findCommand('chpollme'), findCommand('chvoteme'));
+        assert.ok(findCommand('chvote').alias.includes('chpoll'));
+        assert.ok(findCommand('chvoteme').alias.includes('chpollme'));
+    });
+
+    await ok('v6 option number 1-5 + letter A-E (chhota/bara), range se bahar galat', () => {
+        const opts = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Echo'];
+        for (let i = 1; i <= 5; i++) assert.strictEqual(voter.pickOption(String(i), opts), opts[i - 1]);
+        'ABCDE'.split('').forEach((L, i) => {
+            assert.strictEqual(voter.pickOption(L, opts), opts[i]);
+            assert.strictEqual(voter.pickOption(L.toLowerCase(), opts), opts[i]);
+        });
+        assert.strictEqual(voter.pickOption(' 2 ', opts), 'Beta');
+        assert.strictEqual(voter.pickOption('6', opts), null);
+        assert.strictEqual(voter.pickOption('0', opts), null);
+        assert.strictEqual(voter.pickOption('F', opts), null);
+        // valid index 5 se aage bhi chale agar poll mein utne options hon
+        const six = [...opts, 'Foxtrot'];
+        assert.strictEqual(voter.pickOption('6', six), 'Foxtrot');
+        assert.strictEqual(voter.pickOption('f', six), 'Foxtrot');
+        // number/letter token naam ke andar dhoondh kar match NAHI hota
+        assert.strictEqual(voter.pickOption('9', ['9 lives', 'No']), null);
+        assert.strictEqual(voter.pickOption('z', ['Zebra', 'No']), null);
+    });
+
+    await ok('v6 option poora naam / partial unambiguous; ambiguous par error, andaza nahi', () => {
+        const opts = ['Yes please', 'Yes sure', 'No way', 'Maybe later'];
+        assert.strictEqual(voter.pickOption('yes PLEASE', opts), 'Yes please');
+        assert.strictEqual(voter.pickOption('  No   Way ', opts), 'No way');
+        assert.strictEqual(voter.pickOption('maybe', opts), 'Maybe later'); // startsWith unique
+        assert.strictEqual(voter.pickOption('later', opts), 'Maybe later'); // contains unique
+        assert.strictEqual(voter.pickOption('way no', opts), 'No way'); // words unique
+        const amb = voter.parseOption('yes', opts);
+        assert.strictEqual(amb.ok, false);
+        assert.strictEqual(amb.reason, 'ambiguous');
+        assert.deepStrictEqual(amb.matches, ['Yes please', 'Yes sure']);
+        assert.strictEqual(voter.pickOption('yes', opts), null);
+        const bad = voter.parseOption('banana', opts);
+        assert.strictEqual(bad.ok, false);
+        assert.strictEqual(bad.reason, 'invalid');
+        assert.strictEqual(voter.pickOption('', opts), null);
+    });
+
+    await ok('v6 options fetch na hon to poora naam chale, number/letter nahi', () => {
+        assert.strictEqual(voter.pickOption('Yes', null), 'Yes');
+        assert.strictEqual(voter.pickOption('1', null), null);
+        assert.strictEqual(voter.pickOption('B', []), null);
+        assert.strictEqual(voter.parseOption('B', null).reason, 'options-unknown');
     });
 
     console.log(`\n${passed} pass`);
