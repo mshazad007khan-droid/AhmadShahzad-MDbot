@@ -245,19 +245,8 @@ cmd({
 // ===========================================================
 // 7. CHSTATFORWARD — Post ko group me forward
 // ===========================================================
-cmd({
-    pattern: 'chstatforward',
-    // .chforward alias sirf plugins2/channel-status.js mein hai (ek hi implementation load ho)
-    desc: 'Channel post ko group me forward karo',
-    category: 'tools',
-    react: '↗️',
-    use: '.chstatforward <group_jid> (channel post pe reply)',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const { isSessionUser } = require('../lib/premium-check');
-    if (!isSessionUser(ctx)) return ctx.reply('⛔ Ye command sirf bot se paired user / owner chala sakta hai.');
-    return require('../lib/chforward').run(conn, mek, ctx, (ctx.args || []).join(' '));
-});
+// .chstatforward/.chforward sirf plugins2/channel-status.js mein registered hai
+// (pehle 4 jagah tha, registry last-wins se wahi chalta tha — ab ek hi hai).
 
 // ===========================================================
 // 8. CHSTATREACT — Custom emoji reaction

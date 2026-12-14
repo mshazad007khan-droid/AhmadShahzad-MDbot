@@ -115,23 +115,56 @@ test('parseChannelList: role ghayab wala unknown, subscriber bahar', () => {
     assert.deepEqual([...unknown.keys()], ['444@newsletter']);
 });
 
-test('adminChannels: mex argo fallback role-verified — sirf pakka ADMIN andar', async () => {
-    global.__chJidCache = new Map([['somecode', '999@newsletter'], ['other', '888@newsletter'], ['third', '777@newsletter']]);
+test('adminChannels: mex argo mode — panel/own declared andar, cache/config bahar, role verify nahi', async () => {
+    const cfg = require('../config');
+    const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
+    const store = require('../lib/channels-store');
+    const origList = store.list;
+    store.list = async () => [{ code: 'panelcode', jid: '111@newsletter', name: 'Panel Ch' }];
+    global.__chJidCache = new Map([[forceCode, '999@newsletter'], ['somecode', '888@newsletter']]);
+    global.__ownChannelJids = new Set(['999@newsletter', '777@newsletter']); // 999=config-only, 777=own
     try {
-        const roles = { '999@newsletter': 'ADMIN', '888@newsletter': 'SUBSCRIBER' };
+        let metaCalls = 0;
         const conn = {
             user: { id: '923001234567@s.whatsapp.net' },
             generateMessageTag: () => 'tag1',
             query: async () => ({ content: [{ tag: 'result', attrs: { format: 'argo' }, content: Buffer.from([0x01, 0x02, 0x03]) }] }),
-            // config links (invite) par null; jid par role map (777 = maloom nahi)
-            newsletterMetadata: async (kind, jid) => (kind === 'jid' && roles[jid])
-                ? { id: jid, viewer_metadata: { role: roles[jid] } } : null,
+            newsletterMetadata: async () => { metaCalls++; throw new Error('server returned non-JSON result'); },
         };
         const m = await chf.adminChannels(conn);
-        assert.ok(m.has('999@newsletter'));      // asal admin channel andar
-        assert.ok(!m.has('888@newsletter'));     // subscriber bahar
-        assert.ok(!m.has('777@newsletter'));     // role maloom nahi -> fail-closed bahar
-    } finally { delete global.__chJidCache; }
+        assert.equal(m.argoMode, true);
+        assert.ok(m.has('111@newsletter'));       // panel-registered declared
+        assert.ok(m.has('777@newsletter'));       // own declared
+        assert.ok(!m.has('999@newsletter'));      // config FORCE, panel nahi -> bahar
+        assert.ok(!m.has('888@newsletter'));      // cache-only -> bahar
+        assert.equal(metaCalls, 0);               // argo mein role verify ki koshish hi nahi
+    } finally {
+        store.list = origList;
+        delete global.__chJidCache; delete global.__ownChannelJids;
+    }
+});
+
+test('adminChannels: config channel panel-registered bhi ho to argo mein andar', async () => {
+    const cfg = require('../config');
+    const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
+    const store = require('../lib/channels-store');
+    const origList = store.list;
+    store.list = async () => [{ code: forceCode, jid: '999@newsletter', name: 'Force+Panel' }];
+    global.__chJidCache = new Map([[forceCode, '999@newsletter']]);
+    global.__ownChannelJids = new Set(['999@newsletter']);
+    try {
+        const conn = {
+            user: { id: '923001234567@s.whatsapp.net' },
+            generateMessageTag: () => 'tag1',
+            query: async () => ({ content: [{ tag: 'result', attrs: { format: 'argo' }, content: Buffer.from([1]) }] }),
+            newsletterMetadata: async () => { throw new Error('non-JSON'); },
+        };
+        const m = await chf.adminChannels(conn);
+        assert.ok(m.has('999@newsletter'));
+    } finally {
+        store.list = origList;
+        delete global.__chJidCache; delete global.__ownChannelJids;
+    }
 });
 
 test('adminChannels: role-missing bounded verify — sirf pakka admin andar', async () => {
@@ -461,6 +494,7 @@ test('patch-baileys scratch: newsletter-media patch idempotent + media_id thread
             'newsletter-media-handle', 'newsletter-media-url-omit', 'newsletter-media-id']) {
             assert.ok(first.applied.includes(id), id + ' applied');
         }
+        assert.deepEqual(Object.values(first.newsletterMedia), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
         const snapshot = ['lib/Utils/messages.js', 'lib/Utils/messages-media.js', 'lib/Socket/messages-send.js']
             .map(rel => fs.readFileSync(path.join(scratch, rel), 'utf8'));
         const second = patcher.run({ root: scratch, quiet: true });
@@ -486,4 +520,77 @@ test('patch-baileys scratch: newsletter-media patch idempotent + media_id thread
         fs.rmSync(scratch, { recursive: true, force: true });
         delete globalThis.__ahmadNewsletterMediaHandles;
     }
+});
+
+test('resolveTarget: channel link cache-first, argo fail par poora JID mango', async () => {
+    global.__chJidCache = new Map([['abc123', '555@newsletter']]);
+    try {
+        const argoConn = { newsletterMetadata: async () => { throw new Error('server returned non-JSON result'); } };
+        assert.equal(await chf.resolveTarget(argoConn, 'https://whatsapp.com/channel/abc123', null), '555@newsletter');
+        await assert.rejects(
+            () => chf.resolveTarget(argoConn, 'https://whatsapp.com/channel/unknown9', null),
+            /poora @newsletter JID/);
+        // 18-digit jo own/cache mein channel hai: mex ke baghair confirm
+        global.__ownChannelJids = new Set(['120363012345678901@newsletter']);
+        assert.equal(await chf.resolveTarget(argoConn, '120363012345678901', null), '120363012345678901@newsletter');
+    } finally { delete global.__chJidCache; delete global.__ownChannelJids; }
+});
+
+test('sendToChannelChecked: after=before anchor + sent-id match verification', async () => {
+    const calls = [];
+    let sentDone = false;
+    const conn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        newsletterMetadata: async () => { throw new Error('non-JSON'); },
+        newsletterFetchMessages: async (jid, count, since, after) => {
+            calls.push(after);
+            const posts = sentDone
+                ? [{ tag: 'message', attrs: { server_id: '11', id: 'SENT1' } }]
+                : [{ tag: 'message', attrs: { server_id: '10', id: 'OLD1' } }];
+            return { tag: 'iq', content: [{ tag: 'message_updates', content: posts }] };
+        },
+        sendMessage: async () => { sentDone = true; return { key: { id: 'SENT1' }, status: 2 }; },
+    };
+    const r = await chf.sendToChannelChecked(conn, '111@newsletter', { text: 'hi' }, null, null);
+    assert.equal(r.verified, true);
+    assert.ok(calls.includes(10));   // after anchor = pehle wali last post
+});
+
+test('shortReason: 479 newsletter-media reject hai, rate-limit nahi', () => {
+    assert.match(chf.shortReason(new Error('ack 479')), /479/);
+    assert.doesNotMatch(chf.shortReason(new Error('ack 479')), /thodi dair/);
+    assert.match(chf.shortReason(new Error('rate limit')), /thodi dair/);
+});
+
+test('chstatforward sirf ek jagah registered hai (dedupe, chforward alias wahi)', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const root = path.join(__dirname, '..');
+    const hits = [];
+    for (const dir of ['plugins', 'plugins2', 'plugins3']) {
+        for (const f of fs.readdirSync(path.join(root, dir))) {
+            if (!f.endsWith('.js')) continue;
+            const src = fs.readFileSync(path.join(root, dir, f), 'utf8');
+            if (/pattern:\s*'chstatforward'/.test(src)) hits.push(dir + '/' + f);
+        }
+    }
+    assert.deepEqual(hits, ['plugins2/channel-status.js']);
+});
+
+test('patch-baileys marker: K chain missing scratch mein missing, lage hue mein ok', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const patcher = require('../scripts/patch-baileys');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-empty-'));
+    try {
+        fs.writeFileSync(path.join(scratch, 'package.json'),
+            JSON.stringify({ name: '@whiskeysockets/baileys', version: '7.0.0-rc14' }));
+        const r = patcher.run({ root: scratch, quiet: true });
+        assert.deepEqual(Object.values(r.newsletterMedia),
+            ['missing', 'missing', 'missing', 'missing', 'missing', 'missing']);
+        process.env.PATCH_STRICT_NEWSLETTER = '1';
+        try { assert.throws(() => patcher.run({ root: scratch, quiet: true }), /newsletter-media patch missing/); }
+        finally { delete process.env.PATCH_STRICT_NEWSLETTER; }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
 });

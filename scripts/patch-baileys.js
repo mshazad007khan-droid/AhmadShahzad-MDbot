@@ -566,6 +566,26 @@ function run(opts = {}) {
         try { fs.writeFileSync(file, cache[file]); }
         catch (e) { warn(`${path.basename(file)} likh nahi saka (${e.message}) — node_modules read-only hai?`); result.failed.push(path.basename(file)); }
     }
+    // [FWD] marker: channel media chain K1..K6 ek line mein — anchor
+    // miss chup-chaap skip hota tha aur channel media invisible (479)
+    // ho jati thi, pata hi nahi chalta tha konsa hissa nahi laga.
+    // K4 K1 par, K5 K2 par depend karta hai; missing matlab chain tuti.
+    const K_CHAIN = [['K1', 'newsletter-media-upload'], ['K2', 'newsletter-media-prepare'],
+        ['K3', 'newsletter-plaintext-mediatype'], ['K4', 'newsletter-media-handle'],
+        ['K5', 'newsletter-media-url-omit'], ['K6', 'newsletter-media-id']];
+    result.newsletterMedia = {};
+    for (const [k, id] of K_CHAIN) {
+        result.newsletterMedia[k] = process.env.BAILEYS_NEWSLETTER_MEDIA === '0' ? 'off'
+            : (result.applied.includes(id) || result.already.includes(id)) ? 'ok' : 'missing';
+    }
+    const kLine = '[FWD] newsletter-media patch: ' +
+        K_CHAIN.map(([k]) => k + '=' + result.newsletterMedia[k]).join(' ');
+    if (!opts.quiet) console.log(kLine);
+    const kMissing = K_CHAIN.filter(([k]) => result.newsletterMedia[k] === 'missing').map(([k]) => k);
+    if (kMissing.length) {
+        warn(`newsletter-media chain tuti hai (${kMissing.join(', ')} missing) — channel par media invisible/479 ho sakti hai`);
+        if (process.env.PATCH_STRICT_NEWSLETTER === '1') throw new Error('newsletter-media patch missing: ' + kMissing.join(', '));
+    }
     if (result.failed.length) {
         warn(`kuch fix nahi lage: ${result.failed.join(', ')}  (PATCH_STRICT=1 se build fail karwa sakte ho)`);
         if (STRICT) throw new Error('patch failed: ' + result.failed.join(', '));

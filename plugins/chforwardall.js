@@ -36,12 +36,12 @@ cmd({
     try { channels = await chf.adminChannels(conn); }
     catch (e) { return ctx.reply('❌ Channels ki list nahi mil saki (' + chf.shortReason(e) + '). Dobara try karo.'); }
     if (channels) channels.delete(ctx.from);
-    if (!channels || !channels.size) return ctx.reply('❌ Koi aisa channel nahi mila jahan bot Admin/Owner ho.');
+    if (!channels || !channels.size) return ctx.reply('❌ Koi aisa channel nahi mila jahan bot Admin/Owner ho.\n💡 Apna channel panel mein add karo, ya ek channel ke liye: *.chforward 120363...@newsletter* (poora JID)');
 
     // lib/chforward.run ke andar ki .chforward wali usage line kabhi aaye to naam badal do
     // (?!all) is liye ke ".chforwardall" dobara ".chforwardallall" na ban jaye.
     const wrapped = { ...ctx, reply: (t, o) => ctx.reply(String(t == null ? '' : t).replace(/\.chforward(?!all)/g, '.chforwardall'), o) };
     const modes = (ctx.args || []).map(a => String(a).toLowerCase()).filter(a => MODE_WORDS.has(a));
-    await ctx.reply(`📢 ${channels.size} channels mein bhej raha hoon jahan bot Admin/Owner hai…`);
+    await ctx.reply(`📢 ${channels.size} channels mein bhej raha hoon${channels.argoMode ? ' (panel/apne channels — har ek ki delivery check hogi)' : ' jahan bot Admin/Owner hai'}…`);
     return chf.run(conn, mek, wrapped, [...channels.keys(), ...modes].join(' '), { skipSource: true, kindLabel: 'channels', progress: true });
 });
