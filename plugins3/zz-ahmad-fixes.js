@@ -179,8 +179,14 @@ cmd({
 //    406 not-acceptable; square lazmi honay ka koi saboot nahi mila.
 //  • Hamari pichli ladder sirf EK picture child bhejti thi aur aakhir mein
 //    square STRETCH par girti thi — wahi distorted DP user ko mili.
-// Ab ladder sirf asal-aspect size hai, pehle classic fit720 image+preview,
-// phir fit720 akela, fit640/width640/long1080/fit480 image+preview.
+// v3 root cause (2026-12-15 audit): iq attrs.to '@s.whatsapp.net' tha —
+// Baileys rc14 S_WHATSAPP_NET = 's.whatsapp.net' (bina @) bhejta hai, aur
+// self ke liye target attr bhi nahi bhejta. Galat to = har raw attempt
+// reject (nonacceptable), ladder kitni bhi sahi ho. Saath preview child
+// full-size wahi jpeg tha (preview chhota thumbnail hota hai) aur
+// fit720/long1080/width640 whatsmeow 640x640 limit se bare thay (406).
+// Ab: to='s.whatsapp.net', fit640-first asal-aspect ladder, pehle
+// Baileys-shaped image-only, phir chhota preview (fit96) wala attempt.
 // Sab reject hon to imaandaar short Urdu error — dabaa kar square NAHI lagayegi.
 // Modes: (default) full/raw = ladder | circle/blur/white/black = square canvas (sirf option)
 // Har PAIRED bot user apni hi photo badal sakta hai.
@@ -230,26 +236,30 @@ function probeDims(file) {
     });
 }
 // Dimension ladder: SIRF asal aspect — stretch/crop/background kabhi nahi.
-// preview='same'  -> picture type=image + type=preview (dono wahi full-aspect jpeg, classic fullpp)
-// preview='none'  -> sirf image child (Flash-MD wali shakl)
-// 1) fit720+preview  classic doosre bots wala (scaleToFit 720)
-// 2) fit720          sirf image child
-// 3) fit640+preview  whatsmeow limit ke andar
-// 4) width640+preview portrait ke liye width 640, height scaled
-// 5) long1080+preview bari quality koshish
-// 6) fit480+preview  chhota size, agar server size par sakht ho
+// preview='none'  -> sirf image child (Baileys updateProfilePicture wali shakl)
+// preview='small' -> image + chhota preview child (fit96, asal aspect)
+// 1) fit640          whatsmeow limit (<=640x640) ke andar, image-only
+// 2) fit640+preview  wahi size, chhota preview saath
+// 3) fit720          classic fullpp size, image-only (640 reject ho to)
+// 4) fit480          chhota, image-only
+// 5) fit480+preview  chhota + preview
+// 6) fit320          sab se chhota aakhri koshish
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+function previewDims(width, height) {
+    const scale = 96 / Math.max(width, height);
+    return { width: even(width * scale), height: even(height * scale) };
+}
 function ladderDims(srcW, srcH) {
     if (!srcW || !srcH) return [];
     const long = Math.max(srcW, srcH);
     const scaled = (label, scale, preview) => ({ label, width: even(srcW * scale), height: even(srcH * scale), preview });
     const all = [
-        scaled('fit720+preview', 720 / long, 'same'),
+        scaled('fit640', 640 / long, 'none'),
+        scaled('fit640+preview', 640 / long, 'small'),
         scaled('fit720', 720 / long, 'none'),
-        scaled('fit640+preview', 640 / long, 'same'),
-        { label: 'width640+preview', width: 640, height: even(640 * srcH / srcW), preview: 'same' },
-        scaled('long1080+preview', 1080 / long, 'same'),
-        scaled('fit480+preview', 480 / long, 'same')
+        scaled('fit480', 480 / long, 'none'),
+        scaled('fit480+preview', 480 / long, 'small'),
+        scaled('fit320', 320 / long, 'none')
     ];
     const seen = new Set(), out = [];
     for (const d of all) {
@@ -269,6 +279,20 @@ async function makeSized(buffer, width, height) {
         fs.writeFileSync(inp, buffer);
         await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', `scale=${width}:${height}:flags=lanczos,format=yuvj420p`, '-frames:v', '1', '-q:v', '5', '-map_metadata', '-1', out]);
         return fs.readFileSync(out);
+    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
+}
+
+// dims na parhe jayen to ffmpeg khud asal-aspect fit640 bana de (stretch nahi)
+async function makeFit(buffer, maxSide = 640) {
+    const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+        const inp = path.join(dir, 'in'), out = path.join(dir, 'out.jpg');
+        fs.writeFileSync(inp, buffer);
+        await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', `scale=${maxSide}:${maxSide}:force_original_aspect_ratio=decrease:flags=lanczos,format=yuvj420p`, '-frames:v', '1', '-q:v', '5', '-map_metadata', '-1', out]);
+        const img = fs.readFileSync(out);
+        const dims = await probeDims(out);
+        return { img, width: dims ? dims.width : 0, height: dims ? dims.height : 0 };
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
 
@@ -303,7 +327,8 @@ function ppErrorInfo(e) {
 
 // Ladder chalaao: har attempt seedha w:profile:picture iq (Baileys ka 640 crop bypass).
 // attempts = [{label,width,height,img,preview?,allowBaileys?}]
-// preview buffer ho to doosra child picture type=preview bhi jata hai (classic fullpp).
+// preview buffer ho to doosra child picture type=preview bhi jata hai (chhota thumbnail).
+// attrs.to = 's.whatsapp.net' (Baileys S_WHATSAPP_NET, bina @); self par target attr nahi.
 // Full mode mein Baileys square fallback NAHI — sab reject hon to error, dabbi photo nahi.
 async function setOwnPP(sock, jid, attempts) {
     let lastErr = null;
@@ -312,7 +337,7 @@ async function setOwnPP(sock, jid, attempts) {
         const content = [{ tag: 'picture', attrs: { type: 'image' }, content: a.img }];
         if (a.preview) content.push({ tag: 'picture', attrs: { type: 'preview' }, content: a.preview });
         try {
-            await sock.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content });
+            await sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content });
             console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} preview=${a.preview ? a.preview.length : 0} result=ok`);
             return { ...a, attempt: i + 1 };
         } catch (e) {
@@ -409,22 +434,30 @@ cmd({
         if (mode === 'circle' || mode === 'blur' || mode === 'white' || mode === 'black') {
             // square canvas option bhi 640 par (800 server reject kar sakta hai)
             const img = await makeSquare(buf, mode === 'circle' ? 'blur' : mode, 640, mode === 'circle' ? 0.8 : 1);
-            attempts = [{ label: mode + '640', width: 640, height: 640, img, preview: img, allowBaileys: true }];
+            attempts = [{ label: mode + '640', width: 640, height: 640, img, preview: await makeSquare(buf, mode === 'circle' ? 'blur' : mode, 96, mode === 'circle' ? 0.8 : 1).catch(() => null), allowBaileys: true }];
         } else {
             const src = await probeBuffer(buf);
             console.log('[UFPP] mode=' + mode + ' src=' + (src ? src.width + 'x' + src.height : 'unknown') + ' srcBytes=' + buf.length);
             attempts = [];
             const dims = ladderDims(src && src.width, src && src.height);
             if (!dims.length) {
-                // size na parha jaye to asal photo jaisi hai waisi bhejo — square dabaa kar kabhi nahi
-                attempts.push({ label: 'rawOriginal+preview', width: 0, height: 0, img: buf, preview: buf });
+                // size na parha jaye to ffmpeg se asal-aspect fit640 — square dabaa kar kabhi nahi
+                const fit = await makeFit(buf, 640);
+                attempts.push({ label: 'fit640-auto', width: fit.width, height: fit.height, img: fit.img, preview: null });
             }
             const imgCache = new Map();
             for (const d of dims) {
                 const k = d.width + 'x' + d.height;
                 if (!imgCache.has(k)) imgCache.set(k, await makeSized(buf, d.width, d.height));
                 const img = imgCache.get(k);
-                attempts.push({ ...d, img, preview: d.preview === 'same' ? img : null });
+                let preview = null;
+                if (d.preview === 'small') {
+                    const pd = previewDims(d.width, d.height);
+                    const pk = 'p' + pd.width + 'x' + pd.height;
+                    if (!imgCache.has(pk)) imgCache.set(pk, await makeSized(buf, pd.width, pd.height));
+                    preview = imgCache.get(pk);
+                }
+                attempts.push({ ...d, img, preview });
             }
         }
         const done = await setOwnPP(target, me, attempts);
@@ -443,4 +476,4 @@ cmd({
     }
 });
 
-module.exports = { makeSquare, makeFull, makeSized, ladderDims, setOwnPP, ppErrorInfo };
+module.exports = { makeSquare, makeFull, makeSized, makeFit, ladderDims, previewDims, setOwnPP, ppErrorInfo };

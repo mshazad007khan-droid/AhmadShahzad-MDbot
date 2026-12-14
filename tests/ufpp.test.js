@@ -1,4 +1,4 @@
-// tests/ufpp.test.js — .ufpp full DP: asal aspect ladder, image+preview, NO square-stretch
+// tests/ufpp.test.js — .ufpp full DP v3: to='s.whatsapp.net', fit640-first asal aspect, chhota preview, NO square-stretch
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -19,33 +19,46 @@ function makeImage(w, h, color) {
 const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = { statusCode: 406 }; return e; };
 
 (async () => {
-    const { makeFull, makeSized, ladderDims, setOwnPP, ppErrorInfo } = require('../plugins3/zz-ahmad-fixes');
+    const { makeFull, makeSized, makeFit, ladderDims, previewDims, setOwnPP, ppErrorInfo } = require('../plugins3/zz-ahmad-fixes');
 
-    await ok('portrait ladder: fit720+preview pehle, koi stretch/square nahi', async () => {
+    await ok('portrait ladder: fit640 image-only pehle, koi stretch/square/oversize nahi', async () => {
         const l = ladderDims(720, 1280);
         assert.deepStrictEqual(l.map(d => d.label),
-            ['fit720+preview', 'fit720', 'fit640+preview', 'width640+preview', 'long1080+preview', 'fit480+preview']);
-        assert.strictEqual(l[0].width, 406); assert.strictEqual(l[0].height, 720);
-        assert.strictEqual(l[0].preview, 'same');
-        assert.strictEqual(l[1].preview, 'none');
+            ['fit640', 'fit640+preview', 'fit720', 'fit480', 'fit480+preview', 'fit320']);
+        assert.strictEqual(l[0].width, 360); assert.strictEqual(l[0].height, 640);
+        assert.strictEqual(l[0].preview, 'none');
+        assert.strictEqual(l[1].preview, 'small');
+        assert.ok(l[0].width <= 640 && l[0].height <= 640, 'pehla attempt 640 limit ke andar');
+        assert.ok(!l.some(d => Math.max(d.width, d.height) > 720), '1080/width640 oversize gaya');
         assert.ok(l.every(d => d.width !== d.height), 'non-square photo ka koi square size nahi');
         assert.ok(l.every(d => Math.abs(d.width / d.height - 720 / 1280) < 0.01), 'har size asal aspect');
         assert.ok(!l.some(d => d.stretch), 'stretch flag gaya');
     });
 
-    await ok('landscape ladder: width640 duplicate hat jata hai, aspect asal', async () => {
+    await ok('landscape ladder: fit640 pehle, aspect asal', async () => {
         const l = ladderDims(1280, 720);
         assert.deepStrictEqual(l.map(d => d.label),
-            ['fit720+preview', 'fit720', 'fit640+preview', 'long1080+preview', 'fit480+preview']);
-        assert.strictEqual(l[0].width, 720); assert.strictEqual(l[0].height, 406);
+            ['fit640', 'fit640+preview', 'fit720', 'fit480', 'fit480+preview', 'fit320']);
+        assert.strictEqual(l[0].width, 640); assert.strictEqual(l[0].height, 360);
         assert.ok(l.every(d => d.width !== d.height));
+    });
+
+    await ok('previewDims: chhota fit96 thumbnail, asal aspect', async () => {
+        assert.deepStrictEqual(previewDims(360, 640), { width: 54, height: 96 });
+        assert.deepStrictEqual(previewDims(640, 360), { width: 96, height: 54 });
+    });
+
+    await ok('makeFit: dims na hon tab bhi asal-aspect fit640 jpeg', async () => {
+        const r = await makeFit(makeImage(720, 1280, 'purple'), 640);
+        assert.strictEqual(r.width, 360); assert.strictEqual(r.height, 640);
+        assert.strictEqual(r.img[0], 0xff); assert.strictEqual(r.img[1], 0xd8);
     });
 
     await ok('square photo: square size asal aspect hai (stretch nahi)', async () => {
         const l = ladderDims(1000, 1000);
         assert.ok(l.length >= 2);
         assert.ok(l.every(d => d.width === d.height));
-        assert.strictEqual(l[0].width, 720);
+        assert.strictEqual(l[0].width, 640);
     });
 
     await ok('dims na milen to ladder khaali (square dabaa kar nahi)', async () => {
@@ -64,7 +77,7 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
         assert.strictEqual(width, 360); assert.strictEqual(height, 640);
     });
 
-    await ok('fake socket: pehla attempt image+preview dono children bhejta hai', async () => {
+    await ok('fake socket: pehla attempt Baileys-shaped image-only, to=s.whatsapp.net (bina @)', async () => {
         let node = null;
         const sock = {
             query: async (n) => { node = n; return {}; },
@@ -74,20 +87,23 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
         const attempts = [];
         for (const d of ladderDims(720, 1280)) {
             const img = await makeSized(buf, d.width, d.height);
-            attempts.push({ ...d, img, preview: d.preview === 'same' ? img : null });
+            let preview = null;
+            if (d.preview === 'small') { const pd = previewDims(d.width, d.height); preview = await makeSized(buf, pd.width, pd.height); }
+            attempts.push({ ...d, img, preview });
         }
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
-        assert.strictEqual(done.label, 'fit720+preview');
+        assert.strictEqual(done.label, 'fit640');
         assert.strictEqual(done.attempt, 1);
+        assert.strictEqual(node.attrs.to, 's.whatsapp.net', 'galat @ wala to har attempt reject karta tha');
+        assert.ok(!('target' in node.attrs), 'self par target attr nahi (Baileys shakl)');
         assert.strictEqual(node.attrs.xmlns, 'w:profile:picture');
         assert.strictEqual(node.attrs.type, 'set');
-        assert.strictEqual(node.content.length, 2);
+        assert.strictEqual(node.content.length, 1);
         assert.strictEqual(node.content[0].attrs.type, 'image');
-        assert.strictEqual(node.content[1].attrs.type, 'preview');
-        assert.strictEqual(node.content[0].content, node.content[1].content);
+        assert.ok(attempts[1].preview.length < attempts[1].img.length, 'preview full-size nahi, chhota thumbnail');
     });
 
-    await ok('fake socket: 406 par agla attempt, preview=none par sirf image child', async () => {
+    await ok('fake socket: 406 par agla attempt, doosra chhota preview ke saath', async () => {
         const shapes = [];
         let calls = 0;
         const sock = {
@@ -99,11 +115,11 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
             },
             updateProfilePicture: async () => { throw new Error('baileys nahi chalna chahiye tha'); }
         };
-        const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(50), preview: d.preview === 'same' ? Buffer.alloc(50) : null }));
+        const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(5000), preview: d.preview === 'small' ? Buffer.alloc(500) : null }));
         const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
         assert.strictEqual(calls, 3);
-        assert.strictEqual(done.label, 'fit640+preview');
-        assert.deepStrictEqual(shapes, ['image+preview', 'image', 'image+preview']);
+        assert.strictEqual(done.label, 'fit720');
+        assert.deepStrictEqual(shapes, ['image', 'image+preview', 'image']);
     });
 
     await ok('sab reject hon to error — Baileys square fallback full mode mein NAHI', async () => {
@@ -112,7 +128,7 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
             query: async () => { throw notAcceptable(); },
             updateProfilePicture: async () => { baileysCalled = true; return {}; }
         };
-        const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(50), preview: d.preview === 'same' ? Buffer.alloc(50) : null }));
+        const attempts = ladderDims(720, 1280).map(d => ({ ...d, img: Buffer.alloc(50), preview: d.preview === 'small' ? Buffer.alloc(50) : null }));
         await assert.rejects(() => setOwnPP(sock, '923001234567@s.whatsapp.net', attempts), /not-acceptable/);
         assert.strictEqual(baileysCalled, false, 'dabbi square photo kabhi nahi lagegi');
     });
@@ -153,6 +169,9 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
         assert.ok(!/1920/.test(code), 'code mein 1920 nahi');
         assert.ok(src.includes('dabaa kar square nahi lagayi'), 'imaandaar Urdu fallback');
         assert.ok(src.includes("attrs: { type: 'preview' }"), 'preview child jata hai');
+        assert.ok(code.includes("to: 's.whatsapp.net'"), 'sahi to (bina @)');
+        assert.ok(!code.includes("to: '@s.whatsapp.net'"), 'galat @ wala to gaya');
+        assert.ok(!/long1080|width640/.test(code), 'oversize attempts gaye');
     });
 
     console.log(`\n${passed} passed`);
