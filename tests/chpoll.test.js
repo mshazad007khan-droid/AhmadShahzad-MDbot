@@ -69,7 +69,7 @@ function fakeSock(id, posts, opts = {}) {
         const sock = fakeSock('923001@s.whatsapp.net', [pollNode(10, ['A', 'B']), pollNode(1673, ['Yes', 'No'])]);
         const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '1673');
         assert.deepStrictEqual(info.options, ['Yes', 'No']);
-        assert.strictEqual(sock.calls.fetch[0][1], 20); // v8 fast: pehla count 20
+        assert.strictEqual(sock.calls.fetch[0][1], 5); // v9: chforward-proven count=5 pehle
         assert.strictEqual(voter.pickOption('2', info.options), 'No');
         assert.strictEqual(voter.pickOption('b', info.options), 'No');
         assert.strictEqual(voter.pickOption('yes', info.options), 'Yes');
@@ -144,23 +144,25 @@ function fakeSock(id, posts, opts = {}) {
         voter._setCacheFileForTest(_tmpCache);
     });
 
-    await ok('fetch count ladder: 20 reject, 50 par poll mila', async () => {
-        const sock = fakeSock('923001@s.whatsapp.net', [pollNode(1673, ['Yes', 'No'])]);
-        const orig = sock.newsletterFetchMessages;
-        sock.newsletterFetchMessages = async (jid, count, since, after) => {
-            if (count === 20) throw new Error('bad-request');
-            return orig(jid, count, since, after);
+    await ok('v9 fetch: count=5 pehle, ek session reject to doosra parallel session poll de deta hai', async () => {
+        const bad = fakeSock('923001@s.whatsapp.net', []);
+        bad.newsletterFetchMessages = async (jid, count, since, after) => {
+            bad.calls.fetch.push([jid, count, since, after]);
+            throw new Error('bad-request');
         };
-        global.activeSockets = new Map();
-        const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '1673');
+        const good = fakeSock('923002@s.whatsapp.net', [pollNode(1673, ['Yes', 'No'])]);
+        global.activeSockets = new Map([['923001', bad], ['923002', good]]);
+        const info = await voter.fetchPollOptions(bad, '120363111@newsletter', '1673');
         assert.deepStrictEqual(info.options, ['Yes', 'No']);
+        assert.strictEqual(bad.calls.fetch[0][1], 5); // pehla attempt count=5
+        assert.strictEqual(good.calls.fetch[0][1], 5);
     });
 
-    await ok('purani poll batch se bahar: window anchor after=serverId-11 se mili', async () => {
+    await ok('purani poll batch se bahar: window anchor after=serverId-2 count=5 se mili', async () => {
         const sock = fakeSock('923001@s.whatsapp.net', []);
         sock.newsletterFetchMessages = async (jid, count, since, after) => {
             sock.calls.fetch.push([jid, count, since, after]);
-            return fetchResult(after === 89 ? [pollNode(100, ['X', 'Y'])] : [pollNode(500, ['A', 'B'])]);
+            return fetchResult(after === 98 ? [pollNode(100, ['X', 'Y'])] : [pollNode(500, ['A', 'B'])]);
         };
         global.activeSockets = new Map();
         const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '100');
@@ -437,7 +439,132 @@ function fakeSock(id, posts, opts = {}) {
         const info = await voter.fetchPollOptions(hang, '120363407571099651@newsletter', '122');
         assert.strictEqual(info, null);
         assert.ok(Date.now() - t0 < 3500, 'fetch budget se zyada ruka');
-        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 10000, FETCH_ONE_MS: 4000 });
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 12000, FETCH_ONE_MS: 7000 });
+    });
+
+
+    await ok('v9 timeout-then-success: hang session exact poll wale fast session ko nahi rokta', async () => {
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 4000, FETCH_ONE_MS: 2500 });
+        const hang = fakeSock('923001@s.whatsapp.net', []);
+        hang.newsletterFetchMessages = () => new Promise(() => {});
+        const good = fakeSock('923002@s.whatsapp.net', [pollNode(121, ['Yes', 'No'], { Yes: 3 })]);
+        global.activeSockets = new Map([['923001', hang], ['923002', good]]);
+        const t0 = Date.now();
+        // link /122, poll #121: fallback hai, phase baqi attempts ka
+        // intezaar karega magar hang per-attempt timeout (2.5s) par rukega
+        const info = await voter.fetchPollOptions(hang, '120363407571099651@newsletter', '122');
+        assert.strictEqual(info.serverId, 121);
+        assert.strictEqual(info.fallback, true);
+        assert.ok(Date.now() - t0 < 4000, 'hang session ne fetch budget kha liya');
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 12000, FETCH_ONE_MS: 7000 });
+    });
+
+    await ok('v9 exact poll hang ke bawajood foran: phase exact par khatam', async () => {
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 6000, FETCH_ONE_MS: 4000 });
+        const hang = fakeSock('923001@s.whatsapp.net', []);
+        hang.newsletterFetchMessages = () => new Promise(() => {});
+        const good = fakeSock('923002@s.whatsapp.net', [pollNode(122, ['Yes', 'No'])]);
+        global.activeSockets = new Map([['923001', hang], ['923002', good]]);
+        const t0 = Date.now();
+        const info = await voter.fetchPollOptions(hang, '120363407571099651@newsletter', '122');
+        assert.strictEqual(info.serverId, 122);
+        assert.ok(Date.now() - t0 < 2000, 'exact hit par phase foran khatam nahi hua');
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 12000, FETCH_ONE_MS: 7000 });
+    });
+
+    await ok('v9 proto variants: pollCreationMessage plain + V2, Uint8Array plaintext, hex tally', () => {
+        const mk = (field, sid) => {
+            const msg = proto.Message.create({ [field]: { name: 'Q?', options: [{ optionName: 'Yes' }, { optionName: 'No' }], selectableOptionsCount: 1 } });
+            return { tag: 'message', attrs: { server_id: String(sid) }, content: [
+                { tag: 'plaintext', attrs: {}, content: new Uint8Array(proto.Message.encode(msg).finish()) },
+                { tag: 'votes', attrs: {}, content: [
+                    { tag: 'vote', attrs: { count: '7' }, content: crypto.createHash('sha256').update('Yes').digest('hex') }
+                ] }
+            ] };
+        };
+        const { posts, stats } = voter.parseNewsletterPollsWithStats(
+            fetchResult([mk('pollCreationMessage', 121), mk('pollCreationMessageV2', 122)]));
+        assert.strictEqual(posts.length, 2);
+        assert.deepStrictEqual(posts[0].poll.options, ['Yes', 'No']);
+        assert.deepStrictEqual(posts[1].poll.options, ['Yes', 'No']);
+        assert.strictEqual(posts[0].tally[crypto.createHash('sha256').update('Yes').digest('hex')], 7);
+        assert.strictEqual(stats.plaintexts, 2);
+        assert.strictEqual(stats.decodeFails, 0);
+        // wrapper node ke andar plaintext bhi mile
+        const wrapped = { tag: 'message', attrs: { server_id: '130' }, content: [
+            { tag: 'wrapper', attrs: {}, content: [mk('pollCreationMessageV3', 130).content[0]] }
+        ] };
+        assert.deepStrictEqual(voter.parseNewsletterPolls(fetchResult([wrapped]))[0].poll.options, ['Yes', 'No']);
+    });
+
+    await ok('v9 stage=fetch log shape: har attempt count/posts/polls/shape/error ke saath', async () => {
+        const lines = [];
+        const origLog = console.log;
+        console.log = (...a) => lines.push(a.join(' '));
+        try {
+            const empty = fakeSock('923001@s.whatsapp.net', []);
+            global.activeSockets = new Map([['923001', empty]]);
+            const info = await voter.fetchPollOptions(empty, '120363111@newsletter', '122');
+            assert.strictEqual(info, null);
+        } finally { console.log = origLog; }
+        const fetchLines = lines.filter(l => l.includes('stage=fetch method=newsletterFetchMessages'));
+        assert.ok(fetchLines.length >= 3, 'har phase ka attempt log hona chahiye: ' + fetchLines.length);
+        for (const l of fetchLines)
+            assert.match(l, /\[CHPOLL\] stage=fetch method=newsletterFetchMessages session=923001 count=\d+ after=\S+ posts=\d+ polls=\d+ shape=\S+ plaintexts=\d+ decodeFails=\d+ ms=\d+ error=\S+/);
+        assert.ok(fetchLines.some(l => l.includes('count=5') && l.includes('posts=0') && l.includes('shape=iq>message_updates(0)')),
+            'khali jawab shape se pehchana jaye');
+        assert.ok(lines.some(l => l.includes('poll NAHI mili') && l.includes('attempts=')));
+    });
+
+    await ok('v9 khali fetch par follow-retry: follow ke baad poll, followed flag', async () => {
+        let followed = false, followCalls = 0;
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        sock.newsletterFetchMessages = async (jid, count, since, after) => {
+            sock.calls.fetch.push([jid, count, since, after]);
+            return fetchResult(followed ? [pollNode(121, ['Yes', 'No'], { Yes: 3 })] : []);
+        };
+        sock.newsletterFollow = async () => { followCalls++; followed = true; return {}; };
+        global.activeSockets = new Map([['923001', sock]]);
+        const info = await voter.fetchPollOptions(sock, '120363407571099651@newsletter', '122');
+        assert.strictEqual(followCalls, 1);
+        assert.strictEqual(info.serverId, 121);
+        assert.strictEqual(info.followed, true);
+        assert.strictEqual(voter.pickOption('1', info.options), 'Yes');
+        assert.strictEqual(voter.pickOption('yes', info.options), 'Yes');
+    });
+
+    await ok('v9 posts aayein magar poll na ho to follow NAHI (saboot nahi)', async () => {
+        let followCalls = 0;
+        const plain = { tag: 'message', attrs: { server_id: '122' }, content: [
+            { tag: 'plaintext', attrs: {}, content: Buffer.from(proto.Message.encode(
+                proto.Message.create({ conversation: 'hello' })).finish()) }
+        ] };
+        const sock = fakeSock('923001@s.whatsapp.net', [plain]);
+        sock.newsletterFollow = async () => { followCalls++; return {}; };
+        global.activeSockets = new Map([['923001', sock]]);
+        const info = await voter.fetchPollOptions(sock, '120363111@newsletter', '122');
+        assert.strictEqual(info, null);
+        assert.strictEqual(followCalls, 0);
+    });
+
+    await ok('v9 window: latest batch nayi posts, poll sid-1 window2 se mili', async () => {
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        sock.newsletterFetchMessages = async (jid, count, since, after) => {
+            sock.calls.fetch.push([jid, count, since, after]);
+            if (after === 120) return fetchResult([pollNode(121, ['Yes', 'No']), plainPost(122)]);
+            return fetchResult([plainPost(130), plainPost(131), plainPost(132), plainPost(133), plainPost(134)]);
+        };
+        function plainPost(sid) {
+            return { tag: 'message', attrs: { server_id: String(sid) }, content: [
+                { tag: 'plaintext', attrs: {}, content: Buffer.from(proto.Message.encode(
+                    proto.Message.create({ conversation: 'post ' + sid })).finish()) }
+            ] };
+        }
+        global.activeSockets = new Map([['923001', sock]]);
+        const info = await voter.fetchPollOptions(sock, '120363407571099651@newsletter', '122');
+        assert.strictEqual(info.serverId, 121);
+        assert.strictEqual(info.fallback, true);
+        assert.ok(sock.calls.fetch.some(c => c[1] === 5 && c[3] === 120), 'window2 anchor after=120 count=5 chala ho');
     });
 
     console.log(`\n${passed} pass`);

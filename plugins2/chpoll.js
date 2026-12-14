@@ -1,4 +1,4 @@
-// plugins/chpoll.js (v13 — .chvote; v13: jawab hamesha aayega —
+// plugins/chpoll.js (v14 — .chvote; v14: poll fetch count=5 parallel sessions + window anchors, follow-retry par user ko note; v13: jawab hamesha aayega —
 // immediate progress reply, har stage bounded, watchdog stage ke
 // saath short Urdu error; pehle prepare() ke baad pehla reply tha aur
 // resolve/fetch ladder minutes khamosh reh sakta tha, sirf react
@@ -55,6 +55,7 @@ async function prepare(conn, args, reply, onStage) {
         // v8: vote hamesha asal mili hui poll par — link /122 magar poll
         // #121 ho to server_id bhi #121 (warna sab vote 400 reject)
         if (info.fallback) await reply('ℹ️ Link wali post #' + resolved.serverId + ' par poll nahi, qareebi poll #' + info.serverId + ' par vote hoga.').catch(() => {});
+        if (info.followed) await reply('ℹ️ Poll parhne ke liye channel follow karna para — ab poll mil gaya hai.').catch(() => {});
         resolved.serverId = info.serverId;
     }
     if (!resolved.serverId) { await reply('❌ *Poll nahi mili.* Poll wali post ka poora link do (…/1673).'); return null; }
