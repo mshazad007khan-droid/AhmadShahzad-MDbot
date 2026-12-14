@@ -3,6 +3,9 @@ const assert = require('assert');
 const crypto = require('crypto');
 const { proto } = require('@whiskeysockets/baileys');
 const voter = require('../lib/pollvoter');
+voter._setPageFetcherForTest(async () => null); // tests mein asal network nahi
+const _tmpCache = require('path').join(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'chpoll-main-')), 'cache.json');
+voter._setCacheFileForTest(_tmpCache); // repo data/ mein test cache na likhe
 
 let passed = 0;
 const ok = (name, fn) => Promise.resolve().then(fn).then(() => { passed++; console.log('ok -', name); });
@@ -138,7 +141,7 @@ function fakeSock(id, posts, opts = {}) {
         assert.strictEqual(r.ok, true);
         assert.strictEqual(r.channelJid, '120363777@newsletter');
         assert.strictEqual(bad.calls.meta, 0);
-        voter._setCacheFileForTest(null);
+        voter._setCacheFileForTest(_tmpCache);
     });
 
     await ok('fetch count ladder: 50 reject, 20 par poll mila', async () => {
@@ -177,5 +180,116 @@ function fakeSock(id, posts, opts = {}) {
             { inviteCode: null, serverId: '1673', channelJid: '120363111@newsletter' });
     });
 
-    console.log(`\n${passed}/10 pass`);
+
+    await ok('v4 page fetch: cold fresh link, mex argo, page se JID resolve', async () => {
+        global.__chJidCache = new Map(); global.activeSockets = new Map();
+        delete global.__ownChannelJids;
+        voter._setPageFetcherForTest(async () => '<html><meta property="og:title" content="Fresh Channel | WhatsApp"><script>{"newsletter_id":"120363123456789012"}</script></html>');
+        const bad = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        const r = await voter.resolveChannelLink(bad, 'https://whatsapp.com/channel/FRESHCODE1/77');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363123456789012@newsletter');
+        assert.strictEqual(r.source, 'whatsapp-page');
+        assert.strictEqual(bad.calls.meta, 0); // page pehle, mex tak gaya hi nahi
+        voter._setPageFetcherForTest(async () => null);
+    });
+
+    await ok('v4 page naam -> proven registry unique name match', async () => {
+        const os = require('os'), path = require('path'), fs = require('fs');
+        const reg = require('../lib/chforward-registry');
+        reg._setPathForTest(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chreg-')), 'reg.json'));
+        reg.registerProven('120363555444333222@newsletter', 'My Poll Channel', 'proven', '923001');
+        global.__chJidCache = new Map(); global.activeSockets = new Map();
+        voter._setPageFetcherForTest(async () => '<meta property="og:title" content="My Poll Channel | WhatsApp">');
+        const bad = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        const r = await voter.resolveChannelLink(bad, 'https://whatsapp.com/channel/FRESHCODE2/9');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363555444333222@newsletter');
+        assert.strictEqual(r.source, 'page-name-match');
+        voter._setPageFetcherForTest(async () => null);
+        reg._setPathForTest(null);
+    });
+
+    await ok('v4 config channel elimination: own pool mein ek bacha to wahi', async () => {
+        const cfg = require('../config');
+        const code = (String(cfg.FORCE_CHANNEL_2).match(/channel\/([A-Za-z0-9_-]+)/) || [])[1];
+        global.__chJidCache = new Map(); global.activeSockets = new Map();
+        global.__ownChannelJids = new Set(['120363999888777666@newsletter']);
+        const bad = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        const r = await voter.resolveChannelLink(bad, 'https://whatsapp.com/channel/' + code + '/1673');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363999888777666@newsletter');
+        assert.strictEqual(r.source, 'config-elimination');
+        delete global.__ownChannelJids;
+    });
+
+    await ok('v4 ajnabi link par elimination andaza NAHI, fail par sources list', async () => {
+        global.__chJidCache = new Map();
+        global.__ownChannelJids = new Set(['120363999888777666@newsletter']);
+        const bad = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        global.activeSockets = new Map([['923001', bad]]);
+        const r = await voter.resolveChannelLink(bad, 'https://whatsapp.com/channel/STRANGER99/5');
+        assert.strictEqual(r.ok, false);
+        assert.strictEqual(r.reason, 'channel-not-found');
+        for (const src of ['cache', 'persistent-cache', 'panel', 'elimination', 'whatsapp-page', 'mex', 'subscribed-list'])
+            assert.ok(r.sources.includes(src), 'source missing: ' + src);
+        delete global.__ownChannelJids;
+    });
+
+    await ok('v4 subscribed list invite match (mex metadata fail, list JSON)', async () => {
+        global.__chJidCache = new Map(); delete global.__ownChannelJids;
+        const sock = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
+        sock.query = async () => ({ tag: 'iq', attrs: {}, content: [{ tag: 'result', attrs: { format: 'json' },
+            content: Buffer.from(JSON.stringify({ data: { xwa2_newsletter_subscribed: [
+                { id: '120363111222333444@newsletter', thread_metadata: { invite: 'SUBCODE1', name: { text: 'Sub Chan' } } }
+            ] } })) }] });
+        global.activeSockets = new Map([['923001', sock]]);
+        const r = await voter.resolveChannelLink(sock, 'https://whatsapp.com/channel/SUBCODE1/3');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363111222333444@newsletter');
+        assert.strictEqual(r.source, 'subscribed-list');
+    });
+
+    await ok('v4 parseChannelPage galat number ko JID nahi banata', () => {
+        assert.strictEqual(voter.parseChannelPage('<p>call 123456789012345678</p>').jid, null);
+        assert.strictEqual(voter.parseChannelPage('x 120363123456789012@newsletter y').jid, '120363123456789012@newsletter');
+    });
+
+    await ok('v5 mex argo payload se JID scan: fresh link bina panel/config resolve + cache yaad', async () => {
+        global.__chJidCache = new Map(); delete global.__ownChannelJids;
+        voter._setPageFetcherForTest(async () => null);
+        // patch-baileys mex-nonjson Boom shape: message + data.preview
+        // mein argo payload, JID plaintext (asal bot log wali shakl)
+        const payload = ' z120363407571099651@newsletter1793xyz';
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        sock.newsletterMetadata = async () => {
+            sock.calls.meta++;
+            const e = new Error('newsletter metadata: server returned non-JSON result: ' + payload);
+            e.data = { preview: payload };
+            throw e;
+        };
+        global.activeSockets = new Map([['923001', sock]]);
+        const r = await voter.resolveChannelLink(sock, 'https://whatsapp.com/channel/0029Vb8oQtn4Y9IqAIzVem0D/122');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363407571099651@newsletter');
+        assert.strictEqual(r.source, 'mex-argo-scan');
+        assert.strictEqual(r.serverId, '122');
+        // persistent cache mein yaad: cold memory par bhi, mex dobara nahi
+        global.__chJidCache = new Map();
+        const metaBefore = sock.calls.meta;
+        const r2 = await voter.resolveChannelLink(sock, 'https://whatsapp.com/channel/0029Vb8oQtn4Y9IqAIzVem0D/122');
+        assert.strictEqual(r2.ok, true);
+        assert.strictEqual(r2.channelJid, '120363407571099651@newsletter');
+        assert.strictEqual(sock.calls.meta, metaBefore);
+    });
+
+    await ok('v5 extractArgoJid galat shape ko JID nahi banata', () => {
+        assert.strictEqual(voter.extractArgoJid(new Error('non-JSON: abc123@newsletter')), null);
+        assert.strictEqual(voter.extractArgoJid(new Error('120363123@newsletter')), null); // 12 digit nahi
+        assert.strictEqual(voter.extractArgoJid(null), null);
+        const e = new Error('boom'); e.data = { preview: 'xx120363123456789012@newsletteryy' };
+        assert.strictEqual(voter.extractArgoJid(e), '120363123456789012@newsletter');
+    });
+
+    console.log(`\n${passed} pass`);
 })().catch(e => { console.error(e); process.exit(1); });

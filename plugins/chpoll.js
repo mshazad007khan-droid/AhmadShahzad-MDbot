@@ -29,7 +29,11 @@ async function prepare(conn, args, reply) {
     if (!/whatsapp\.com\/channel\//.test(link) && !/@newsletter/.test(link)) { await reply('❌ *Link galat hai.* Poll wali post ka link do (…/1673) ya channel JID.'); return null; }
 
     const resolved = await voter.resolveChannelLink(conn, link);
-    if (!resolved.ok) { await reply('❌ *Channel nahi mila.* Link check karo — channel bot ke panel/config mein ho to foran milta hai.'); return null; }
+    if (!resolved.ok) {
+        const tried = (resolved.sources && resolved.sources.length) ? resolved.sources.join(', ') : 'cache, panel, page, mex';
+        await reply('❌ *Channel nahi mila.*\n🔍 Try kiya: ' + tried + '\n💡 Channel ko panel mein add karo, ya JID se try karo: .chpoll 120363...@newsletter/1673 2');
+        return null;
+    }
     let info = null;
     try { info = await voter.fetchPollOptions(conn, resolved.channelJid, resolved.serverId); } catch (_) {}
     if (!resolved.serverId && info && info.serverId) resolved.serverId = info.serverId;
