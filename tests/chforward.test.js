@@ -4,6 +4,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+// Proven registry asal data file ko na chhue — temp file par rakho.
+const chRegistry = require('../lib/chforward-registry');
+chRegistry._setPathForTest(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chreg-')), 'chforward-channels.json'));
+chRegistry._resetForTest();
+
 const chf = require('../lib/chforward');
 const { adminGroups } = require('../plugins/gcforwardall');
 
@@ -115,7 +123,8 @@ test('parseChannelList: role ghayab wala unknown, subscriber bahar', () => {
     assert.deepEqual([...unknown.keys()], ['444@newsletter']);
 });
 
-test('adminChannels: mex argo mode — panel/own declared andar, cache/config bahar, role verify nahi', async () => {
+test('adminChannels: mex argo mode — panel/own/config declared andar, cache-only bahar, role verify nahi', async () => {
+    chRegistry._resetForTest();
     const cfg = require('../config');
     const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
     const store = require('../lib/channels-store');
@@ -133,11 +142,17 @@ test('adminChannels: mex argo mode — panel/own declared andar, cache/config ba
         };
         const m = await chf.adminChannels(conn);
         assert.equal(m.argoMode, true);
+        assert.equal(m.declaredMode, true);
         assert.ok(m.has('111@newsletter'));       // panel-registered declared
         assert.ok(m.has('777@newsletter'));       // own declared
-        assert.ok(!m.has('999@newsletter'));      // config FORCE, panel nahi -> bahar
+        // v17.5: config CHANNEL_LINK/FORCE user ka apna channel hota hai;
+        // pehle ye bahar tha aur panel khali ho to .chforwardall zero deta
+        // tha. Ab declared andar, send+delivery-verify faisla karega.
+        assert.ok(m.has('999@newsletter'));       // config declared
         assert.ok(!m.has('888@newsletter'));      // cache-only -> bahar
-        assert.equal(metaCalls, 0);               // argo mein role verify ki koshish hi nahi
+        // Role verify ki koshish nahi hoti; sirf cache-miss config link
+        // (FORCE_2) resolve ki ek bounded koshish hoti hai.
+        assert.ok(metaCalls <= 1);
     } finally {
         store.list = origList;
         delete global.__chJidCache; delete global.__ownChannelJids;
@@ -145,6 +160,7 @@ test('adminChannels: mex argo mode — panel/own declared andar, cache/config ba
 });
 
 test('adminChannels: config channel panel-registered bhi ho to argo mein andar', async () => {
+    chRegistry._resetForTest();
     const cfg = require('../config');
     const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
     const store = require('../lib/channels-store');
@@ -168,6 +184,7 @@ test('adminChannels: config channel panel-registered bhi ho to argo mein andar',
 });
 
 test('adminChannels: role-missing bounded verify — sirf pakka admin andar', async () => {
+    chRegistry._resetForTest();
     const roles = { '444@newsletter': 'ADMIN', '555@newsletter': 'SUBSCRIBER' };
     const conn = {
         user: { id: '923001234567@s.whatsapp.net' },
@@ -392,19 +409,24 @@ test('run: gaana reply single channel — verified post, summary 1/1', async () 
     assert.doesNotMatch(replies[replies.length - 1], /confirm nahi/);
 });
 
-test('.chforward alias sirf ek jagah registered hai (dedupe)', () => {
+test('.chforward/.chfwd/.chforwardall/.chfwdall har ek sirf ek jagah registered hai (dedupe)', () => {
     const fs = require('fs');
     const path = require('path');
     const root = path.join(__dirname, '..');
-    const hits = [];
+    const hits = { chforward: [], chfwd: [], chforwardall: [], chfwdall: [] };
     for (const dir of ['plugins', 'plugins2', 'plugins3']) {
         for (const f of fs.readdirSync(path.join(root, dir))) {
             if (!f.endsWith('.js')) continue;
             const src = fs.readFileSync(path.join(root, dir, f), 'utf8');
-            if (/alias:\s*\[\s*'chforward'\s*\]/.test(src)) hits.push(dir + '/' + f);
+            for (const name of Object.keys(hits)) {
+                if (new RegExp("(pattern|alias):[^\\]]*'" + name + "'").test(src)) hits[name].push(dir + '/' + f);
+            }
         }
     }
-    assert.deepEqual(hits, ['plugins2/channel-status.js']);
+    assert.deepEqual(hits.chforward, ['plugins2/channel-status.js']);
+    assert.deepEqual(hits.chfwd, ['plugins2/channel-status.js']);
+    assert.deepEqual(hits.chforwardall, ['plugins/chforwardall.js']);
+    assert.deepEqual(hits.chfwdall, ['plugins/chforwardall.js']);
 });
 
 test('patch-baileys scratch: newsletter-media patch idempotent + media_id threading', async () => {
@@ -593,4 +615,152 @@ test('patch-baileys marker: K chain missing scratch mein missing, lage hue mein 
         try { assert.throws(() => patcher.run({ root: scratch, quiet: true }), /newsletter-media patch missing/); }
         finally { delete process.env.PATCH_STRICT_NEWSLETTER; }
     } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('adminChannels: mex bilkul fail (argo bhi nahi) to bhi declared mode — config/panel andar', async () => {
+    chRegistry._resetForTest();
+    const cfg = require('../config');
+    const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
+    const store = require('../lib/channels-store');
+    const origList = store.list;
+    store.list = async () => [{ code: 'panelcode', jid: '111@newsletter', name: 'Panel Ch' }];
+    global.__chJidCache = new Map([[forceCode, '999@newsletter']]);
+    delete global.__ownChannelJids;
+    try {
+        const conn = {
+            user: { id: '923001234567@s.whatsapp.net' },
+            generateMessageTag: () => 'tag1',
+            query: async () => { throw new Error('Connection Closed'); },
+            newsletterMetadata: async () => { throw new Error('server returned non-JSON result'); },
+        };
+        const m = await chf.adminChannels(conn);
+        assert.equal(m.argoMode, false);
+        assert.equal(m.declaredMode, true);   // pehle ye JSON mode ban kar sab gira deta tha
+        assert.ok(m.has('111@newsletter'));
+        assert.ok(m.has('999@newsletter'));
+    } finally {
+        store.list = origList;
+        delete global.__chJidCache;
+    }
+});
+
+test('adminChannels: proven registry wala channel argo mein andar, 2 delivery-FAIL par config skip, panel kabhi skip nahi', async () => {
+    chRegistry._resetForTest();
+    const cfg = require('../config');
+    const forceCode = (String(cfg.FORCE_CHANNEL_1).match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i) || [])[1];
+    const store = require('../lib/channels-store');
+    const origList = store.list;
+    store.list = async () => [{ code: 'panelcode', jid: '111@newsletter', name: 'Panel Ch' }];
+    global.__chJidCache = new Map([[forceCode, '999@newsletter']]);
+    delete global.__ownChannelJids;
+    const conn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        generateMessageTag: () => 'tag1',
+        query: async () => ({ content: [{ tag: 'result', attrs: { format: 'argo' }, content: Buffer.from([1]) }] }),
+        newsletterMetadata: async () => { throw new Error('non-JSON'); },
+    };
+    try {
+        // Ek dafa .chforward kamyab = proven; panel/config mein na ho tab bhi andar.
+        chRegistry.registerProven('555@newsletter', 'Mera Ch', 'post-verified');
+        let m = await chf.adminChannels(conn);
+        assert.ok(m.has('555@newsletter'));
+        assert.ok(m.has('999@newsletter'));
+        // Config channel par 2 pakke delivery-FAIL = admin nahi, skip.
+        chRegistry.noteDeliveryFail('999@newsletter');
+        chRegistry.noteDeliveryFail('999@newsletter');
+        // Panel wala bhi 2 fail, magar user ne khud add kiya — skip nahi.
+        chRegistry.noteDeliveryFail('111@newsletter');
+        chRegistry.noteDeliveryFail('111@newsletter');
+        m = await chf.adminChannels(conn);
+        assert.ok(!m.has('999@newsletter'));
+        assert.ok(m.has('111@newsletter'));
+        assert.ok(m.has('555@newsletter'));
+        // Kamyab post fail count reset kar deti hai.
+        chRegistry.registerProven('999@newsletter', null, 'post-verified');
+        m = await chf.adminChannels(conn);
+        assert.ok(m.has('999@newsletter'));
+    } finally {
+        store.list = origList;
+        delete global.__chJidCache;
+        chRegistry._resetForTest();
+    }
+});
+
+test('sendToChannelChecked: verified post proven registry mein auto-register, pakka fail count hota hai', async () => {
+    chRegistry._resetForTest();
+    let latest = 10;
+    const okConn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        newsletterMetadata: async () => ({ viewer_metadata: { role: 'OWNER' } }),
+        newsletterFetchMessages: async () => [{ server_id: latest }],
+        sendMessage: async () => { latest = 11; return { key: { id: 'x1' } }; },
+    };
+    const r = await chf.sendToChannelChecked(okConn, '321@newsletter', { text: 'hi' }, null, null);
+    assert.equal(r.verified, true);
+    assert.ok(chRegistry.list('923001234567')['321@newsletter'].provenAt);
+    assert.equal(chRegistry.failCount('321@newsletter', '923001234567'), 0);
+
+    const failConn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        newsletterMetadata: async () => ({ viewer_metadata: { role: 'SUBSCRIBER' } }),
+        newsletterFetchMessages: async () => [{ server_id: 7 }],
+        sendMessage: async () => ({ key: { id: 'x2' } }),
+    };
+    await assert.rejects(
+        () => chf.sendToChannelChecked(failConn, '654@newsletter', { text: 'hi' }, null, null),
+        /Admin\/Owner nahi/);
+    assert.equal(chRegistry.failCount('654@newsletter', '923001234567'), 1);
+    chRegistry._resetForTest();
+});
+
+test('chforwardall plugin: explicit link target shamil, koi channel na mile to saaf Urdu guidance', async () => {
+    chRegistry._resetForTest();
+    require('../plugins/chforwardall');
+    const { findCommand } = require('../ahmadcore');
+    const handler = findCommand('chfwdall');
+    assert.ok(handler);
+    assert.equal(handler.pattern, 'chforwardall');
+    assert.equal(findCommand('chforwardall'), handler);
+
+    const store = require('../lib/channels-store');
+    const origList = store.list;
+    store.list = async () => [];
+    delete global.__chJidCache; delete global.__ownChannelJids;
+    const mek = { key: { remoteJid: '923001234567@s.whatsapp.net', id: 'cmd1' }, message: { extendedTextMessage: {
+        text: '.chforwardall', contextInfo: { stanzaId: 'q1', quotedMessage: { conversation: 'post hai' } } } } };
+    const baseConn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        generateMessageTag: () => 'tag1',
+        query: async () => ({ content: [{ tag: 'result', attrs: { format: 'argo' }, content: Buffer.from([1]) }] }),
+        newsletterMetadata: async () => { throw new Error('non-JSON'); },
+    };
+    try {
+        // Koi discovered channel nahi, explicit bhi nahi -> guidance, khamoshi nahi.
+        // (config links resolve nahi honge: cache khali + metadata argo fail)
+        const replies1 = [];
+        await handler.function(baseConn, mek, {}, {
+            from: '923001234567@s.whatsapp.net', args: [], isOwner: true,
+            reply: async (t) => replies1.push(t),
+        });
+        assert.match(replies1[replies1.length - 1], /\.chforward <channel link>/);
+        assert.match(replies1[replies1.length - 1], /panel/);
+
+        // Explicit JID diya to discovered khali honay par bhi wahan bhejta hai.
+        let latest = 3;
+        const sent = [];
+        const conn2 = { ...baseConn,
+            newsletterFetchMessages: async () => [{ server_id: latest }],
+            sendMessage: async (jid, content) => { sent.push([jid, content.text]); latest = 4; return { key: { id: 's1' } }; },
+        };
+        const replies2 = [];
+        await handler.function(conn2, mek, {}, {
+            from: '923001234567@s.whatsapp.net', args: ['321@newsletter'], isOwner: true,
+            reply: async (t) => replies2.push(t),
+        });
+        assert.deepEqual(sent, [['321@newsletter', 'post hai']]);
+        assert.match(replies2[replies2.length - 1], /1\/1 channels/);
+    } finally {
+        store.list = origList;
+        chRegistry._resetForTest();
+    }
 });

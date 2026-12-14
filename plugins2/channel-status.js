@@ -226,7 +226,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'chstatforward',
-    alias: ['chforward'],
+    alias: ['chforward', 'chfwd'],
     desc: 'Premium/Owner: Channel post ko group me forward',
     category: 'tools',
     react: '↗️',
