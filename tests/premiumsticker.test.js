@@ -283,9 +283,9 @@ test('numbered packs: parse, list, invalid', () => {
 test('animated packs v3: 12 scene templates/theme x 5 species = 60 distinct, motions >=6', () => {
     const { PACKS, SCENES, MOTIONS, stickerSpec, STICKERS_PER_PACK, FRAMES, FPS, CACHE_VERSION } = require('../lib/premiumpacks');
     assert.equal(STICKERS_PER_PACK, 60);
-    assert.equal(FRAMES, 18);
+    assert.equal(FRAMES, 20);
     assert.equal(FPS, 14);
-    assert.equal(CACHE_VERSION, 'v3-variety');
+    assert.equal(CACHE_VERSION, 'v4-branded');
     assert.ok(MOTIONS.length >= 6, 'motion types: ' + MOTIONS.join(','));
     for (const pack of PACKS) {
         const scenes = SCENES[pack.kind];
@@ -378,9 +378,70 @@ test('plugin numbered pack path: 60 animated do cards mein, progress, no FIRST_P
     assert.match(src, /buildNumberedPack/);
     assert.match(src, /built\.parts/);
     assert.match(src, /isPackCached/);
-    assert.match(src, /publisher: 'AhmadShahzad-MD'/);
+    assert.match(src, /BRANDED_PACK\.publisher/);
     assert.doesNotMatch(src, /FIRST_PARTY/);
     const lib = fs.readFileSync(path.join(__dirname, '..', 'lib', 'premiumpacks.js'), 'utf8');
     assert.doesNotMatch(lib, /FIRST_PARTY/);
     assert.doesNotMatch(lib, /\.was|isLottie/);
+});
+
+test('branded pack: ek card, naam AhmadShahzad-MD, publisher/description mein pair site link, 30 distinct heavy animated', async (t) => {
+    const os = require('os');
+    const crypto = require('crypto');
+    const pp = require('../lib/premiumpacks');
+    assert.equal(pp.BRANDED_PACK.name, 'AhmadShahzad-MD');
+    assert.equal(pp.BRANDED_PACK.publisher, 'https://ahmadshahzadmd.vercel.app');
+    assert.match(pp.BRANDED_PACK.description, /ahmadshahzadmd\.vercel\.app/);
+    assert.equal(pp.BRANDED_PACK.stickers, 30);
+    // 30 specs: paanchon themes, design combos distinct
+    const combos = new Set();
+    const kinds = new Set();
+    for (let i = 0; i < 30; i++) {
+        const sp = pp.brandedSpec(i);
+        combos.add(sp.pack.kind + '|' + sp.scene + '|' + sp.species);
+        kinds.add(sp.pack.kind);
+        assert.ok(sp.scale >= 1.16, 'heavy bara character scale ' + sp.scale);
+    }
+    assert.equal(combos.size, 30);
+    assert.equal(kinds.size, 5);
+    // plugin default path branded hai, list nahi
+    const src = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'premiumsticker.js'), 'utf8');
+    assert.match(src, /buildBrandedPack/);
+    assert.match(src, /name: BRANDED_PACK\.name/);
+    assert.doesNotMatch(src, /FIRST_PARTY/);
+    // pack proto branding fields
+    const { buildPackMessage } = require('../lib/stickerpack');
+    const m = buildPackMessage({
+        packId: 'x', name: pp.BRANDED_PACK.name, publisher: pp.BRANDED_PACK.publisher,
+        description: pp.BRANDED_PACK.description,
+        stickers: [{ isAnimated: true, emojis: ['👑'] }],
+        zipLength: 10, fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32),
+        mediaKey: Buffer.alloc(32), directPath: '/v/x'
+    }).stickerPackMessage;
+    assert.equal(m.name, 'AhmadShahzad-MD');
+    assert.equal(m.publisher, 'https://ahmadshahzadmd.vercel.app');
+    assert.match(m.packDescription, /ahmadshahzadmd\.vercel\.app/);
+    // asal build (ffmpeg ho to)
+    const prevDataDir = process.env.DATA_DIR;
+    process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ppack-branded-'));
+    try {
+        let built;
+        try { built = await pp.buildBrandedPack(); }
+        catch (e) {
+            if (/ENOENT/.test(e.message)) return t.skip('ffmpeg nahi mila');
+            throw e;
+        }
+        assert.equal(built.webps.length, 30);
+        const hashes = new Set(built.webps.map(w => crypto.createHash('sha256').update(w).digest('hex')));
+        assert.equal(hashes.size, 30, 'har sticker distinct');
+        for (const w of built.webps) {
+            assert.ok(pp.isAnimatedWebp(w));
+            assert.ok(w.length < 500 * 1024, `limit 500KB, mila ${w.length}`);
+            assert.equal(w.readUIntLE(24, 3) + 1, 512);
+            assert.equal(w.readUIntLE(27, 3) + 1, 512);
+        }
+        assert.equal(pp.isBrandedCached(), true);
+    } finally {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = prevDataDir;
+    }
 });

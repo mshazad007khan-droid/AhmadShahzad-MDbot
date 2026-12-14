@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const { tmpdir } = require('os');
 const { cmd } = require('../arslan');
 const { sendStickerPack } = require('../lib/stickerpack');
-const { packListText, buildNumberedPack, isPackCached, parsePackNumber } = require('../lib/premiumpacks');
+const { packListText, buildNumberedPack, isPackCached, parsePackNumber, BRANDED_PACK, buildBrandedPack, isBrandedCached, addBrandedExif } = require('../lib/premiumpacks');
 
 const MAX_INPUT = 20 * 1024 * 1024;
 
@@ -92,10 +92,10 @@ async function downloadOwn(m, kind) {
 cmd({
     pattern: 'premiumsticker',
     alias: ['psticker', 'premiumstiker'],
-    desc: 'Premium animated sticker pack 1-5 lo (har pack 60)',
+    desc: 'AhmadShahzad-MD premium animated sticker pack lo',
     category: 'image',
     react: '👑',
-    use: '.premiumsticker 1 (1 se 5 tak pack number, 60 animated stickers)',
+    use: '.premiumsticker (ek branded pack, 30 heavy animated stickers)',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const reply = ctx.reply;
@@ -115,7 +115,7 @@ cmd({
                     await sendStickerPack(conn, ctx.from, {
                         webps: built.parts[part], trayPng,
                         name: `${built.pack.name} (${part + 1}/2)`,
-                        publisher: 'AhmadShahzad-MD',
+                        publisher: BRANDED_PACK.publisher,
                         emojis: [built.pack.emoji],
                         description: `${built.pack.name} (${built.pack.theme}) 60 animated stickers — AhmadShahzad-MD`
                     });
@@ -128,7 +128,7 @@ cmd({
             return;
         }
         if (sel.kind === 'invalid') {
-            return reply('❌ Pack number 1 se 5 tak hai.\n\n' + packListText());
+            return reply('❌ Sirf `.premiumsticker` likho, pack aa jayega.\n\n' + packListText());
         }
         let buffer = null;
         let kind = null;
@@ -141,21 +141,42 @@ cmd({
             buffer = await downloadOwn(m, kind);
         }
         if (!buffer || !buffer.length) {
-            return reply(packListText());
+            // Default: sirf EK branded pack card — naam AhmadShahzad-MD,
+            // neeche publisher/description mein pair site ka link. Jo bhi
+            // sticker aage bheje, save karne par yahi naam+link dikhega.
+            if (!isBrandedCached()) {
+                await reply('⏳ Premium pack ban raha hai, pehli dafa thora time lagega...');
+            }
+            const built = await buildBrandedPack();
+            const trayPng = await toTrayPng(built.webps[0]);
+            try {
+                await sendStickerPack(conn, ctx.from, {
+                    webps: built.webps, trayPng,
+                    name: BRANDED_PACK.name,
+                    publisher: BRANDED_PACK.publisher,
+                    emojis: [BRANDED_PACK.emoji],
+                    description: BRANDED_PACK.description
+                });
+            } catch (e) {
+                console.error('[premiumsticker] branded pack fail, single sticker fallback:', e.message);
+                await conn.sendMessage(ctx.from, premiumContent(built.webps[0]), { quoted: mek });
+                return reply('👑 Pack nahi ban saka, premium animated sticker bhej diya hai.');
+            }
+            return;
         }
         if (buffer.length > MAX_INPUT) {
             return reply('❌ File bohat bari hai. Chhoti photo/video par try karo.');
         }
         // Pehle se webp sticker hai to dobara convert ki zaroorat nahi
         const isWebp = buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
-        const webp = isWebp ? buffer : await toStickerWebp(buffer, kind);
+        const webp = await addBrandedExif(isWebp ? buffer : await toStickerWebp(buffer, kind));
         try {
             const trayPng = await toTrayPng(webp);
             await sendStickerPack(conn, ctx.from, {
                 webps: [webp], trayPng,
-                name: 'AhmadShahzad-MD Premium',
-                publisher: 'AhmadShahzad',
-                description: 'Premium sticker pack — AhmadShahzad-MD'
+                name: BRANDED_PACK.name,
+                publisher: BRANDED_PACK.publisher,
+                description: BRANDED_PACK.description
             });
         } catch (e) {
             console.error('[premiumsticker] pack fail, single sticker fallback:', e.message);
@@ -173,9 +194,7 @@ cmd({
 // PREMIUM_PREWARM=0. Ek ek karke, bot ke kaam ke saath yield hota hai.
 if (process.env.PREMIUM_PREWARM !== '0' && !process.env.NODE_TEST_CONTEXT) {
     const prewarmTimer = setTimeout(async () => {
-        for (const n of [1, 5, 2, 3, 4]) {
-            try { if (!isPackCached(n)) await buildNumberedPack(n); } catch (_) {}
-        }
+        try { if (!isBrandedCached()) await buildBrandedPack(); } catch (_) {}
     }, 20000);
     if (prewarmTimer.unref) prewarmTimer.unref();
 }
