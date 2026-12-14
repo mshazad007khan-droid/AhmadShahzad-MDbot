@@ -492,6 +492,38 @@ const GROUPS = [
         ],
         doneIf: s => /ahmad-patch:sticker-premium/.test(s),
         skip: () => process.env.BAILEYS_STICKER_PREMIUM === '0'
+    },
+    {
+        id: 'sticker-pack-premium', file: 'WAProto/index.js', legacy: false,
+        // .premiumsticker pack: StickerPackMessage ke nested Sticker mein
+        // premium field (7, int32) upstream proto mein hai magar stock
+        // rc14 mein nahi (aakhri field 6 mimetype). Bina is ke pack ki har
+        // sticker entry ka premium:1 encode mein gir jata hai.
+        // Band karna ho: BAILEYS_STICKER_PACK_PREMIUM=0
+        edits: [
+            [
+                '                Sticker.prototype.mimetype = null;',
+                '                Sticker.prototype.mimetype = null;\n                Sticker.prototype.premium = null; /* ahmad-patch:sticker-pack-premium */'
+            ],
+            [
+                '                    if (m.isLottie != null && Object.hasOwnProperty.call(m, "isLottie"))\n                        w.uint32(40).bool(m.isLottie);\n                    if (m.mimetype != null && Object.hasOwnProperty.call(m, "mimetype"))\n                        w.uint32(50).string(m.mimetype);',
+                '                    if (m.isLottie != null && Object.hasOwnProperty.call(m, "isLottie"))\n                        w.uint32(40).bool(m.isLottie);\n                    if (m.mimetype != null && Object.hasOwnProperty.call(m, "mimetype"))\n                        w.uint32(50).string(m.mimetype);\n                    if (m.premium != null && Object.hasOwnProperty.call(m, "premium"))\n                        w.uint32(56).int32(m.premium);'
+            ],
+            [
+                '                        case 5: {\n                                m.isLottie = r.bool();\n                                break;\n                            }\n                        case 6: {\n                                m.mimetype = r.string();\n                                break;\n                            }',
+                '                        case 5: {\n                                m.isLottie = r.bool();\n                                break;\n                            }\n                        case 6: {\n                                m.mimetype = r.string();\n                                break;\n                            }\n                        case 7: {\n                                m.premium = r.int32();\n                                break;\n                            }'
+            ],
+            [
+                '                    if (d.isLottie != null) {\n                        m.isLottie = Boolean(d.isLottie);\n                    }\n                    if (d.mimetype != null) {\n                        m.mimetype = String(d.mimetype);\n                    }',
+                '                    if (d.isLottie != null) {\n                        m.isLottie = Boolean(d.isLottie);\n                    }\n                    if (d.mimetype != null) {\n                        m.mimetype = String(d.mimetype);\n                    }\n                    if (d.premium != null) {\n                        m.premium = d.premium | 0;\n                    }'
+            ],
+            [
+                '                    if (m.isLottie != null && m.hasOwnProperty("isLottie")) {\n                        d.isLottie = m.isLottie;\n                        if (o.oneofs)\n                            d._isLottie = "isLottie";\n                    }\n                    if (m.mimetype != null && m.hasOwnProperty("mimetype")) {\n                        d.mimetype = m.mimetype;\n                        if (o.oneofs)\n                            d._mimetype = "mimetype";\n                    }',
+                '                    if (m.isLottie != null && m.hasOwnProperty("isLottie")) {\n                        d.isLottie = m.isLottie;\n                        if (o.oneofs)\n                            d._isLottie = "isLottie";\n                    }\n                    if (m.mimetype != null && m.hasOwnProperty("mimetype")) {\n                        d.mimetype = m.mimetype;\n                        if (o.oneofs)\n                            d._mimetype = "mimetype";\n                    }\n                    if (m.premium != null && m.hasOwnProperty("premium")) {\n                        d.premium = m.premium;\n                        if (o.oneofs)\n                            d._premium = "premium";\n                    }'
+            ]
+        ],
+        doneIf: s => /ahmad-patch:sticker-pack-premium/.test(s) || /Sticker\.prototype\.premium/.test(s),
+        skip: () => process.env.BAILEYS_STICKER_PACK_PREMIUM === '0'
     }
 ];
 

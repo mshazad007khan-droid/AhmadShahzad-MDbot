@@ -1,15 +1,18 @@
 // plugins/premiumsticker.js — .premiumsticker: apni photo/sticker ko
-// premium-flag wala sticker bana kar bhejo.
-// WhatsApp ke naye StickerMessage mein `premium` field (24, int32) hai jo
-// stock Baileys rc14 ke proto mein nahi — scripts/patch-baileys.js ka
-// 'sticker-premium' group wo field jod deta hai. Ye Meta ka paid pack
-// nahi hai aur na hi us ke assets hain: sticker user ki apni media se
-// banta hai, sirf premium flag lagta hai (jaise doosre bots karte hain).
+// premium sticker PACK bana kar bhejo (pack card, cover, name, publisher,
+// tap karke Add to library — yahi asal dikhne wala effect hai; single
+// sticker par premium flag client mein dikhta hi nahi tha).
+// Pack lib/stickerpack.js banata hai, origin USER_CREATED, har sticker
+// entry par premium:1. Pack fail ho jaye to purana single premium-flag
+// sticker (StickerMessage premium field 24, patch-baileys 'sticker-premium')
+// fallback hai. Ye Meta ka paid pack nahi hai aur na hi us ke assets
+// hain: sticker user ki apni media se banta hai.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { tmpdir } = require('os');
 const { cmd } = require('../arslan');
+const { sendStickerPack } = require('../lib/stickerpack');
 
 const MAX_INPUT = 20 * 1024 * 1024;
 
@@ -44,6 +47,29 @@ async function toStickerWebp(buffer, kind) {
         });
         return fs.readFileSync(outPath);
     } finally {
+        try { fs.unlinkSync(inPath); } catch (_) {}
+        try { fs.unlinkSync(outPath); } catch (_) {}
+    }
+}
+
+// Tray icon: 96x96 PNG (pack cover). Fail ho to null — pack bina cover bhi jata hai.
+async function toTrayPng(webpBuffer) {
+    const ffmpegPath = require('@ffmpeg-installer/ffmpeg').path;
+    const ffmpeg = require('fluent-ffmpeg');
+    ffmpeg.setFfmpegPath(ffmpegPath);
+    const id = crypto.randomBytes(6).toString('hex');
+    const inPath = path.join(tmpdir(), `psticker-tray-${id}.webp`);
+    const outPath = path.join(tmpdir(), `psticker-tray-${id}.png`);
+    fs.writeFileSync(inPath, webpBuffer);
+    try {
+        await new Promise((resolve, reject) => {
+            ffmpeg(inPath).on('error', reject).on('end', () => resolve(true))
+                .addOutputOptions(['-frames:v', '1', '-vf', 'scale=96:96:force_original_aspect_ratio=decrease,pad=96:96:-1:-1:color=white@0.0'])
+                .toFormat('png').save(outPath);
+        });
+        return fs.readFileSync(outPath);
+    } catch (_) { return null; }
+    finally {
         try { fs.unlinkSync(inPath); } catch (_) {}
         try { fs.unlinkSync(outPath); } catch (_) {}
     }
@@ -92,11 +118,23 @@ cmd({
         // Pehle se webp sticker hai to dobara convert ki zaroorat nahi
         const isWebp = buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
         const webp = isWebp ? buffer : await toStickerWebp(buffer, kind);
-        await conn.sendMessage(ctx.from, premiumContent(webp), { quoted: mek });
+        try {
+            const trayPng = await toTrayPng(webp);
+            await sendStickerPack(conn, ctx.from, {
+                webps: [webp], trayPng,
+                name: 'AhmadShahzad-MD Premium',
+                publisher: 'AhmadShahzad',
+                description: 'Premium sticker pack — AhmadShahzad-MD'
+            });
+        } catch (e) {
+            console.error('[premiumsticker] pack fail, single sticker fallback:', e.message);
+            await conn.sendMessage(ctx.from, premiumContent(webp), { quoted: mek });
+            return reply('👑 Pack nahi ban saka, premium sticker bhej diya hai.');
+        }
     } catch (e) {
         console.error('[premiumsticker] error:', e.message);
         return reply('❌ Premium sticker nahi ban saka. Doosri photo/sticker par try karo.');
     }
 });
 
-module.exports = { premiumContent, toStickerWebp };
+module.exports = { premiumContent, toStickerWebp, toTrayPng };
