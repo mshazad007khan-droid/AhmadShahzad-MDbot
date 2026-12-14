@@ -247,7 +247,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'chstatforward',
-    alias: ['chforward'],
+    // .chforward alias sirf plugins2/channel-status.js mein hai (ek hi implementation load ho)
     desc: 'Channel post ko group me forward karo',
     category: 'tools',
     react: '↗️',

@@ -19,6 +19,8 @@
 //                                            Ab /newsletter/newsletter-* paths, image/video par server_thumb_gen=1,
 //                                            thumbnailDirectPath/Sha256 proto mein, plaintext par mediatype.
 //                                            Document upstream/WA-Web ke mutabiq /mms/document hi rehta hai.
+//                                            K4-K6 upstream #2992 wala hissa: upload handle stanza ke media_id
+//                                            attr mein, aur newsletter proto mein url field omit (sirf directPath).
 //                                            Band karna ho: env BAILEYS_NEWSLETTER_MEDIA=0 (patch + runtime dono)
 //
 // v18 changes: (1) ab Dockerfile ke ilawa `npm install` (postinstall) aur har bot start (index.js) par bhi chalti hai, taake panel/Heroku/VPS
@@ -401,6 +403,65 @@ const GROUPS = [
         skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
     },
     {
+        id: 'newsletter-media-handle', file: 'lib/Utils/messages-media.js', legacy: false,
+        // K4 (upstream #2992): upload jawab ka handle aage bhejo — yahi
+        // handle message stanza ka media_id banta hai (K6). Bina is ke
+        // server media ko post se jod nahi pata, post khali/grey aati hai.
+        edits: [[
+            "                        ...(result.thumbnail_info?.thumbnail_direct_path ? { thumbnailDirectPath: result.thumbnail_info.thumbnail_direct_path, thumbnailSha256: result.thumbnail_info.thumbnail_sha256 } : {}) /* ahmad-patch:newsletter-media-upload */",
+            "                        ...(result.thumbnail_info?.thumbnail_direct_path ? { thumbnailDirectPath: result.thumbnail_info.thumbnail_direct_path, thumbnailSha256: result.thumbnail_info.thumbnail_sha256 } : {}),\n" +
+            "                        handle: result.handle /* ahmad-patch:newsletter-media-handle */"
+        ]],
+        doneIf: s => /ahmad-patch:newsletter-media-handle/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
+    },
+    {
+        id: 'newsletter-media-url-omit', file: 'lib/Utils/messages.js', legacy: false,
+        // K5 (upstream #2992/#2434): newsletter proto mein url field OMIT
+        // karo (WA Web sirf directPath bhejta hai; url rehne par client
+        // galat jagah se download try karta hai aur media dikhti nahi).
+        // Saath handle ko messageId ke naam registry mein rakho taake
+        // relay (K6) usay stanza media_id mein laga sake — proto object
+        // par extra field WAProto.Message.create gira deta hai.
+        edits: [
+            [
+                '        const { mediaUrl, directPath, thumbnailDirectPath, thumbnailSha256 } = await options.upload(filePath, {',
+                '        const { mediaUrl, directPath, thumbnailDirectPath, thumbnailSha256, handle: __nlHandle } = await options.upload(filePath, { /* ahmad-patch:newsletter-media-url-omit */'
+            ],
+            [
+                '            [`${mediaType}Message`]: MessageTypeProto[mediaType].fromObject({\n                url: mediaUrl,\n                directPath,\n                fileSha256,\n                fileLength,\n' +
+                "                ...(thumbnailDirectPath && thumbnailSha256 ? { thumbnailDirectPath, thumbnailSha256: Buffer.from(thumbnailSha256, 'base64') } : {}), /* ahmad-patch:newsletter-media-prepare */\n" +
+                '                ...uploadData,\n                media: undefined\n            })',
+                '            [`${mediaType}Message`]: MessageTypeProto[mediaType].fromObject({\n                directPath,\n                fileSha256,\n                fileLength,\n' +
+                "                ...(thumbnailDirectPath && thumbnailSha256 ? { thumbnailDirectPath, thumbnailSha256: Buffer.from(thumbnailSha256, 'base64') } : {}), /* ahmad-patch:newsletter-media-prepare */\n" +
+                "                ...uploadData,\n                url: process.env.BAILEYS_NEWSLETTER_MEDIA === '0' ? mediaUrl : undefined, /* ahmad-patch:newsletter-media-url-omit */\n                media: undefined\n            })"
+            ],
+            [
+                '        if (obj.stickerMessage) {\n            obj.stickerMessage.stickerSentTs = Date.now();\n        }',
+                '        if (obj.stickerMessage) {\n            obj.stickerMessage.stickerSentTs = Date.now();\n        }\n' +
+                "        if (__nlHandle && process.env.BAILEYS_NEWSLETTER_MEDIA !== '0') { const __reg = globalThis.__ahmadNewsletterMediaHandles || (globalThis.__ahmadNewsletterMediaHandles = new Map()); __reg.set(options.messageId || directPath, __nlHandle); if (__reg.size > 200) __reg.delete(__reg.keys().next().value); } /* ahmad-patch:newsletter-media-url-omit */"
+            ]
+        ],
+        doneIf: s => /ahmad-patch:newsletter-media-url-omit/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
+    },
+    {
+        id: 'newsletter-media-id', file: 'lib/Socket/messages-send.js', legacy: false,
+        // K6 (upstream #2992): newsletter message stanza par media_id =
+        // upload handle (whatsmeow sendNewsletter attrs["media_id"]).
+        // mediatype plaintext node par K3 pehle hi lagata hai.
+        edits: [[
+            "                const stanza = {\n                    tag: 'message',\n                    attrs: {\n                        to: jid,\n                        id: msgId,\n                        type: getMessageType(message),\n                        ...(additionalAttributes || {})\n                    },\n                    content: binaryNodeContent\n                };",
+            "                const __nlReg = globalThis.__ahmadNewsletterMediaHandles; /* ahmad-patch:newsletter-media-id */\n" +
+            "                const __nlDirectPath = (message.audioMessage || message.videoMessage || message.imageMessage || message.documentMessage || message.stickerMessage || message.ptvMessage || {}).directPath;\n" +
+            "                const __nlMediaId = (process.env.BAILEYS_NEWSLETTER_MEDIA !== '0' && __nlReg) ? (__nlReg.get(msgId) || (__nlDirectPath && __nlReg.get(__nlDirectPath))) : undefined;\n" +
+            "                if (__nlReg) { __nlReg.delete(msgId); if (__nlDirectPath) __nlReg.delete(__nlDirectPath); }\n" +
+            "                const stanza = {\n                    tag: 'message',\n                    attrs: {\n                        to: jid,\n                        id: msgId,\n                        type: getMessageType(message),\n                        ...(additionalAttributes || {}),\n                        ...(__nlMediaId ? { media_id: __nlMediaId } : {})\n                    },\n                    content: binaryNodeContent\n                };"
+        ]],
+        doneIf: s => /ahmad-patch:newsletter-media-id/.test(s),
+        skip: () => process.env.BAILEYS_NEWSLETTER_MEDIA === '0'
+    },
+    {
         id: 'sticker-premium', file: 'WAProto/index.js', legacy: false,
         // .premiumsticker: WhatsApp ke StickerMessage mein premium field
         // (24, int32) hai jo stock rc14 proto mein nahi (aakhri field 23
@@ -438,7 +499,7 @@ function run(opts = {}) {
     const log = opts.quiet ? () => {} : (...a) => console.log('[patch-baileys]', ...a);
     const warn = (...a) => console.warn('[patch-baileys] ⚠️', ...a);
     const result = { applied: [], already: [], failed: [], root: null };
-    const root = findRoot();
+    const root = opts.root || findRoot();   // opts.root sirf scratch/idempotent test ke liye
     if (!root) {
         warn('@whiskeysockets/baileys install nahi mila (npm install chala?). Patch skip.');
         if (STRICT) throw new Error('baileys not found');

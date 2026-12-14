@@ -27,20 +27,10 @@ async function adminChannels(conn) {
     return require('../lib/chforward').adminChannels(conn);
 }
 
-// Groups jahan aap bhej sakte ho (announce-only mein sirf admin)
+// Groups jahan aap bhej sakte ho (announce-only mein sirf admin) —
+// asli engine lib/chforward.js mein hai (LID alias + timeout).
 async function sendableGroups(conn) {
-    const chats = await conn.groupFetchAllParticipating();
-    const me = [bare(conn.user && conn.user.id), bare(conn.user && conn.user.lid)].filter(Boolean);
-    const ok = [];
-    let skipped = 0;
-    for (const [jid, g] of Object.entries(chats || {})) {
-        if (g && g.announce) {
-            const mine = (g.participants || []).find(p => [p.id, p.lid, p.jid, p.phoneNumber, p.phone_number].some(v => v && me.includes(bare(v))));
-            if (!(mine && mine.admin)) { skipped++; continue; }
-        }
-        ok.push(jid);
-    }
-    return { groups: ok, skipped };
+    return require('../lib/chforward').sendableGroups(conn);
 }
 
 const running = new Map();   // bot -> { stop: bool }
@@ -67,7 +57,7 @@ async function runForward(conn, from, payloadFor, targets, skipped) {
                 }
                 sent++;
             }
-            catch (e) { failed++; fails.push({ jid: t.jid, reason: chf.shortReason(e) }); console.warn('[FORWARDALL] failed', t.jid, e && e.message); }
+            catch (e) { failed++; fails.push({ jid: t.jid, reason: chf.shortReason(e) }); console.warn('[FWD] [FORWARDALL] failed', t.jid, e && e.message); }
             if (i % 10 === 0 && i < targets.length && !state.stop) {
                 try { await conn.sendMessage(from, { text: `⏳ ${i}/${targets.length} ho gaya (✅ ${sent} ❌ ${failed})…` }); } catch (_) {}
             }
@@ -112,15 +102,16 @@ cmd({
     if (text) {
         payloadFor = () => ({ text });
     } else if (quoted) {
-        const qkey = { remoteJid: from, id: ctxInfo.stanzaId, participant: ctxInfo.participant, fromMe: false };
+        const qkey = require('../lib/chforward').quotedKey(conn, from, ctxInfo);
         payloadFor = () => ({ forward: { key: qkey, message: quoted } });
     } else {
         return reply('❌ Aise use karo:\n`.forwardall <channel post link>`\nya kisi message par reply karke `.forwardall`\nRokne ke liye: `.forwardall stop`');
     }
 
+    await reply('⏳ Groups aur channels ki list nikal raha hoon…');
     let groups = [], skipped = 0, channels = new Map();
-    try { ({ groups, skipped } = await sendableGroups(conn)); } catch (e) { console.warn('[FORWARDALL] groups:', e && e.message); }
-    try { channels = await adminChannels(conn); } catch (e) { console.warn('[FORWARDALL] channels:', e && e.message); }
+    try { ({ groups, skipped } = await sendableGroups(conn)); } catch (e) { console.warn('[FWD] [FORWARDALL] groups:', e && e.message); }
+    try { channels = await adminChannels(conn); } catch (e) { console.warn('[FWD] [FORWARDALL] channels:', e && e.message); }
 
     let targets = [...groups.map(jid => ({ jid, kind: 'group' })), ...[...channels.keys()].map(jid => ({ jid, kind: 'channel' }))];
     let capped = 0;

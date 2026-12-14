@@ -31,10 +31,11 @@ cmd({
     const chf = require('../lib/chforward');
     if (!chf.hasForwardable(conn, mek)) return ctx.reply('❌ Jo post / gaana / voice forward karna hai, usay *REPLY* karke likho:\n*.chforwardall*\n\nYe message aap ke un SAB channels par jayega jahan bot Admin/Owner hai.\nOptional: *voice* (voice-note bana kar) ya *audio* (gaane ki tarah)');
 
+    await ctx.reply('⏳ Channels ki list nikal raha hoon jahan bot Admin/Owner hai…');
     let channels;
-    try {
-channels = await chf.adminChannels(conn);
-    } catch (e) { return ctx.reply('❌ Channels ki list nahi mil saki: ' + (e.message || e)); }
+    try { channels = await chf.adminChannels(conn); }
+    catch (e) { return ctx.reply('❌ Channels ki list nahi mil saki (' + chf.shortReason(e) + '). Dobara try karo.'); }
+    if (channels) channels.delete(ctx.from);
     if (!channels || !channels.size) return ctx.reply('❌ Koi aisa channel nahi mila jahan bot Admin/Owner ho.');
 
     // lib/chforward.run ke andar ki .chforward wali usage line kabhi aaye to naam badal do

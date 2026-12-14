@@ -115,21 +115,26 @@ test('parseChannelList: role ghayab wala unknown, subscriber bahar', () => {
     assert.deepEqual([...unknown.keys()], ['444@newsletter']);
 });
 
-test('adminChannels: mex argo jawab par cache fallback (bina role check)', async () => {
-    global.__chJidCache = new Map([['somecode', '999@newsletter']]);
+test('adminChannels: mex argo fallback role-verified — sirf pakka ADMIN andar', async () => {
+    global.__chJidCache = new Map([['somecode', '999@newsletter'], ['other', '888@newsletter'], ['third', '777@newsletter']]);
     try {
+        const roles = { '999@newsletter': 'ADMIN', '888@newsletter': 'SUBSCRIBER' };
         const conn = {
             user: { id: '923001234567@s.whatsapp.net' },
             generateMessageTag: () => 'tag1',
             query: async () => ({ content: [{ tag: 'result', attrs: { format: 'argo' }, content: Buffer.from([0x01, 0x02, 0x03]) }] }),
-            newsletterMetadata: async () => null,
+            // config links (invite) par null; jid par role map (777 = maloom nahi)
+            newsletterMetadata: async (kind, jid) => (kind === 'jid' && roles[jid])
+                ? { id: jid, viewer_metadata: { role: roles[jid] } } : null,
         };
         const m = await chf.adminChannels(conn);
-        assert.ok(m.has('999@newsletter'));
+        assert.ok(m.has('999@newsletter'));      // asal admin channel andar
+        assert.ok(!m.has('888@newsletter'));     // subscriber bahar
+        assert.ok(!m.has('777@newsletter'));     // role maloom nahi -> fail-closed bahar
     } finally { delete global.__chJidCache; }
 });
 
-test('adminChannels: role-missing bounded verify — admin/inconclusive andar, subscriber bahar', async () => {
+test('adminChannels: role-missing bounded verify — sirf pakka admin andar', async () => {
     const roles = { '444@newsletter': 'ADMIN', '555@newsletter': 'SUBSCRIBER' };
     const conn = {
         user: { id: '923001234567@s.whatsapp.net' },
@@ -143,7 +148,7 @@ test('adminChannels: role-missing bounded verify — admin/inconclusive andar, s
     const m = await chf.adminChannels(conn);
     assert.ok(m.has('444@newsletter'));
     assert.ok(!m.has('555@newsletter'));
-    assert.ok(m.has('666@newsletter'));   // verify na ho saka -> fallback include
+    assert.ok(!m.has('666@newsletter'));  // verify na ho saka -> fail-closed bahar
 });
 
 test('nlRole: thread_metadata role, dead owner field par bharosa nahi', async () => {
@@ -213,7 +218,8 @@ test('run: progress + summary mein short Urdu wajah, raw error nahi', async () =
 test('patch-baileys: newsletter-media groups + kill-switch', () => {
     const { GROUPS } = require('../scripts/patch-baileys');
     const ids = GROUPS.map(g => g.id);
-    for (const id of ['newsletter-media-upload', 'newsletter-media-prepare', 'newsletter-plaintext-mediatype']) {
+    for (const id of ['newsletter-media-upload', 'newsletter-media-prepare', 'newsletter-plaintext-mediatype',
+        'newsletter-media-handle', 'newsletter-media-url-omit', 'newsletter-media-id']) {
         assert.ok(ids.includes(id), id);
     }
     const upload = GROUPS.find(g => g.id === 'newsletter-media-upload');
@@ -222,7 +228,262 @@ test('patch-baileys: newsletter-media groups + kill-switch', () => {
         assert.ok(all.includes(p), p);
     }
     assert.ok(!all.includes('newsletter-document'));   // upstream: document /mms/document hi
+    for (const id of ['newsletter-media-handle', 'newsletter-media-url-omit', 'newsletter-media-id']) {
+        const g = GROUPS.find(x => x.id === id);
+        process.env.BAILEYS_NEWSLETTER_MEDIA = '0';
+        try { assert.equal(g.skip(), true, id); } finally { delete process.env.BAILEYS_NEWSLETTER_MEDIA; }
+        assert.equal(g.skip(), false, id);
+    }
+    const allEdits = GROUPS.filter(g => g.id.startsWith('newsletter-media')).flatMap(g => g.edits.map(e => String(e[1]))).join('\n');
+    assert.match(allEdits, /handle: result\.handle/);
+    assert.match(allEdits, /media_id/);
+    assert.match(allEdits, /url: process\.env\.BAILEYS_NEWSLETTER_MEDIA === '0' \? mediaUrl : undefined/);
     process.env.BAILEYS_NEWSLETTER_MEDIA = '0';
     try { assert.equal(upload.skip(), true); } finally { delete process.env.BAILEYS_NEWSLETTER_MEDIA; }
     assert.equal(upload.skip(), false);
+});
+
+test('parseNewsletterLatest: raw BinaryNode tree se server_id (asli rc14 shape)', () => {
+    const raw = { tag: 'iq', attrs: { type: 'result' }, content: [
+        { tag: 'message_updates', attrs: {}, content: [
+            { tag: 'message', attrs: { server_id: '41', id: 'AAA' }, content: [{ tag: 'plaintext', attrs: {}, content: Buffer.from('x') }] },
+            { tag: 'message', attrs: { server_id: '43', id: 'BBB' }, content: [] },
+        ] },
+    ] };
+    assert.equal(chf.parseNewsletterLatest(raw), 43);
+    assert.equal(chf.parseNewsletterLatest({ tag: 'iq', content: [{ tag: 'message_updates', content: [] }] }), 0);
+    assert.equal(chf.parseNewsletterLatest([{ server_id: 7 }]), 7);
+    assert.equal(chf.parseNewsletterLatest([{ key: { id: '9' } }]), 9);
+    assert.equal(chf.parseNewsletterLatest(null), null);
+    assert.equal(chf.parseNewsletterLatest({ tag: 'iq', content: [] }), null);
+});
+
+test('nlLatest: ek hi sahi signature call (jid, count)', async () => {
+    const calls = [];
+    const conn = { newsletterFetchMessages: async (jid, count) => {
+        calls.push([jid, count]);
+        return { tag: 'iq', content: [{ tag: 'messages', content: [{ tag: 'message', attrs: { server_id: '12' } }] }] };
+    } };
+    assert.equal(await chf.nlLatest(conn, '111@newsletter'), 12);
+    assert.deepEqual(calls, [['111@newsletter', 5]]);
+});
+
+test('adminGroups: cross-group LID alias (ek group mein phoneNumber, dusre mein sirf lid)', async () => {
+    const conn = {
+        user: { id: '923001234567@s.whatsapp.net' },
+        groupFetchAllParticipating: async () => ({
+            '1@g.us': { participants: [{ id: '555000111@lid', phoneNumber: '923001234567@s.whatsapp.net', admin: null }] },
+            '2@g.us': { participants: [{ id: '555000111@lid', admin: 'admin' }] },
+            '3@g.us': { participants: [{ id: '999000111@lid', admin: 'admin' }] },
+        }),
+    };
+    assert.deepEqual(await adminGroups(conn), ['2@g.us']);
+});
+
+test('adminGroups: enumeration timeout par latakta nahi', async () => {
+    const conn = { user: { id: '923001234567@s.whatsapp.net' },
+        groupFetchAllParticipating: () => new Promise(() => {}) };
+    await assert.rejects(() => chf.adminGroups(conn, 50), /timeout/);
+});
+
+test('quotedKey: apni .song/voice par fromMe true, dusre ki par false', () => {
+    const conn = { user: { id: '923001234567:2@s.whatsapp.net', lid: '777888999@lid' } };
+    assert.equal(chf.quotedKey(conn, '1@g.us', { stanzaId: 'a', participant: '923001234567@s.whatsapp.net' }).fromMe, true);
+    assert.equal(chf.quotedKey(conn, '1@g.us', { stanzaId: 'a', participant: '777888999@lid' }).fromMe, true);
+    assert.equal(chf.quotedKey(conn, '1@g.us', { stanzaId: 'a', participant: '923009999999@s.whatsapp.net' }).fromMe, false);
+    const stored = { key: { remoteJid: '1@g.us', id: 'b', participant: '923001234567@s.whatsapp.net', fromMe: true } };
+    assert.deepEqual(chf.quotedKey(conn, '1@g.us', { stanzaId: 'b' }, stored),
+        { remoteJid: '1@g.us', id: 'b', participant: '923001234567@s.whatsapp.net', fromMe: true });
+});
+
+test('prepCached: fail bhi cache hota hai (ffmpeg har target par dobara nahi)', async () => {
+    const cache = new Map();
+    let calls = 0;
+    const make = async () => { calls++; throw new Error('ffmpeg fail'); };
+    await assert.rejects(() => chf.prepCached(cache, 'opus-true', make), /ffmpeg fail/);
+    await assert.rejects(() => chf.prepCached(cache, 'opus-true', make), /ffmpeg fail/);
+    assert.equal(calls, 1);
+});
+
+test('sendOne: gaana group mein player, voice channel par opus ptt', async () => {
+    const sent = [];
+    const conn = { sendMessage: async (jid, content) => { sent.push([jid, content]); return { key: { id: 'x' } }; } };
+    const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(32)]);
+    await chf.sendOne(conn, '1@g.us', { audio: mp3, mimetype: 'audio/mpeg', ptt: false, seconds: 30 }, null, new Map());
+    assert.equal(sent[0][1].ptt, false);
+    assert.equal(sent[0][1].mimetype, 'audio/mpeg');
+    assert.equal(sent[0][1].seconds, 30);
+    const fakePrep = async (buf, ptt) => ({ audio: Buffer.from('opus'), mimetype: 'audio/ogg; codecs=opus', ptt, seconds: 5, waveform: new Uint8Array(64) });
+    await chf.sendOne(conn, '111@newsletter', { audio: mp3, mimetype: 'audio/mpeg', ptt: true, seconds: 5 }, null, new Map(), { prepOpus: fakePrep });
+    assert.equal(sent[1][0], '111@newsletter');
+    assert.equal(sent[1][1].ptt, true);
+    assert.equal(sent[1][1].mimetype, 'audio/ogg; codecs=opus');
+});
+
+test('run: voice reply .gcforwardall — source chhod kar sab admin groups + summary', async () => {
+    const sent = [];
+    const conn = { user: { id: '923001234567@s.whatsapp.net' },
+        sendMessage: async (jid, content) => { sent.push([jid, content]); return { key: { id: 'x' } }; } };
+    const replies = [];
+    const mek = { key: { remoteJid: 'src@g.us', id: 'cmd1' }, message: { extendedTextMessage: {
+        text: '.gcforwardall', contextInfo: { stanzaId: 'q1', participant: '923001234567@s.whatsapp.net',
+            quotedMessage: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 5 } } } } } };
+    const ctx = { from: 'src@g.us', reply: async (t) => replies.push(t) };
+    const fakePrep = async (buf, ptt) => ({ audio: Buffer.from('opus'), mimetype: 'audio/ogg; codecs=opus', ptt, seconds: 5 });
+    await chf.run(conn, mek, ctx, 'src@g.us a@g.us b@g.us',
+        { skipSource: true, kindLabel: 'groups', delayMs: 0, dl: async () => Buffer.from('OggSxxxx'), prepOpus: fakePrep });
+    assert.deepEqual(sent.map(s => s[0]), ['a@g.us', 'b@g.us']);
+    assert.ok(sent.every(s => s[1].ptt === true));
+    assert.match(replies[replies.length - 1], /2\/2 groups/);
+});
+
+test('run: gaana reply single channel — verified post, summary 1/1', async () => {
+    let latest = 41;
+    const sent = [];
+    const conn = { user: { id: '923001234567@s.whatsapp.net' },
+        newsletterMetadata: async () => ({ viewer_metadata: { role: 'OWNER' } }),
+        newsletterFetchMessages: async () => ({ tag: 'iq', content: [{ tag: 'message_updates', content: [
+            { tag: 'message', attrs: { server_id: String(latest) } }] }] }),
+        sendMessage: async (jid, content) => { sent.push([jid, content]); latest = 42; return { key: { id: 'x' } }; } };
+    const replies = [];
+    const mek = { key: { remoteJid: 'src@g.us', id: 'cmd1' }, message: { extendedTextMessage: {
+        text: '.chforward 111@newsletter', contextInfo: { stanzaId: 'q1', participant: '923001234567@s.whatsapp.net',
+            quotedMessage: { audioMessage: { mimetype: 'audio/mpeg', ptt: false, seconds: 30 } } } } } };
+    const ctx = { from: 'src@g.us', reply: async (t) => replies.push(t) };
+    const fakePrep = async (buf, ptt) => ({ audio: Buffer.from('opus'), mimetype: 'audio/ogg; codecs=opus', ptt, seconds: 30 });
+    await chf.run(conn, mek, ctx, '111@newsletter',
+        { kindLabel: 'channels', delayMs: 0, dl: async () => Buffer.concat([Buffer.from('ID3'), Buffer.alloc(16)]), prepOpus: fakePrep });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], '111@newsletter');
+    assert.match(replies[replies.length - 1], /1\/1 channels/);
+    assert.doesNotMatch(replies[replies.length - 1], /confirm nahi/);
+});
+
+test('.chforward alias sirf ek jagah registered hai (dedupe)', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const root = path.join(__dirname, '..');
+    const hits = [];
+    for (const dir of ['plugins', 'plugins2', 'plugins3']) {
+        for (const f of fs.readdirSync(path.join(root, dir))) {
+            if (!f.endsWith('.js')) continue;
+            const src = fs.readFileSync(path.join(root, dir, f), 'utf8');
+            if (/alias:\s*\[\s*'chforward'\s*\]/.test(src)) hits.push(dir + '/' + f);
+        }
+    }
+    assert.deepEqual(hits, ['plugins2/channel-status.js']);
+});
+
+test('patch-baileys scratch: newsletter-media patch idempotent + media_id threading', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-scratch-'));
+    try {
+        fs.writeFileSync(path.join(scratch, 'package.json'),
+            JSON.stringify({ name: '@whiskeysockets/baileys', version: '7.0.0-rc14', type: 'module' }));
+        const write = (rel, src) => {
+            const full = path.join(scratch, rel);
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, src);
+        };
+        write('lib/Utils/messages-media.js', [
+            'export const getWAUploadToServer = (refreshMediaConn) => {',
+            '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs }) => {',
+            '        const hostname = "h", MEDIA_PATH_MAP = {}, auth = "a";',
+            '            const url = `https://${hostname}${MEDIA_PATH_MAP[mediaType]}/${fileEncSha256B64}?auth=${auth}&token=${fileEncSha256B64}`;',
+            '        const result = await refreshMediaConn(url);',
+            '        let urls;',
+            '                    urls = {',
+            '                        mediaUrl: result.url,',
+            '                        directPath: result.direct_path,',
+            '                        meta_hmac: result.meta_hmac,',
+            '                        fbid: result.fbid,',
+            '                        ts: result.ts',
+            '                    };',
+            '        return urls;',
+            '    };',
+            '};',
+        ].join('\n'));
+        write('lib/Utils/messages.js', [
+            'export const prepare = async (message, options, mediaType, uploadData, isJidNewsletter, MessageTypeProto) => {',
+            '    const cacheableKey = typeof uploadData.media === \'object\' &&',
+            '        \'url\' in uploadData.media &&',
+            '        !!uploadData.media.url &&',
+            '        !!options.mediaCache &&',
+            '        mediaType + \':\' + uploadData.media.url.toString();',
+            '    const filePath = "f", fileSha256B64 = "s", fileSha256 = Buffer.alloc(1), fileLength = 1;',
+            '        const { mediaUrl, directPath } = await options.upload(filePath, {',
+            '            fileEncSha256B64: fileSha256B64,',
+            '            mediaType: mediaType,',
+            '            timeoutMs: options.mediaUploadTimeoutMs',
+            '        });',
+            '        const obj = {',
+            '            [`${mediaType}Message`]: MessageTypeProto[mediaType].fromObject({',
+            '                url: mediaUrl,',
+            '                directPath,',
+            '                fileSha256,',
+            '                fileLength,',
+            '                ...uploadData,',
+            '                media: undefined',
+            '            })',
+            '        };',
+            '        if (obj.stickerMessage) {',
+            '            obj.stickerMessage.stickerSentTs = Date.now();',
+            '        }',
+            '        return { obj, cacheableKey, isJidNewsletter };',
+            '};',
+        ].join('\n'));
+        write('lib/Socket/messages-send.js', [
+            'export const relay = (message, jid, msgId, additionalAttributes, binaryNodeContent, bytes, mediaType, getMessageType) => {',
+            '                binaryNodeContent.push({',
+            "                    tag: 'plaintext',",
+            '                    attrs: {},',
+            '                    content: bytes',
+            '                });',
+            '                const stanza = {',
+            "                    tag: 'message',",
+            '                    attrs: {',
+            '                        to: jid,',
+            '                        id: msgId,',
+            '                        type: getMessageType(message),',
+            '                        ...(additionalAttributes || {})',
+            '                    },',
+            '                    content: binaryNodeContent',
+            '                };',
+            '                return stanza;',
+            '};',
+        ].join('\n'));
+        const patcher = require('../scripts/patch-baileys');
+        const first = patcher.run({ root: scratch, quiet: true });
+        for (const id of ['newsletter-media-upload', 'newsletter-media-prepare', 'newsletter-plaintext-mediatype',
+            'newsletter-media-handle', 'newsletter-media-url-omit', 'newsletter-media-id']) {
+            assert.ok(first.applied.includes(id), id + ' applied');
+        }
+        const snapshot = ['lib/Utils/messages.js', 'lib/Utils/messages-media.js', 'lib/Socket/messages-send.js']
+            .map(rel => fs.readFileSync(path.join(scratch, rel), 'utf8'));
+        const second = patcher.run({ root: scratch, quiet: true });
+        assert.deepEqual(second.applied.filter(id => id.startsWith('newsletter-media')), []);
+        assert.deepEqual(['lib/Utils/messages.js', 'lib/Utils/messages-media.js', 'lib/Socket/messages-send.js']
+            .map(rel => fs.readFileSync(path.join(scratch, rel), 'utf8')), snapshot);
+        // Functional: prepare url omit + handle registry, relay media_id + mediatype
+        const prep = await import(pathToFileURL(path.join(scratch, 'lib/Utils/messages.js')).href);
+        const send = await import(pathToFileURL(path.join(scratch, 'lib/Socket/messages-send.js')).href);
+        const upload = async () => ({ mediaUrl: 'https://x/y', directPath: '/m1/abc', handle: 'HANDLE1',
+            thumbnailDirectPath: '/m1/t', thumbnailSha256: Buffer.alloc(2).toString('base64') });
+        const { obj } = await prep.prepare({}, { upload, messageId: 'MSG1' }, 'audio',
+            { media: Buffer.from('x'), mimetype: 'audio/ogg; codecs=opus', ptt: true },
+            () => true, { audio: { fromObject: (o) => o } });
+        assert.equal(obj.audioMessage.url, undefined);
+        assert.equal(obj.audioMessage.directPath, '/m1/abc');
+        const nodes = [];
+        const stanza = send.relay({ audioMessage: obj.audioMessage }, '111@newsletter', 'MSG1', {}, nodes,
+            Buffer.from('bytes'), 'ptt', () => 'media');
+        assert.equal(stanza.attrs.media_id, 'HANDLE1');
+        assert.equal(nodes[0].attrs.mediatype, 'ptt');
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+        delete globalThis.__ahmadNewsletterMediaHandles;
+    }
 });
