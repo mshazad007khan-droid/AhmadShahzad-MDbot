@@ -39,7 +39,7 @@ cmd({
         await reply(`💫 *${total}* bot users se react bhej raha hu: ${emojis.join(' ')}\n_(thora wait — har ek ke beech chhota gap hai taake number safe rahe)_`);
         await chauto.ensureAll(resolved.channelJid);
         const r = await chauto.massReact(resolved.channelJid, resolved.serverId, emojis);
-        return reply(`✅ *REACT DONE*\n👥 Bot users: ${r.total}\n💫 React hue: *${r.ok}*\n${r.fail ? `⚠️ Fail: ${r.fail} (emoji allowed na ho ya session band ho)\n` : ''}🎯 Post #${resolved.serverId}`);
+        return reply(`✅ *REACT DONE*\n👥 Bot users: ${r.total}\n💫 React hue: *${r.ok}*\n${r.fail ? `⚠️ Fail: ${r.fail} ${JSON.stringify(r.errors || {})}${r.errors && r.errors['403'] ? ' — kuch sessions channel follow nahi karte, unka react nahi laga (bot zabardasti follow nahi karwata)' : ''}\n` : ''}🎯 Post #${resolved.serverId}`);
     } catch (e) { return reply('❌ ' + e.message); }
 });
 
@@ -60,7 +60,7 @@ cmd({
         const all = chauto.list();
         const keys = Object.keys(all);
         if (!keys.length) return reply('📭 Koi channel auto-react par nahi.\n`.chstatreact <channel link> ❤️ 🔥` se lagao.');
-        return reply('*💫 AUTO-REACT CHANNELS*\n\n' + keys.map((k, i) => `${i + 1}. ${k}\n   ${all[k].emojis.join(' ')}`).join('\n\n'));
+        return reply('*💫 AUTO-REACT CHANNELS*\n\n' + keys.map((k, i) => `${i + 1}. ${all[k].link || k}\n   ${all[k].emojis.join(' ')}`).join('\n\n') + `\n\n👥 Live bot users: ${chauto.liveSockets().length}`);
     }
 
     const off = ['off', 'stop', 'remove', 'delete'].includes(a0);
@@ -75,12 +75,12 @@ cmd({
 
         const emojis = getEmojis(args.slice(1).join(' '));
         if (!emojis.length) return reply('❌ Emoji likho!\nMisal: .chstatreact <link> ❤️ 🔥');
-        chauto.set(resolved.channelJid, emojis, conn.user && conn.user.id);
-        await reply(`✅ *AUTO-REACT ON*\n📡 ${resolved.channelJid}\n💫 ${emojis.join(' ')}\n👥 ${chauto.liveSockets().length} bot users\n\nAb is channel ki har nayi post par sab bot users khud react karenge.`);
-        await chauto.ensureAll(resolved.channelJid);
+        if (!chauto.set(resolved.channelJid, emojis, conn.user && conn.user.id, link)) return reply('❌ Save nahi hua — dobara try karo.');
+        const sub = await chauto.ensureAll(resolved.channelJid);
+        await reply(`✅ *AUTO-REACT ON*\n📡 ${link}\n💫 ${emojis.join(' ')}\n👥 Subscribed: *${sub.ok}/${sub.total}* bot users${sub.fail ? `\n⚠️ Subscribe fail: ${sub.fail} ${JSON.stringify(sub.errors || {})}` : ''}\n\nAb is channel ki har nayi post par sab bot users khud react karenge.`);
         if (resolved.serverId) {
             const r = await chauto.massReact(resolved.channelJid, resolved.serverId, emojis);
-            return reply(`💫 Is post (#${resolved.serverId}) par abhi *${r.ok}/${r.total}* react ho gaye.`);
+            return reply(`💫 Is post (#${resolved.serverId}) par abhi *${r.ok}/${r.total}* react ho gaye.${r.fail ? `\n⚠️ Fail: ${r.fail} ${JSON.stringify(r.errors || {})}${r.errors && r.errors['403'] ? ' — kuch sessions channel follow nahi karte, unka react nahi laga (bot zabardasti follow nahi karwata)' : ''}` : ''}`);
         }
     } catch (e) { return reply('❌ ' + e.message); }
 });

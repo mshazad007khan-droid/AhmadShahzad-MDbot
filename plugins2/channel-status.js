@@ -241,33 +241,8 @@ cmd({
     return require('../lib/chforward').run(conn, mek, ctx, (ctx.args || []).join(' '));
 });
 
-// ===========================================================
-// 7. CHSTATREACT — Custom emoji reaction
-// ===========================================================
-cmd({
-    pattern: 'chstatreact',
-    alias: ['chreactstatus'],
-    desc: 'Channel post pe react karo — sirf POST KA LINK do, server-id khud nikal leta hai',
-    category: 'tools',
-    react: '💫',
-    use: '.chstatreact <channel post link> <emoji>',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const reactor = require('../lib/reactor');
-    const args = ctx.args || [];
-    const link = args[0];
-    const emoji = reactor.extractEmojis(args.slice(1).join(' '))[0] || '🔥';
-    if (!link || !link.includes('whatsapp.com/channel/')) {
-        return ctx.reply('💫 Use: `.chstatreact <channel post link> <emoji>`\n\nMisal:\n`.chstatreact https://whatsapp.com/channel/0029Vb.../1673 ❤️`\n\n(Yehi .chreact bhi karta hai — alag se server-id dena ki zaroorat nahi.)');
-    }
-    try {
-        const resolved = await reactor.resolveChannelLink(conn, link);
-        if (!resolved.ok || !resolved.serverId) return ctx.reply(`❌ Link se post ID nahi mil saka: ${resolved.error || 'serverId missing'}`);
-        const result = await reactor.reactViaBaileys(conn, resolved.channelJid, resolved.serverId, emoji, link);
-        if (result.ok) return ctx.reply(`✅ Reaction *${emoji}* bheji gayi!\n📌 ${resolved.channelJid}/${resolved.serverId}`);
-        return ctx.reply('❌ ' + result.error);
-    } catch (e) { return ctx.reply('❌ ' + e.message); }
-});
+// .chstatreact sirf plugins3/zz-chreact-all.js mein registered hai
+// (pehle 5 jagah tha, registry last-wins se wahi chalta tha — ab ek hi hai).
 
 // ===========================================================
 // 8. CHSTATBULK — Bulk status post multiple channels

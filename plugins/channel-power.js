@@ -248,33 +248,8 @@ cmd({
 // .chstatforward/.chforward sirf plugins2/channel-status.js mein registered hai
 // (pehle 4 jagah tha, registry last-wins se wahi chalta tha — ab ek hi hai).
 
-// ===========================================================
-// 8. CHSTATREACT — Custom emoji reaction
-// ===========================================================
-cmd({
-    pattern: 'chstatreact',
-    alias: ['chreactstatus'],
-    desc: 'Channel status pe reaction lagao',
-    category: 'tools',
-    react: '💫',
-    use: '.chstatreact <channel_jid> <serverId> <emoji>',
-    filename: __filename
-}, async (conn, mek, m, ctx) => {
-    const args = ctx.args || [];
-    const channelJid = args[0];
-    const serverId = args[1];
-    const emoji = args[2] || '🔥';
-
-    if (!channelJid || !serverId) {
-        return ctx.reply('Use: `.chstatreact <channel_jid> <serverId> <emoji>`');
-    }
-
-    try {
-        const jid = channelJid.endsWith('@newsletter') ? channelJid : `${channelJid}@newsletter`;
-        await conn.newsletterReactMessage(jid, serverId, emoji);
-        return ctx.reply(`✅ Reaction *${emoji}* bheji gayi!\n📌 ${jid}/${serverId}`);
-    } catch (e) { return ctx.reply('❌ ' + e.message); }
-});
+// .chstatreact sirf plugins3/zz-chreact-all.js mein registered hai
+// (pehle 5 jagah tha, registry last-wins se wahi chalta tha — ab ek hi hai).
 
 // ===========================================================
 // 9. AUTOREACT-ON — Auto-reaction engine ON
