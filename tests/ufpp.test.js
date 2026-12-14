@@ -19,7 +19,7 @@ function makeImage(w, h, color) {
 const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = { statusCode: 406 }; return e; };
 
 (async () => {
-    const { makeFull, makeSized, makeFit, ladderDims, previewDims, setOwnPP, ppErrorInfo } = require('../plugins3/zz-ahmad-fixes');
+    const { makeFull, makeSized, makeFit, makeCover, ladderDims, previewDims, panoDims, setOwnPP, ppErrorInfo } = require('../plugins3/zz-ahmad-fixes');
 
     await ok('portrait ladder: fit640 image-only pehle, koi stretch/square/oversize nahi', async () => {
         const l = ladderDims(720, 1280);
@@ -169,9 +169,48 @@ const notAcceptable = () => { const e = new Error('not-acceptable'); e.output = 
         assert.ok(!/1920/.test(code), 'code mein 1920 nahi');
         assert.ok(src.includes('dabaa kar square nahi lagayi'), 'imaandaar Urdu fallback');
         assert.ok(src.includes("attrs: { type: 'preview' }"), 'preview child jata hai');
-        assert.ok(code.includes("to: 's.whatsapp.net'"), 'sahi to (bina @)');
-        assert.ok(!code.includes("to: '@s.whatsapp.net'"), 'galat @ wala to gaya');
+        assert.ok(code.includes("'s.whatsapp.net'"), 'sahi to (bina @)');
+        assert.ok(code.includes("type: 'fullsize'"), 'panoramic fullsize child');
+        assert.ok(code.includes('pano720'), 'pano attempt pehle');
         assert.ok(!/long1080|width640/.test(code), 'oversize attempts gaye');
+    });
+
+    await ok('panoDims: fullsize poori photo asal aspect, width 720/324, upscale nahi', async () => {
+        assert.deepStrictEqual(panoDims(720, 1280, 720), { width: 720, height: 1280 });
+        assert.deepStrictEqual(panoDims(720, 1280, 324), { width: 324, height: 576 });
+        assert.deepStrictEqual(panoDims(1280, 720, 720), { width: 720, height: 406 });
+        assert.deepStrictEqual(panoDims(300, 400, 720), { width: 300, height: 400 });
+        assert.strictEqual(panoDims(0, 0), null);
+    });
+
+    await ok('makeCover: 640x640 square thumbnail jpeg (sirf avatar)', async () => {
+        const img = await makeCover(makeImage(720, 1280, 'orange'), 640);
+        assert.strictEqual(img[0], 0xff); assert.strictEqual(img[1], 0xd8);
+        assert.ok(img.length > 500);
+    });
+
+    await ok('fake socket panoramic: image square + fullsize poori photo, famous variants', async () => {
+        const nodes = [];
+        let calls = 0;
+        const sock = {
+            query: async (n) => { calls++; nodes.push(n); if (calls < 2) throw notAcceptable(); return {}; },
+            updateProfilePicture: async () => { throw new Error('baileys nahi'); }
+        };
+        const buf = makeImage(720, 1280, 'cyan');
+        const cover = await makeCover(buf, 640);
+        const pd = panoDims(720, 1280, 720);
+        const full = await makeSized(buf, pd.width, pd.height);
+        const attempts = [
+            { label: 'pano720', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null, to: '@s.whatsapp.net' },
+            { label: 'pano720-target', width: pd.width, height: pd.height, img: cover, fullsize: full, preview: null, target: true }
+        ];
+        const done = await setOwnPP(sock, '923001234567@s.whatsapp.net', attempts);
+        assert.strictEqual(done.label, 'pano720-target');
+        assert.deepStrictEqual(nodes[0].content.map(c => c.attrs.type), ['image', 'fullsize']);
+        assert.strictEqual(nodes[0].attrs.to, '@s.whatsapp.net');
+        assert.strictEqual(nodes[1].attrs.to, 's.whatsapp.net');
+        assert.strictEqual(nodes[1].attrs.target, '923001234567@s.whatsapp.net');
+        assert.strictEqual(nodes[1].content[1].content, full, 'fullsize mein poori photo');
     });
 
     console.log(`\n${passed} passed`);

@@ -187,6 +187,23 @@ cmd({
 // fit720/long1080/width640 whatsmeow 640x640 limit se bare thay (406).
 // Ab: to='s.whatsapp.net', fit640-first asal-aspect ladder, pehle
 // Baileys-shaped image-only, phir chhota preview (fit96) wala attempt.
+// v4 famous-bot research (2026-12-15, live: saari ladder reject):
+//  • Silva setdp khud 1080x1920 chhod kar 640 square par gaya: server
+//    image child mein sirf square reliably accept karta hai. Toxic-MD/
+//    Flash-MD fullpp fit720 image-only hai, reject par chup chaap
+//    updateProfilePicture square-crop fallback — "full lag gayi" asal
+//    mein aksar wahi square hoti hai.
+//  • Asal full mechanism panoramic hai (innovatorssoft/baileys-beta
+//    updatePanoramaProfilePicture, static read only): EK iq mein do
+//    children — picture type=image 640x640 cover (gol avatar/thumbnail)
+//    + picture type=fullsize poori photo asal aspect, maxWidth 720,
+//    jpeg q80. Server square image accept karta hai, fullsize poori
+//    photo updated clients par bina crop/side-background dikhti hai.
+//  • generateProfilePictureFull dims: landscape width 720, portrait
+//    width 324 — doosra pano attempt wahi size.
+// Ab pehle pano attempts (to ke teen famous variants), phir classic
+// fit720/fit640 image-only. Square-stretch/side-bg default kabhi nahi;
+// gol thumbnail ka center-cover sirf avatar hai, fullsize poori hai.
 // Sab reject hon to imaandaar short Urdu error — dabaa kar square NAHI lagayegi.
 // Modes: (default) full/raw = ladder | circle/blur/white/black = square canvas (sirf option)
 // Har PAIRED bot user apni hi photo badal sakta hai.
@@ -249,6 +266,12 @@ function previewDims(width, height) {
     const scale = 96 / Math.max(width, height);
     return { width: even(width * scale), height: even(height * scale) };
 }
+// Panoramic fullsize dims: poori photo asal aspect, width cap (upscale nahi)
+function panoDims(srcW, srcH, maxWidth = 720) {
+    if (!srcW || !srcH) return null;
+    const width = Math.min(srcW, maxWidth);
+    return { width: even(width), height: even(srcH * width / srcW) };
+}
 function ladderDims(srcW, srcH) {
     if (!srcW || !srcH) return [];
     const long = Math.max(srcW, srcH);
@@ -296,6 +319,19 @@ async function makeFit(buffer, maxSide = 640) {
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
 
+// gol avatar/thumbnail ke liye 640x640 center-cover (panoramic image child).
+// Ye sirf thumbnail hai — poori photo fullsize child mein bina crop jati hai.
+async function makeCover(buffer, size = 640) {
+    const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+        const inp = path.join(dir, 'in'), out = path.join(dir, 'out.jpg');
+        fs.writeFileSync(inp, buffer);
+        await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', `scale=${size}:${size}:force_original_aspect_ratio=increase:flags=lanczos,crop=${size}:${size},format=yuvj420p`, '-frames:v', '1', '-q:v', '8', '-map_metadata', '-1', out]);
+        return fs.readFileSync(out);
+    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
+}
+
 async function probeBuffer(buffer) {
     const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
@@ -335,15 +371,18 @@ async function setOwnPP(sock, jid, attempts) {
     for (let i = 0; i < attempts.length; i++) {
         const a = attempts[i];
         const content = [{ tag: 'picture', attrs: { type: 'image' }, content: a.img }];
+        if (a.fullsize) content.push({ tag: 'picture', attrs: { type: 'fullsize' }, content: a.fullsize });
         if (a.preview) content.push({ tag: 'picture', attrs: { type: 'preview' }, content: a.preview });
+        const attrs = { to: a.to || 's.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' };
+        if (a.target) attrs.target = jid;
         try {
-            await sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content });
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} preview=${a.preview ? a.preview.length : 0} result=ok`);
+            await sock.query({ tag: 'iq', attrs, content });
+            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} fullsize=${a.fullsize ? a.fullsize.length : 0} preview=${a.preview ? a.preview.length : 0} to=${attrs.to} target=${a.target ? 1 : 0} result=ok`);
             return { ...a, attempt: i + 1 };
         } catch (e) {
             const info = ppErrorInfo(e);
             lastErr = e;
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} preview=${a.preview ? a.preview.length : 0} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
+            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} fullsize=${a.fullsize ? a.fullsize.length : 0} preview=${a.preview ? a.preview.length : 0} to=${attrs.to} target=${a.target ? 1 : 0} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
             if (info.category === 'permission') break;   // size badalne se permission nahi milegi
         }
     }
@@ -439,6 +478,23 @@ cmd({
             const src = await probeBuffer(buf);
             console.log('[UFPP] mode=' + mode + ' src=' + (src ? src.width + 'x' + src.height : 'unknown') + ' srcBytes=' + buf.length);
             attempts = [];
+            if (src && src.width && src.height) {
+                // 1) Panoramic famous-bot mechanism: square image + fullsize poori photo
+                const cover = await makeCover(buf, 640).catch(() => null);
+                const pd720 = panoDims(src.width, src.height, 720);
+                const pd324 = panoDims(src.width, src.height, src.width > src.height ? 720 : 324);
+                if (cover && pd720) {
+                    const full720 = await makeSized(buf, pd720.width, pd720.height);
+                    attempts.push({ label: 'pano720', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null, to: '@s.whatsapp.net' });
+                    attempts.push({ label: 'pano720-target', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null, target: true });
+                    attempts.push({ label: 'pano720-plain', width: pd720.width, height: pd720.height, img: cover, fullsize: full720, preview: null });
+                    if (pd324 && (pd324.width !== pd720.width || pd324.height !== pd720.height)) {
+                        const full324 = await makeSized(buf, pd324.width, pd324.height);
+                        attempts.push({ label: 'pano324', width: pd324.width, height: pd324.height, img: cover, fullsize: full324, preview: null, to: '@s.whatsapp.net' });
+                        attempts.push({ label: 'pano324-target', width: pd324.width, height: pd324.height, img: cover, fullsize: full324, preview: null, target: true });
+                    }
+                }
+            }
             const dims = ladderDims(src && src.width, src && src.height);
             if (!dims.length) {
                 // size na parha jaye to ffmpeg se asal-aspect fit640 — square dabaa kar kabhi nahi
@@ -476,4 +532,4 @@ cmd({
     }
 });
 
-module.exports = { makeSquare, makeFull, makeSized, makeFit, ladderDims, previewDims, setOwnPP, ppErrorInfo };
+module.exports = { makeSquare, makeFull, makeSized, makeFit, makeCover, ladderDims, previewDims, panoDims, setOwnPP, ppErrorInfo };
