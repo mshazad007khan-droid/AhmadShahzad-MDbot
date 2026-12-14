@@ -98,7 +98,9 @@ async function sendCategory(conn, mek, chat, platformKey, catKey, customKeyword)
             if (hit) {
                 const title = String(hit.v.title || '').replace(/\s+/g, ' ').trim().slice(0, 110);
                 const caption = `╭━❰ ${plat.icon} ${plat.name} · ${cat.icon} ${cat.name} ❱━╮\n┃\n${title ? `┃ 🎞️ *${title}*\n` : ''}┃\n╰━━━━━━━━━━━━━━━━━━━━━━╯\n⚡ ${BOT()}`;
+                const _tu = Date.now();
                 await conn.sendMessage(chat, { video: hit.buffer, mimetype: 'video/mp4', caption }, { quoted: mek });
+                try { require('../lib/media-dl').speedLog('category', { searchMs: 0, downloadMs: 0, uploadMs: Date.now() - _tu, totalMs: Date.now() - _tu, bytes: hit.buffer.length, cache: 'pool', pool: 'hit' }); } catch (_) {}
                 conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
                 return;
             }

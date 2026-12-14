@@ -23,21 +23,25 @@ function make({ pattern, alias, icon, title, desc, category = 'video', defaults,
                 const hit = vh.takeFromPool(poolKey);
                 if (hit) {
                     const cap = vh.infoCaption(icon, title, hit.v);
+                    const _tu = Date.now();
                     await conn.sendMessage(chat, { video: hit.buffer, mimetype: 'video/mp4', caption: cap }, { quoted: mek });
+                    mediaDl.speedLog(pattern, { searchMs: 0, downloadMs: 0, uploadMs: Date.now() - _tu, totalMs: Date.now() - _tu, bytes: hit.buffer.length, cache: 'pool', pool: 'hit' });
                     conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
                     return;
                 }
             }
             const queries = name ? withName(name) : vh.shuffle(defaults).slice(0, 3);
             await reply(t('pack_searching', { icon, title }));
+            const _ts = Date.now();
             const v = await vh.findVideo(queries, { minSec: min, maxSec: max, random: !name });
+            const searchMs = Date.now() - _ts;
             if (!v) return reply(t('pack_not_found'));
             const caption = vh.infoCaption(icon, title, v);
             // v32: card download ke saath jata hai (pehle uska intezar hota tha)
             const cardP = conn.sendMessage(chat, { image: { url: v.thumbnail }, caption: caption + (long ? '\n' + t('pack_downloading_long') : '\n' + t('video_sending')) }, { quoted: mek }).catch(() => {});
             conn.sendMessage(chat, { react: { text: '⏳', key: mek.key } }).catch(() => {});
             if (long) await vh.sendLong(conn, chat, mek, v, caption);
-            else await vh.sendShort(conn, chat, mek, v, caption, 360, cardP);
+            else await vh.sendShort(conn, chat, mek, v, caption, 360, cardP, { cmd: pattern, searchMs, pool: 'miss' });
             conn.sendMessage(chat, { react: { text: '✅', key: mek.key } }).catch(() => {});
         } catch (e) {
             console.error(`[${pattern.toUpperCase()}]`, (e.details && e.details.join(' | ')) || e.message);

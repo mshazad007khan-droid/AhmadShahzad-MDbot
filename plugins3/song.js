@@ -284,7 +284,10 @@ cmd({
     let localReason = '';
     const _t0 = Date.now();
     try {
-        const video = await searchSong(query);
+        // Family3 disk cache: wahi gaana pehle aa chuka ho to search bhi skip,
+        // sirf card + audio upload. Link par purana raasta.
+        const pre = /youtube\.com|youtu\.be/i.test(query) ? null : mediaDl.mediaCacheLookupQuery('audio', query);
+        const video = pre ? pre.video : await searchSong(query);
         const searchMs = Date.now() - _t0;
 
         const songCaption =
@@ -301,14 +304,17 @@ cmd({
         // pehle har fallback apna poora timeout kha kar minute-minute hang karta tha.
         // (Background mein chalti koshish apne timeouts par khud ruk jati hai.)
         const acquireAudio = (async () => {
+            if (pre) return { buffer: pre.buffer, ext: pre.ext, finalTitle: baseName, cached: 'disk' };
             let buf = null;
             let e = 'mp3';
             let title = baseName;
             // 1) LOCAL (no API): yt-dlp / ytdl-core
+            let cachedFlag = 'miss';
             try {
                 const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
                 buf = local.buffer;
                 e = local.ext || 'mp3';
+                cachedFlag = local.cached || 'miss';
             } catch (localErr) {
                 localReason = (localErr.details || [localErr.message]).slice(-3).join('\n');
                 console.warn('[AHMAD SHAHZAD MUSIC] Local download failed, trying API fallbacks:', (localErr.details || [localErr.message]).join(' | '));
@@ -323,10 +329,10 @@ cmd({
                 e = 'mp3';
                 if (audioData.title) title = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
             }
-            return { buffer: buf, ext: e, finalTitle: title };
+            return { buffer: buf, ext: e, finalTitle: title, cached: cachedFlag };
         })();
-        // Fix4: download PEHLE shuru, card uske baad parallel (pehle card
-        // send initiate hota tha, download baad mein). Card wait max 3s.
+        // Family3: download PEHLE shuru, card parallel; card wait max 800ms —
+        // thumbnail audio ko kabhi nahi rokta.
         const _tc = Date.now();
         const cardP = (async () => {
             if (thumbnail) {
@@ -343,7 +349,7 @@ cmd({
         const _td = Date.now();
         const acquired = await withTimeout(acquireAudio, CONFIG.downloadBudgetMs, 'DOWNLOAD_TIMEOUT');
         const downloadMs = Date.now() - _td;
-        const cardMs = await Promise.race([cardP, sleep(3000).then(() => -1)]);
+        const cardMs = await Promise.race([cardP, sleep(800).then(() => -1)]);
         let buffer = acquired.buffer;
         let ext = acquired.ext;
         let finalTitle = acquired.finalTitle;
@@ -359,7 +365,8 @@ cmd({
             fileName: `${finalTitle}.${ext}`,
             ptt: false
         }, { quoted: mek });
-        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length });
+        if (!pre) mediaDl.mediaCacheRememberQuery('audio', query, video, { buffer, ext });
+        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length, cache: acquired.cached || 'miss' });
 
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {

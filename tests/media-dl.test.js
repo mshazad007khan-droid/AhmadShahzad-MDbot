@@ -491,12 +491,12 @@ test('isFaststartMp4: moov pehle ho to true, mdat pehle ho to false', () => {
 });
 
 // ── Fix4 speed P0 ──
-test('Fix4 hedge defaults: audio 8s, video 10s, search 3.5s; env override', () => {
-    assert.deepEqual(mediaDl.HEDGE_DEFAULTS, { audio: 8000, video: 10000, search: 3500 });
+test('Family3 hedge defaults: audio 3s, video 3.5s, search 2s; env override', () => {
+    assert.deepEqual(mediaDl.HEDGE_DEFAULTS, { audio: 3000, video: 3500, search: 2000 });
     delete process.env.AUDIO_HEDGE_MS; delete process.env.VIDEO_HEDGE_MS; delete process.env.SEARCH_HEDGE_MS;
-    assert.equal(mediaDl.hedgeMs('audio'), 8000);
-    assert.equal(mediaDl.hedgeMs('video'), 10000);
-    assert.equal(mediaDl.hedgeMs('search'), 3500);
+    assert.equal(mediaDl.hedgeMs('audio'), 3000);
+    assert.equal(mediaDl.hedgeMs('video'), 3500);
+    assert.equal(mediaDl.hedgeMs('search'), 2000);
     process.env.AUDIO_HEDGE_MS = '1234';
     try { assert.equal(mediaDl.hedgeMs('audio'), 1234); } finally { delete process.env.AUDIO_HEDGE_MS; }
 });
@@ -571,4 +571,68 @@ test('Fix4 chooseMovieFile: sabse chhoti adequate <=600MB, sabse bari nahi', () 
         { name: 'a.mkv', ext: '.mkv', size: 200 * MB, length: 5400, compat: 1 },
         { name: 'b.mp4', ext: '.mp4', size: 400 * MB, length: 5400, compat: 1 }
     ]).name, 'b.mp4');
+});
+
+// ── Family3 song/video speed ──
+test('Family3 Piped caps: audio <=128k, video height cap ke andar', () => {
+    const a = mediaDl.pickPipedAudio([
+        { url: 'u160', bitrate: 160000 }, { url: 'u128', bitrate: 128000 },
+        { url: 'u64', bitrate: 64000 }, { url: 'u256', bitrate: 256 }
+    ]);
+    assert.equal(a.url, 'u128');
+    assert.equal(mediaDl.pickPipedAudio([{ url: 'x', bitrate: 320000 }, { url: 'y', bitrate: 160000 }]).url, 'y');
+    assert.equal(mediaDl.pickPipedAudio([]), null);
+    const v = mediaDl.pickPipedVideo([
+        { url: 'v720', height: 720, mimeType: 'video/mp4' },
+        { url: 'v360', height: 360, mimeType: 'video/mp4' },
+        { url: 'v480only', height: 480, videoOnly: true, mimeType: 'video/mp4' },
+        { url: 'v240', height: 240, mimeType: 'video/mp4' }
+    ], 480);
+    assert.equal(v.url, 'v360');
+    assert.equal(mediaDl.pickPipedVideo([{ url: 'v720', height: 720, mimeType: 'video/mp4' }], 480), null);
+});
+
+test('Family3 disk cache: query normalize karke hit, search skip wala raasta', () => {
+    const buf = Buffer.alloc(6000, 7);
+    const video = { title: 'Test Song', url: 'https://www.youtube.com/watch?v=abcdefghijk', videoId: 'abcdefghijk', thumbnail: 'https://i.ytimg.com/x.jpg', timestamp: '3:00', author: { name: 'Singer' } };
+    mediaDl.mediaCacheRememberQuery('audio', '  Test   SONG!! ', video, { buffer: buf, ext: 'm4a' });
+    const hit = mediaDl.mediaCacheLookupQuery('audio', 'test song');
+    assert.ok(hit && hit.cached === 'disk' && hit.ext === 'm4a');
+    assert.equal(hit.buffer.length, 6000);
+    assert.equal(hit.video.title, 'Test Song');
+    assert.equal(mediaDl.mediaCacheLookupQuery('audio', 'koi aur gaana'), null);
+    assert.equal(mediaDl.normalizeQuery('  Arijit—Singh  Song! '), 'arijit singh song');
+    // video cache height ke hisab se alag
+    mediaDl.mediaCacheRememberQuery('video', 'test video', video, { buffer: buf, ext: 'mp4' }, 480);
+    assert.ok(mediaDl.mediaCacheLookupQuery('video', 'Test Video', 480));
+    assert.equal(mediaDl.mediaCacheLookupQuery('video', 'Test Video', 360), null);
+    // id-based key: youtu.be aur watch?v= ek hi cache
+    assert.equal(mediaDl.mediaCacheKey('audio', 'https://youtu.be/abcdefghijk'),
+        mediaDl.mediaCacheKey('audio', 'https://www.youtube.com/watch?v=abcdefghijk&t=5'));
+});
+
+test('Family3 thumbnail non-blocking: capWait slow card par 800ms se zyada nahi rokta', async () => {
+    process.env.WARM_POOL = '0';
+    Module._load = function (req, ...rest) { if (req === '../config') return { BOT_NAME: 'TestBot' }; return origLoad.call(this, req, ...rest); };
+    const vh = require('../lib/vidhelper');
+    Module._load = origLoad;
+    const t0 = Date.now();
+    await vh.capWait(new Promise(r => setTimeout(r, 5000)));
+    assert.ok(Date.now() - t0 < 1500, 'card wait capped hona chahiye');
+    const t1 = Date.now();
+    await vh.capWait(Promise.resolve());
+    assert.ok(Date.now() - t1 < 300, 'fast card foran');
+});
+
+test('Family3 song/video source: card cap 800ms, download card se pehle, ek SPEED line cache ke saath', () => {
+    const song = fs.readFileSync(path.join(__dirname, '..', 'plugins3', 'song.js'), 'utf8');
+    const video = fs.readFileSync(path.join(__dirname, '..', 'plugins3', 'video.js'), 'utf8');
+    for (const src of [song, video]) {
+        assert.match(src, /800/);
+        assert.doesNotMatch(src, /sleep\(3000\)|setTimeout\(r => r\(-1\), 3000\)/);
+        assert.equal((src.match(/speedLog\(/g) || []).length, 1);
+        assert.match(src, /mediaCacheLookupQuery/);
+    }
+    assert.ok(song.indexOf('const acquireAudio') < song.indexOf('const cardP'), 'download pehle, card parallel');
+    assert.ok(video.indexOf('const downloadP') < video.indexOf('const cardP'), 'download pehle, card parallel');
 });
