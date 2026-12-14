@@ -167,15 +167,21 @@ cmd({
 });
 
 // ═══════════════════════════ .ufpp (full profile photo, no crop) ═══════════════════════════
-// Research (2026-12-14, live not-acceptable ke baad): WhatsApp server profile photo
-// mein bari/non-square photo reliably accept NAHI karta — Silva khud 1080x1920 try
-// karke 640x640 par wapis gaya ("WhatsApp only accepts square profile pictures"),
-// whatsmeow ke mutabiq size 640x640 ya us se chhota, warna 406 not-acceptable.
-// 1920 lambi side wali pehli koshish isi liye reject hui. Ab dimension LADDER hai:
-// pehle asal aspect ke chhote size (640 fit, phir width 640), phir 1080 lambi side,
-// aakhir mein square STRETCH (1080, phir 640) — stretch mein poori photo square
-// frame mein bhar jati hai, side par blur/white/black background kabhi nahi aata,
-// DP tap karne par poori photo dikhti hai. Har attempt [UFPP] log hota hai.
+// Research (2026-12-14, user live test: square-stretch se shakal dab gayi — woh
+// tareeqa HATA diya, ab kabhi stretch/crop/background default nahi):
+//  • Doosre MD bots ka classic fullpp (Flash-MD waghera): Jimp scaleToFit(720,720)
+//    = asal aspect, lambi side 720, phir raw iq xmlns w:profile:picture type set,
+//    picture type=image. Un ke resize helper img ke saath preview buffer bhi
+//    banata hai (purani shakl mein dono children jate thay: image + preview;
+//    WhatsApp XMPP reference mein bhi set par image+preview dono hain).
+//  • Baileys forks (RennZSync {full:true}) bhi sirf 640x640 crop skip karke asal
+//    size/quality bhejte hain — koi khaas attr nahi. whatsmeow: size bara ho to
+//    406 not-acceptable; square lazmi honay ka koi saboot nahi mila.
+//  • Hamari pichli ladder sirf EK picture child bhejti thi aur aakhir mein
+//    square STRETCH par girti thi — wahi distorted DP user ko mili.
+// Ab ladder sirf asal-aspect size hai, pehle classic fit720 image+preview,
+// phir fit720 akela, fit640/width640/long1080/fit480 image+preview.
+// Sab reject hon to imaandaar short Urdu error — dabaa kar square NAHI lagayegi.
 // Modes: (default) full/raw = ladder | circle/blur/white/black = square canvas (sirf option)
 // Har PAIRED bot user apni hi photo badal sakta hai.
 const { isSessionUser } = require('../lib/premium-check');
@@ -213,45 +219,55 @@ function probeDims(file) {
         pr.on('error', () => resolve(null));
         pr.on('close', () => {
             const m = out.match(/Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
-            resolve(m ? { width: Number(m[1]), height: Number(m[2]) } : null);
+            if (!m) return resolve(null);
+            let width = Number(m[1]), height = Number(m[2]);
+            // EXIF rotation 90/270 ho to ffmpeg photo ghuma kar scale karta hai;
+            // dims swap na hon to asal-aspect scale bhi photo daba deta hai.
+            const rot = out.match(/rotation of (-?\d+)/) || out.match(/rotate\s*:\s*(-?\d+)/);
+            if (rot && Math.abs(Number(rot[1])) % 180 === 90) [width, height] = [height, width];
+            resolve({ width, height });
         });
     });
 }
-// Dimension ladder: server jo size accept kare wahi lag jaye, background kabhi nahi.
-// 1) fit640   asal aspect, dono side <=640 (whatsmeow limit ke andar)
-// 2) width640 asal aspect, width 640 height scaled (portrait ke liye)
-// 3) long1080 asal aspect, lambi side 1080
-// 4) stretch1080 poori photo 1080x1080 square mein bhari hui (koi side background nahi)
-// 5) stretch640  poori photo 640x640 (square, sab se reliable accept)
+// Dimension ladder: SIRF asal aspect — stretch/crop/background kabhi nahi.
+// preview='same'  -> picture type=image + type=preview (dono wahi full-aspect jpeg, classic fullpp)
+// preview='none'  -> sirf image child (Flash-MD wali shakl)
+// 1) fit720+preview  classic doosre bots wala (scaleToFit 720)
+// 2) fit720          sirf image child
+// 3) fit640+preview  whatsmeow limit ke andar
+// 4) width640+preview portrait ke liye width 640, height scaled
+// 5) long1080+preview bari quality koshish
+// 6) fit480+preview  chhota size, agar server size par sakht ho
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 function ladderDims(srcW, srcH) {
-    if (!srcW || !srcH) return [{ label: 'stretch640', width: 640, height: 640, stretch: true }];
+    if (!srcW || !srcH) return [];
     const long = Math.max(srcW, srcH);
-    const scaled = (label, scale, stretch) => ({ label, width: even(srcW * scale), height: even(srcH * scale), stretch: !!stretch });
+    const scaled = (label, scale, preview) => ({ label, width: even(srcW * scale), height: even(srcH * scale), preview });
     const all = [
-        scaled('fit640', 640 / long),
-        { label: 'width640', width: 640, height: even(640 * srcH / srcW), stretch: false },
-        scaled('long1080', 1080 / long),
-        { label: 'stretch1080', width: 1080, height: 1080, stretch: true },
-        { label: 'stretch640', width: 640, height: 640, stretch: true }
+        scaled('fit720+preview', 720 / long, 'same'),
+        scaled('fit720', 720 / long, 'none'),
+        scaled('fit640+preview', 640 / long, 'same'),
+        { label: 'width640+preview', width: 640, height: even(640 * srcH / srcW), preview: 'same' },
+        scaled('long1080+preview', 1080 / long, 'same'),
+        scaled('fit480+preview', 480 / long, 'same')
     ];
     const seen = new Set(), out = [];
     for (const d of all) {
-        const k = d.width + 'x' + d.height;
+        const k = d.width + 'x' + d.height + ':' + d.preview;
         if (seen.has(k)) continue;
         seen.add(k); out.push(d);
     }
     return out;
 }
 
-// photo ko exact WxH jpeg bana do (aspect ladder decide karta hai; stretch par poori photo bharti hai, crop/background nahi)
+// photo ko exact WxH jpeg bana do (W/H hamesha asal aspect se aate hain — stretch nahi)
 async function makeSized(buffer, width, height) {
     const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
     try {
         const inp = path.join(dir, 'in'), out = path.join(dir, 'out.jpg');
         fs.writeFileSync(inp, buffer);
-        await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', `scale=${width}:${height}:flags=lanczos,format=yuvj420p`, '-frames:v', '1', '-q:v', '3', '-map_metadata', '-1', out]);
+        await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', `scale=${width}:${height}:flags=lanczos,format=yuvj420p`, '-frames:v', '1', '-q:v', '5', '-map_metadata', '-1', out]);
         return fs.readFileSync(out);
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
@@ -269,7 +285,7 @@ async function probeBuffer(buffer) {
 // purana naam (tests/back-compat): asal aspect, lambi side maxLong
 async function makeFull(buffer, maxLong = 640) {
     const dims = await probeBuffer(buffer);
-    if (!dims) { const img = await makeSized(buffer, 640, 640); return { img, width: 640, height: 640 }; }
+    if (!dims) throw new Error('photo size nahi parha gaya');
     const scale = maxLong / Math.max(dims.width, dims.height);
     const width = even(dims.width * scale), height = even(dims.height * scale);
     return { img: await makeSized(buffer, width, height), width, height };
@@ -286,24 +302,29 @@ function ppErrorInfo(e) {
 }
 
 // Ladder chalaao: har attempt seedha w:profile:picture iq (Baileys ka 640 crop bypass).
-// attempts = [{label,width,height,img}]; aakhir mein Baileys updateProfilePicture 640 square par.
+// attempts = [{label,width,height,img,preview?,allowBaileys?}]
+// preview buffer ho to doosra child picture type=preview bhi jata hai (classic fullpp).
+// Full mode mein Baileys square fallback NAHI — sab reject hon to error, dabbi photo nahi.
 async function setOwnPP(sock, jid, attempts) {
     let lastErr = null;
     for (let i = 0; i < attempts.length; i++) {
         const a = attempts[i];
+        const content = [{ tag: 'picture', attrs: { type: 'image' }, content: a.img }];
+        if (a.preview) content.push({ tag: 'picture', attrs: { type: 'preview' }, content: a.preview });
         try {
-            await sock.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content: [{ tag: 'picture', attrs: { type: 'image' }, content: a.img }] });
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} result=ok`);
+            await sock.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content });
+            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} preview=${a.preview ? a.preview.length : 0} result=ok`);
             return { ...a, attempt: i + 1 };
         } catch (e) {
             const info = ppErrorInfo(e);
             lastErr = e;
-            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
+            console.log(`[UFPP] attempt=${i + 1}/${attempts.length} label=${a.label} size=${a.width}x${a.height} bytes=${a.img.length} preview=${a.preview ? a.preview.length : 0} result=error code=${info.code || '-'} category=${info.category} msg=${info.msg.slice(0, 120)}`);
             if (info.category === 'permission') break;   // size badalne se permission nahi milegi
         }
     }
-    // aakhri koshish: Baileys ka apna tareeqa sab se chhote square par (q50 re-encode, size masla ho to ye chal sakta hai)
-    const sq = attempts[attempts.length - 1];
+    // Baileys fallback SIRF explicit square modes ke liye (input pehle se square hai,
+    // is liye us ka crop photo nahi dabata). Full mode yahan kabhi nahi aata.
+    const sq = attempts.find(a => a.allowBaileys);
     if (sq && typeof sock.updateProfilePicture === 'function' && ppErrorInfo(lastErr).category !== 'permission') {
         try {
             await sock.updateProfilePicture(jid, sq.img, { width: sq.width, height: sq.height });
@@ -388,13 +409,22 @@ cmd({
         if (mode === 'circle' || mode === 'blur' || mode === 'white' || mode === 'black') {
             // square canvas option bhi 640 par (800 server reject kar sakta hai)
             const img = await makeSquare(buf, mode === 'circle' ? 'blur' : mode, 640, mode === 'circle' ? 0.8 : 1);
-            attempts = [{ label: mode + '640', width: 640, height: 640, img }];
+            attempts = [{ label: mode + '640', width: 640, height: 640, img, preview: img, allowBaileys: true }];
         } else {
             const src = await probeBuffer(buf);
             console.log('[UFPP] mode=' + mode + ' src=' + (src ? src.width + 'x' + src.height : 'unknown') + ' srcBytes=' + buf.length);
             attempts = [];
-            for (const d of ladderDims(src && src.width, src && src.height)) {
-                attempts.push({ ...d, img: await makeSized(buf, d.width, d.height) });
+            const dims = ladderDims(src && src.width, src && src.height);
+            if (!dims.length) {
+                // size na parha jaye to asal photo jaisi hai waisi bhejo — square dabaa kar kabhi nahi
+                attempts.push({ label: 'rawOriginal+preview', width: 0, height: 0, img: buf, preview: buf });
+            }
+            const imgCache = new Map();
+            for (const d of dims) {
+                const k = d.width + 'x' + d.height;
+                if (!imgCache.has(k)) imgCache.set(k, await makeSized(buf, d.width, d.height));
+                const img = imgCache.get(k);
+                attempts.push({ ...d, img, preview: d.preview === 'same' ? img : null });
             }
         }
         const done = await setOwnPP(target, me, attempts);
@@ -405,7 +435,7 @@ cmd({
     } catch (e) {
         await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
         const cat = ppErrorInfo(e).category;
-        const why = cat === 'size-reject' ? 'WhatsApp ne photo ka size accept nahi kiya — dusri photo try karo.'
+        const why = cat === 'size-reject' ? 'WhatsApp ne poori (bina crop) photo accept nahi ki, is liye dabaa kar square nahi lagayi. Chaho to ' + p + 'ufpp blur likh kar try karo.'
             : cat === 'permission' ? 'WhatsApp ne permission nahi di — thori dair baad try karo.'
             : cat === 'network' ? 'Connection ka masla hai — dobara try karo.'
             : 'Dobara try karo, na ho to dusri photo lagao.';
