@@ -263,3 +263,46 @@ test('patch-baileys scratch: mediatype + media-maps idempotent, getMediaType asa
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('numbered packs: parse, list, invalid', () => {
+    const { parsePackNumber, packListText, PACKS } = require('../lib/premiumpacks');
+    assert.deepEqual(parsePackNumber(''), { kind: 'none' });
+    assert.deepEqual(parsePackNumber('1'), { kind: 'pack', n: 1 });
+    assert.deepEqual(parsePackNumber(' 5 '), { kind: 'pack', n: 5 });
+    assert.equal(parsePackNumber('6').kind, 'invalid');
+    assert.equal(parsePackNumber('0').kind, 'invalid');
+    assert.equal(parsePackNumber('abc').kind, 'invalid');
+    assert.equal(PACKS.length, 5);
+    const list = packListText();
+    for (let i = 1; i <= 5; i++) assert.match(list, new RegExp(`Premium Pack ${i}`));
+    assert.match(list, /\.premiumsticker 1/);
+});
+
+test('numbered packs: har pack 4 distinct original stickers, PNG valid', () => {
+    const { PACKS, renderStickerPng } = require('../lib/premiumpacks');
+    const crypto = require('crypto');
+    const seen = new Set();
+    for (const pack of PACKS) {
+        assert.equal(pack.shapes.length, 4);
+        for (let i = 0; i < 4; i++) {
+            const png = renderStickerPng(pack, pack.shapes[i], i);
+            assert.equal(png.toString('ascii', 1, 4), 'PNG');
+            assert.equal(png.readUInt32BE(16), 512);
+            assert.equal(png.readUInt32BE(20), 512);
+            const h = crypto.createHash('sha256').update(png).digest('hex');
+            assert.ok(!seen.has(h), 'sticker duplicate nahi hona chahiye');
+            seen.add(h);
+        }
+    }
+    assert.equal(seen.size, 20);
+});
+
+test('plugin numbered pack path: list, invalid, no FIRST_PARTY', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'premiumsticker.js'), 'utf8');
+    assert.match(src, /buildNumberedPack/);
+    assert.match(src, /packListText/);
+    assert.match(src, /publisher: 'AhmadShahzad-MD'/);
+    assert.doesNotMatch(src, /FIRST_PARTY/);
+    const lib = fs.readFileSync(path.join(__dirname, '..', 'lib', 'premiumpacks.js'), 'utf8');
+    assert.doesNotMatch(lib, /FIRST_PARTY/);
+});

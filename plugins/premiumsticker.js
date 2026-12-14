@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { tmpdir } = require('os');
 const { cmd } = require('../arslan');
 const { sendStickerPack } = require('../lib/stickerpack');
+const { packListText, buildNumberedPack, parsePackNumber } = require('../lib/premiumpacks');
 
 const MAX_INPUT = 20 * 1024 * 1024;
 
@@ -91,14 +92,36 @@ async function downloadOwn(m, kind) {
 cmd({
     pattern: 'premiumsticker',
     alias: ['psticker', 'premiumstiker'],
-    desc: 'Photo/sticker ko premium sticker banao',
+    desc: 'Premium sticker pack 1-5 lo',
     category: 'image',
     react: '👑',
-    use: '.premiumsticker (photo/sticker par reply karo)',
+    use: '.premiumsticker 1 (1 se 5 tak pack number)',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const reply = ctx.reply;
     try {
+        // Numbered pack: .premiumsticker 1..5, reply ki shart nahi.
+        const sel = parsePackNumber(ctx.q);
+        if (sel.kind === 'pack') {
+            const built = await buildNumberedPack(sel.n);
+            const trayPng = await toTrayPng(built.webps[0]);
+            try {
+                await sendStickerPack(conn, ctx.from, {
+                    webps: built.webps, trayPng,
+                    name: built.pack.name,
+                    publisher: 'AhmadShahzad-MD',
+                    description: `${built.pack.name} (${built.pack.theme}) — AhmadShahzad-MD`
+                });
+            } catch (e) {
+                console.error('[premiumsticker] pack fail, single sticker fallback:', e.message);
+                await conn.sendMessage(ctx.from, premiumContent(built.webps[0]), { quoted: mek });
+                return reply('👑 Pack nahi ban saka, premium sticker bhej diya hai.');
+            }
+            return;
+        }
+        if (sel.kind === 'invalid') {
+            return reply('❌ Pack number 1 se 5 tak hai.\n\n' + packListText());
+        }
         let buffer = null;
         let kind = null;
         const q = m.quoted;
@@ -110,7 +133,7 @@ cmd({
             buffer = await downloadOwn(m, kind);
         }
         if (!buffer || !buffer.length) {
-            return reply('👑 *Premium Sticker*\nKisi photo, sticker ya chhoti video par reply karke `.premiumsticker` likho, wo premium sticker ban kar aayega.');
+            return reply(packListText());
         }
         if (buffer.length > MAX_INPUT) {
             return reply('❌ File bohat bari hai. Chhoti photo/video par try karo.');
