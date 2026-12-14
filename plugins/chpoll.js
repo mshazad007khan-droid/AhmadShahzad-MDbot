@@ -1,4 +1,8 @@
-// plugins/chpoll.js (v12 — command ka asal naam ab .chvote)
+// plugins/chpoll.js (v13 — .chvote; v13: jawab hamesha aayega —
+// immediate progress reply, har stage bounded, watchdog stage ke
+// saath short Urdu error; pehle prepare() ke baad pehla reply tha aur
+// resolve/fetch ladder minutes khamosh reh sakta tha, sirf react
+// dikhta tha)
 //  .chvote <channel post link> <option>   -> SAB connected bot users (sessions) ki taraf se vote
 //  .chvoteme <link> <option>              -> sirf apne account se vote
 //  .pollstats                             -> kitne users connected hain
@@ -25,22 +29,31 @@ const HELP =
 🙋 Sirf apna vote: .chvoteme <link> <option>
 🔁 Purana naam .chpoll bhi chalta hai`;
 
-async function prepare(conn, args, reply) {
+async function prepare(conn, args, reply, onStage) {
+    const stage = (x) => { try { if (onStage) onStage(x); } catch (_) {} };
     const link = args[0];
     const choice = args.slice(1).join(' ').replace(/^["']|["']$/g, '').trim();
     if (!link || !choice) { await reply(HELP); return null; }
     if (!/whatsapp\.com\/channel\//.test(link) && !/@newsletter/.test(link)) { await reply('❌ *Link galat hai.* Poll wali post ka link do (…/1673) ya channel JID.'); return null; }
 
+    stage('channel dhoondh raha hoon');
     const resolved = await voter.resolveChannelLink(conn, link);
     if (!resolved.ok) {
-        const tried = (resolved.sources && resolved.sources.length) ? resolved.sources.join(', ') : 'cache, panel, page, mex';
-        await reply('❌ *Channel nahi mila.*\n🔍 Try kiya: ' + tried + '\n💡 Channel ko panel mein add karo, ya JID se try karo: .chvote 120363...@newsletter/1673 2');
+        if (resolved.reason === 'resolve-timeout') {
+            await reply('⏳ *Channel dhoondhne mein time lag gaya* (server jawab nahi de raha). Dobara try karo, ya JID se: .chvote 120363...@newsletter/1673 2');
+        } else {
+            const tried = (resolved.sources && resolved.sources.length) ? resolved.sources.join(', ') : 'cache, panel, page, mex';
+            await reply('❌ *Channel nahi mila.*\n🔍 Try kiya: ' + tried + '\n💡 Channel ko panel mein add karo, ya JID se try karo: .chvote 120363...@newsletter/1673 2');
+        }
         return null;
     }
+    stage('channel mil gaya, poll dhoondh raha hoon');
+    await reply('✅ Channel mil gaya — poll dhoondh raha hoon…').catch(() => {});
     let info = null;
     try { info = await voter.fetchPollOptions(conn, resolved.channelJid, resolved.serverId); } catch (_) {}
     if (!resolved.serverId && info && info.serverId) resolved.serverId = info.serverId;
     if (!resolved.serverId) { await reply('❌ *Poll nahi mili.* Poll wali post ka poora link do (…/1673).'); return null; }
+    stage('option check kar raha hoon');
     const options = info && info.options;
     const parsed = voter.parseOption(choice, options);
     if (!parsed.ok) {
@@ -59,6 +72,23 @@ async function prepare(conn, args, reply) {
     return { resolved, option: parsed.option, options };
 }
 
+
+// v13 watchdog: command kitna bhi atak jaye, itne time par stage ke
+// saath jawab zaroor aayega — khamoshi kabhi nahi. Kaam background
+// mein chalta rahe to final summary baad mein bhi aa sakti hai.
+function startWatchdog(reply, getStage, ms) {
+    let done = false;
+    const t = setTimeout(() => {
+        if (done) return;
+        reply('⏳ *Thora time lag raha hai* — abhi stage: ' + getStage() + '.\nAgar 1 minute mein final jawab na aaye to dobara try karo.').catch(() => {});
+    }, ms);
+    if (t.unref) t.unref();
+    return () => { done = true; clearTimeout(t); };
+}
+const shortErr = (err, stage) =>
+    '❌ *CHVOTE ruk gaya* (stage: ' + stage + '). Dobara try karo.' +
+    (err && err.message ? '\n⚠️ ' + String(err.message).slice(0, 80) : '');
+
 cmd({
     pattern: 'chvote',
     alias: ['chpoll', 'cpoll', 'pollvote', 'channelpoll', 'masspoll', 'mpoll', 'bulkvote', 'voteall'],
@@ -69,12 +99,17 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const { args, reply, from } = ctx;
+    let stageNow = 'shuru';
+    const stopWatchdog = startWatchdog(reply, () => stageNow, 60000);
     try {
         if (!(ctx.isOwner || ctx.isMe || isSessionUser(ctx))) return reply('*YEH COMMAND SIRF PAIRED BOT USER / OWNER KE LIYE HAI 😎*');
         const stats = voter.getAccountStats();
         if (!stats.total) return reply('❌ Koi user connected nahi.');
-        const p = await prepare(conn, args, reply);
+        if (!args[0] || !args[1]) return reply(HELP);
+        await reply('🗳️ *CHVOTE shuru* — channel dhoondh raha hoon, thora wait…').catch(() => {});
+        const p = await prepare(conn, args, reply, (x) => { stageNow = x; });
         if (!p) return;
+        stageNow = 'vote bhej raha hoon';
         const { resolved, option } = p;
 
         await reply(`🗳️ *VOTING*\n👥 Users: *${stats.total}*\n✅ Option: *${option}*\n🎯 Poll: #${resolved.serverId}\n_(har user ke beech chhota gap hai — thora wait)_`);
@@ -95,7 +130,8 @@ cmd({
 ✅ Vote hue : *${r.success}*
 ❌ Fail     : ${r.failed}${r.uncertain ? `\n❔ Ack nahi mila: ${r.uncertain} (vote gaya ho sakta hai — tally dekho)` : ''}
 🎯 Option   : *${option}* (poll #${resolved.serverId})${r.tallyAfter != null && r.tallyBefore != null ? `\n📊 Votes    : ${r.tallyBefore} → *${r.tallyAfter}*` : ''}${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}`);
-    } catch (err) { return reply(`❌ ${err.message}`); }
+    } catch (err) { return reply(shortErr(err, stageNow)); }
+    finally { stopWatchdog(); }
 });
 
 cmd({
@@ -108,14 +144,20 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const { args, reply } = ctx;
+    let stageNow = 'shuru';
+    const stopWatchdog = startWatchdog(reply, () => stageNow, 45000);
     try {
-        const p = await prepare(conn, args, reply);
+        if (!args[0] || !args[1]) return reply(HELP);
+        await reply('🗳️ *CHVOTEME shuru* — channel dhoondh raha hoon, thora wait…').catch(() => {});
+        const p = await prepare(conn, args, reply, (x) => { stageNow = x; });
         if (!p) return;
+        stageNow = 'vote bhej raha hoon';
         const r = await voter.voteOneAccount(conn, p.resolved.channelJid, p.resolved.serverId, p.option);
         return reply(r.ok ? `✅ *VOTE SENT*\n🎯 Poll #${p.resolved.serverId}\n✅ Option: *${p.option}*`
             : r.uncertain ? '❔ *Vote bheja, ack nahi mila* — poll par tally check karo, vote gaya ho sakta hai.'
             : '❌ *Vote reject ho gaya.* Poll link/option dobara check karo.');
-    } catch (err) { return reply(`❌ ${err.message}`); }
+    } catch (err) { return reply(shortErr(err, stageNow)); }
+    finally { stopWatchdog(); }
 });
 
 cmd({

@@ -239,10 +239,14 @@ function fakeSock(id, posts, opts = {}) {
     await ok('v4 subscribed list invite match (mex metadata fail, list JSON)', async () => {
         global.__chJidCache = new Map(); delete global.__ownChannelJids;
         const sock = fakeSock('923001@s.whatsapp.net', [], { metaFail: true });
-        sock.query = async () => ({ tag: 'iq', attrs: {}, content: [{ tag: 'result', attrs: { format: 'json' },
-            content: Buffer.from(JSON.stringify({ data: { xwa2_newsletter_subscribed: [
-                { id: '120363111222333444@newsletter', thread_metadata: { invite: 'SUBCODE1', name: { text: 'Sub Chan' } } }
-            ] } })) }] });
+        sock.query = async (node) => {
+            const qid = node && node.content && node.content[0] && node.content[0].attrs && node.content[0].attrs.query_id;
+            if (qid === '6620195908089573') return { tag: 'iq', attrs: {}, content: [{ tag: 'result', attrs: {}, content: Buffer.from('argo-bina-jid') }] };
+            return { tag: 'iq', attrs: {}, content: [{ tag: 'result', attrs: { format: 'json' },
+                content: Buffer.from(JSON.stringify({ data: { xwa2_newsletter_subscribed: [
+                    { id: '120363111222333444@newsletter', thread_metadata: { invite: 'SUBCODE1', name: { text: 'Sub Chan' } } }
+                ] } })) }] };
+        };
         global.activeSockets = new Map([['923001', sock]]);
         const r = await voter.resolveChannelLink(sock, 'https://whatsapp.com/channel/SUBCODE1/3');
         assert.strictEqual(r.ok, true);
@@ -346,6 +350,74 @@ function fakeSock(id, posts, opts = {}) {
         assert.strictEqual(voter.pickOption('1', null), null);
         assert.strictEqual(voter.pickOption('B', []), null);
         assert.strictEqual(voter.parseOption('B', null).reason, 'options-unknown');
+    });
+
+
+    await ok('v7 raw mex poora payload scan: JID 200 char se aage bhi milta hai', async () => {
+        // argo payload jisme naam/description pehle, JID 200-char preview se aage
+        const payload = Buffer.concat([
+            Buffer.from('Bz' + 'x'.repeat(400) + 'Channel Name Description '),
+            Buffer.from('120363407571099651@newsletter'),
+            Buffer.from('1793tail')
+        ]);
+        assert.strictEqual(voter.scanNodeForJid({ tag: 'iq', content: [{ tag: 'result', content: payload }] }),
+            '120363407571099651@newsletter');
+        assert.strictEqual(voter.scanNodeForJid({ tag: 'iq', content: [{ tag: 'result', content: Buffer.from('koi jid nahi') }] }), null);
+        const sock = fakeSock('923001@s.whatsapp.net', []);
+        let seenQid = null, seenVars = null;
+        sock.query = async (node) => {
+            seenQid = node.content[0].attrs.query_id;
+            seenVars = JSON.parse(node.content[0].content.toString());
+            return { tag: 'iq', attrs: {}, content: [{ tag: 'result', attrs: { format: 'argo' }, content: payload }] };
+        };
+        const jid = await voter.rawMexResolve(sock, '0029Vb8oQtn4Y9IqAIzVem0D');
+        assert.strictEqual(jid, '120363407571099651@newsletter');
+        assert.strictEqual(seenQid, '6620195908089573');
+        assert.deepStrictEqual(seenVars.variables.input, { key: '0029Vb8oQtn4Y9IqAIzVem0D', type: 'INVITE' });
+    });
+
+    await ok('v7 resolve hang nahi: mex kabhi jawab na de to budget par timeout jawab', async () => {
+        global.__chJidCache = new Map(); delete global.__ownChannelJids;
+        voter._setPageFetcherForTest(async () => null);
+        voter._setBudgetsForTest({ RESOLVE_BUDGET_MS: 1500, MEX_BUDGET_MS: 600, SUBSCRIBED_BUDGET_MS: 600, PAGE_BUDGET_MS: 300 });
+        const hang = fakeSock('923001@s.whatsapp.net', []);
+        hang.query = () => new Promise(() => {}); // kabhi resolve nahi
+        hang.newsletterMetadata = () => new Promise(() => {});
+        global.activeSockets = new Map([['923001', hang]]);
+        const t0 = Date.now();
+        const r = await voter.resolveChannelLink(hang, 'https://whatsapp.com/channel/HANGCODE1/122');
+        const took = Date.now() - t0;
+        assert.strictEqual(r.ok, false);
+        assert.ok(took < 4000, 'resolve budget se zyada ruka: ' + took + 'ms');
+        voter._setBudgetsForTest({ RESOLVE_BUDGET_MS: 25000, MEX_BUDGET_MS: 8000, SUBSCRIBED_BUDGET_MS: 8000, PAGE_BUDGET_MS: 6000 });
+    });
+
+    await ok('v7 mex parallel: slow session fast ko nahi rokta', async () => {
+        global.__chJidCache = new Map(); delete global.__ownChannelJids;
+        const slow = fakeSock('923001@s.whatsapp.net', []);
+        slow.query = () => new Promise(res => setTimeout(() => res({ tag: 'iq', content: [] }), 3000));
+        slow.newsletterMetadata = () => new Promise(res => setTimeout(() => res({ id: '120363000000000001@newsletter' }), 3000));
+        const fast = fakeSock('923002@s.whatsapp.net', []);
+        fast.query = async () => ({ tag: 'iq', content: [{ tag: 'result', content: Buffer.from('zz120363407571099651@newsletter') }] });
+        global.activeSockets = new Map([['923001', slow], ['923002', fast]]);
+        const t0 = Date.now();
+        const r = await voter.resolveChannelLink(slow, 'https://whatsapp.com/channel/PARCODE1/122');
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.channelJid, '120363407571099651@newsletter');
+        assert.strictEqual(r.source, 'mex-raw-scan');
+        assert.ok(Date.now() - t0 < 2000, 'parallel resolve slow raha');
+    });
+
+    await ok('v7 poll fetch hang nahi: fetch kabhi jawab na de to budget par null', async () => {
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 1200, FETCH_ONE_MS: 500 });
+        const hang = fakeSock('923001@s.whatsapp.net', []);
+        hang.newsletterFetchMessages = () => new Promise(() => {});
+        global.activeSockets = new Map();
+        const t0 = Date.now();
+        const info = await voter.fetchPollOptions(hang, '120363407571099651@newsletter', '122');
+        assert.strictEqual(info, null);
+        assert.ok(Date.now() - t0 < 3500, 'fetch budget se zyada ruka');
+        voter._setBudgetsForTest({ FETCH_BUDGET_MS: 18000, FETCH_ONE_MS: 6000 });
     });
 
     console.log(`\n${passed} pass`);
