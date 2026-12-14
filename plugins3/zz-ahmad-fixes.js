@@ -2,7 +2,7 @@
 //   .antibot on|off|status|allow|unallow   — group mein dusron ke bot pakdo (warn -> remove)
 //   .count <N> [down]  /  .count stop      — N message (1..N) usi chat mein
 //   .getpp [number | @user | reply]        — profile photo
-//   .ufpp [blur|white|black]               — apni profile photo bina crop kiye (photo par reply karke)
+//   .ufpp                                  — apni profile photo POORI, bina crop, bina background (photo par reply karke)
 const { cmd } = require('../ahmadcore');
 const config = require('../config');
 const antibot = require('../lib/antibot');
@@ -167,10 +167,13 @@ cmd({
 });
 
 // ═══════════════════════════ .ufpp (full profile photo, no crop) ═══════════════════════════
-// v14: WhatsApp profile photo hamesha gol/square dikhata hai, isliye lambi ya chaudi photo kat jati thi.
-//      Ab poori photo ek square canvas ke beech mein aati hai (koi hissa nahi katta), baaki jagah usi photo ka dhundhla background.
-//      Modes: (default) full = poori photo + blur bg | circle = gol dikhne par bhi poori | blur | white | black | raw = asal size (WhatsApp kaat sakta hai)
-//      Ab har PAIRED bot user apni hi photo badal sakta hai (pehle sirf owner).
+// Research (2026-12-14): doosre bots photo ko square canvas par NAHI lagate — asal aspect
+// ratio wali poori photo seedha w:profile:picture iq se bhejte hain (Baileys ka
+// generateProfilePicture 640x640 crop karta hai, isliye usay bypass karna padta hai;
+// fallback mein dimensions asal size ke diye jate hain taake resize crop na kare).
+// Isi liye unki DP poori lagti hai, side par blur/white/black background nahi aata.
+// Modes: (default) full/raw = asal aspect poori photo | circle/blur/white/black = square canvas (purana tareeqa, sirf option)
+// Har PAIRED bot user apni hi photo badal sakta hai.
 const { isSessionUser } = require('../lib/premium-check');
 const vipui = require('../lib/vipui');
 
@@ -197,26 +200,51 @@ async function makeSquare(buffer, mode = 'blur', size = 800, scale = 1) {
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
 
-// asal aspect ratio (lambi side max 1280) — WhatsApp server isse square mein kaat sakta hai
-async function makeRaw(buffer) {
+// asal aspect ratio, poori photo (lambi side max 1920) — koi crop nahi, koi background nahi
+function probeDims(file) {
+    return new Promise((resolve) => {
+        const { spawn } = require('child_process');
+        const pr = spawn(ffmpegBin(), ['-hide_banner', '-i', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        pr.stdout.on('data', d => { out += d; }); pr.stderr.on('data', d => { out += d; });
+        pr.on('error', () => resolve(null));
+        pr.on('close', () => {
+            const m = out.match(/Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
+            resolve(m ? { width: Number(m[1]), height: Number(m[2]) } : null);
+        });
+    });
+}
+async function makeFull(buffer) {
     const dir = path.join(os.tmpdir(), 'ufpp-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
     try {
         const inp = path.join(dir, 'in'), out = path.join(dir, 'full.jpg');
         fs.writeFileSync(inp, buffer);
-        const vf = "scale=w='if(gt(iw,ih),min(1280,iw),-2)':h='if(gt(iw,ih),-2,min(1280,ih))'";
+        const dims = await probeDims(inp);
+        let vf, width, height;
+        if (dims && dims.width && dims.height) {
+            const scale = Math.min(1, 1920 / Math.max(dims.width, dims.height));
+            width = Math.max(2, Math.round(dims.width * scale / 2) * 2);
+            height = Math.max(2, Math.round(dims.height * scale / 2) * 2);
+            vf = `scale=${width}:${height}:flags=lanczos`;
+        } else {
+            vf = "scale=w='if(gt(iw,ih),min(1920,iw),-2)':h='if(gt(iw,ih),-2,min(1920,ih))'";
+        }
         await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-vf', vf, '-frames:v', '1', '-q:v', '2', out]);
-        return fs.readFileSync(out);
+        const img = fs.readFileSync(out);
+        if (!width) { const d2 = await probeDims(out); if (d2) { width = d2.width; height = d2.height; } }
+        return { img, width, height };
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 }
 
 // Profile photo set: seedha WhatsApp ko image bhejte hain (Baileys apna 640 resize na kare); na chale to Baileys ka tareeqa.
-async function setOwnPP(sock, jid, img) {
+async function setOwnPP(sock, jid, img, dims) {
     try {
         await sock.query({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' }, content: [{ tag: 'picture', attrs: { type: 'image' }, content: img }] });
         return 'direct';
     } catch (e) {
-        await sock.updateProfilePicture(jid, img);
+        // fallback: asal dimensions do taake Baileys 640x640 crop na kare
+        await sock.updateProfilePicture(jid, img, dims && dims.width ? { width: dims.width, height: dims.height } : undefined);
         return 'baileys';
     }
 }
@@ -265,7 +293,7 @@ cmd({
     desc: 'Apni profile photo bina crop kiye (poori photo) lagao',
     category: 'tools',          // (owner nahi) — har paired bot user apni photo badal sake; check neeche khud hota hai
     react: '🖼️',
-    use: '.ufpp [full|circle|blur|white|black|raw]  (photo par reply karke ya photo ke caption mein)',
+    use: '.ufpp  (photo par reply karke ya photo ke caption mein — poori photo, bina crop)',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const { reply, args } = ctx;
@@ -278,11 +306,7 @@ cmd({
         return reply(vipui.box('UFPP · FULL DP', [
             '🖼️ Kisi *photo par reply* karke likho:',
             '',
-            `➜ *${p}ufpp*  ${vipui.smallCaps('poori photo, bina crop')}`,
-            `➜ *${p}ufpp circle*  ${vipui.smallCaps('gol dikhe tab bhi poori')}`,
-            `➜ *${p}ufpp blur*  ${vipui.smallCaps('dhundhla background')}`,
-            `➜ *${p}ufpp white* / *black*  ${vipui.smallCaps('seedha rang')}`,
-            `➜ *${p}ufpp raw*  ${vipui.smallCaps('asal size (kat sakti hai)')}`,
+            `➜ *${p}ufpp*  ${vipui.smallCaps('poori photo, bina crop, bina background')}`,
             '',
             '✨ Sirf *apni* profile photo badalti hai.'
         ], { icon: '🖼️' }));
@@ -291,19 +315,19 @@ cmd({
     try {
         conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
         const me = String(target.user.id).split(':')[0].split('@')[0] + '@s.whatsapp.net';
-        let img;
-        if (mode === 'raw') img = await makeRaw(buf);
-        else if (mode === 'circle') img = await makeSquare(buf, 'blur', 800, 0.8);
-        else if (mode === 'full') img = await makeSquare(buf, 'blur', 800, 1);
-        else img = await makeSquare(buf, mode, 800, 1);
-        await setOwnPP(target, me, img);
+        let img, dims;
+        if (mode === 'circle') img = await makeSquare(buf, 'blur', 800, 0.8);
+        else if (mode === 'blur' || mode === 'white' || mode === 'black') img = await makeSquare(buf, mode, 800, 1);
+        else { const full = await makeFull(buf); img = full.img; dims = full; }
+        console.log('[UFPP] mode=' + mode + ' size=' + (dims ? dims.width + 'x' + dims.height : '800x800') + ' bytes=' + img.length);
+        await setOwnPP(target, me, img, dims);
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
-        const label = { full: 'Poori photo (bina crop)', circle: 'Poori photo (gol mein bhi)', blur: 'Blur background', white: 'White background', black: 'Black background', raw: 'Asal size' }[mode];
-        return conn.sendMessage(ctx.from, { text: vipui.box('DP UPDATED', [`✅ Profile photo badal gayi`, `🎨 Style ➜ ${label}`, '', `💡 ${p}ufpp · ${p}ufpp circle · ${p}ufpp blur · ${p}ufpp white · ${p}ufpp black`], { icon: '🖼️' }) }, { quoted: mek });
+        const label = { full: 'Poori photo (bina crop, bina background)', circle: 'Poori photo (gol mein bhi)', blur: 'Blur background', white: 'White background', black: 'Black background', raw: 'Poori photo (bina crop)' }[mode];
+        return conn.sendMessage(ctx.from, { text: vipui.box('DP UPDATED', [`✅ Profile photo badal gayi`, `🎨 Style ➜ ${label}`, '', `💡 ${p}ufpp = poori photo bina crop`], { icon: '🖼️' }) }, { quoted: mek });
     } catch (e) {
         await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
         return reply('❌ Profile photo set nahi hui: ' + (e.message || e));
     }
 });
 
-module.exports = { makeSquare };
+module.exports = { makeSquare, makeFull };
