@@ -9,7 +9,15 @@ const P = () => config.PREFIX || '.';
 const MAX_REPLY = 1000; // reply form: zyada se zyada 1000 messages (user ki demand)
 const running = new Map(); // chat -> token, .repeat stop ke liye
 const MAX_TEXT = 1000;  // text form: zyada se zyada 1000 lines
+const MSG_GAP = 350;    // har message ke baad 350ms gap
+const BATCH = 50;       // har 50 messages ke baad...
+const BATCH_GAP = 10000; // ...10 second ka lamba gap (risk kam karne ke liye)
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+// Gap ke dauraan .repeat stop aaye to foran ruk jao, poora gap na kaato
+async function waitGap(ms, token) {
+    const end = Date.now() + ms;
+    while (!token.stop && Date.now() < end) await sleep(Math.min(250, end - Date.now()));
+}
 
 // Quoted message ka text har shakl se nikaalo (conversation / extended / caption / wrapper)
 function unwrap(msg) {
@@ -74,7 +82,7 @@ cmd({
             for (let i = 0; i < n; i++) {
                 if (token.stop) break;
                 await conn.sendMessage(from, { text: sentence });
-                if (i < n - 1) await sleep(350);
+                if (i < n - 1) await waitGap((i + 1) % BATCH === 0 ? BATCH_GAP : MSG_GAP, token);
             }
         } finally {
             if (running.get(from) === token) running.delete(from);
