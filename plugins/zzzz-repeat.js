@@ -6,8 +6,9 @@ const { cmd } = require('../arslan');
 const config = require('../config');
 
 const P = () => config.PREFIX || '.';
-const MAX_REPLY = 20;   // reply form: zyada se zyada 20 messages (spam/ban se bachao)
-const MAX_TEXT = 50;    // purani text form ki had waise hi
+const MAX_REPLY = 1000; // reply form: zyada se zyada 1000 messages (user ki demand)
+const running = new Map(); // chat -> token, .repeat stop ke liye
+const MAX_TEXT = 1000;  // text form: zyada se zyada 1000 lines
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // Quoted message ka text har shakl se nikaalo (conversation / extended / caption / wrapper)
@@ -54,26 +55,40 @@ cmd({
     const reply = ctx.reply;
     const from = ctx.from || mek?.key?.remoteJid;
 
+    // Form 0: .repeat stop -> chal raha repeat band
+    if (/^stop$/i.test(q)) {
+        const token = running.get(from);
+        if (token) { token.stop = true; return reply('🛑 Repeat band kar diya.'); }
+        return reply('ℹ️ Is chat mein koi repeat nahi chal raha.');
+    }
+
     // Form 1: reply + sirf number  ->  wahi sentence utni dafa, alag messages
-    const onlyNum = q.match(/^(\d{1,3})$/);
+    const onlyNum = q.match(/^(\d{1,4})$/);
     if (onlyNum) {
         const sentence = quotedText(mek, m);
         if (!sentence) return reply(`📝 Kisi sentence par *reply* karke likho: *${P()}repeat 5*`);
         const n = Math.min(Math.max(parseInt(onlyNum[1], 10) || 0, 1), MAX_REPLY);
-        for (let i = 0; i < n; i++) {
-            await conn.sendMessage(from, { text: sentence });
-            if (i < n - 1) await sleep(350);
+        const token = { stop: false };
+        running.set(from, token);
+        try {
+            for (let i = 0; i < n; i++) {
+                if (token.stop) break;
+                await conn.sendMessage(from, { text: sentence });
+                if (i < n - 1) await sleep(350);
+            }
+        } finally {
+            if (running.get(from) === token) running.delete(from);
         }
         return;
     }
 
     // Form 2: purani wali .repeat 5 hello  ->  ek message mein lines (waise hi)
-    const withText = q.match(/^(\d{1,3})\s+([\s\S]+)$/);
+    const withText = q.match(/^(\d{1,4})\s+([\s\S]+)$/);
     if (withText) {
         const n = Math.min(Math.max(parseInt(withText[1], 10) || 0, 1), MAX_TEXT);
-        return reply(Array(n).fill(withText[2].trim()).join('\n').slice(0, 3000));
+        return reply(Array(n).fill(withText[2].trim()).join('\n').slice(0, 60000));
     }
 
     // Form 3: reply hai magar number nahi / ghalat input
-    return reply(`📝 *Use:* sentence par reply karke *${P()}repeat 5*\nYa: *${P()}repeat 5 hello*`);
+    return reply(`📝 *Use:* sentence par reply karke *${P()}repeat 5*\nYa: *${P()}repeat 5 hello*\nMax *1000* dafa, band karne ke liye *${P()}repeat stop*`);
 });
