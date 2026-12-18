@@ -232,5 +232,5 @@ cmd({
     react: "📱",
     use: ".ownernumber"
 }, async (conn, mek, m, { reply }) => {
-    return reply("📱 *OWNER NUMBER*\n\n+923264931117\n💬 https://wa.me/923264931117\n\n⚠️ Ye number badla nahi ja sakta aur koi dusra owner nahi ban sakta.");
+    return reply("📱 *OWNER NUMBER*\n\n+923401571917\n💬 https://wa.me/923401571917\n\n⚠️ Ye number badla nahi ja sakta aur koi dusra owner nahi ban sakta.");
 });
