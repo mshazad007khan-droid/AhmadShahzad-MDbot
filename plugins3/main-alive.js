@@ -27,7 +27,7 @@ async (conn, mek, m, { from, reply }) => {
 *┃📝 ${(() => { try { return require('../lib/userbrand').peek(conn).desc || ''; } catch (_) { return ''; } })() || 'Online & ready'}*
 *┃👑 MODE :❯ ${(config.WORK_TYPE || 'public').toUpperCase()}*
 *┃👑 OWNER :❯ ${config.OWNER_NAME}*
-*┃📞 CONTACT :❯ wa.me/${config.OWNER_NUMBER}*
+*┃📞 CONTACT :❯ wa.me/${(() => { try { return require('../lib/userbrand').peek(conn).ownerNumber; } catch (_) { return ''; } })() || config.OWNER_DISPLAY_NUMBER || config.OWNER_NUMBER}*
 *┃👑 PREFIX :❯ ❮ ${config.PREFIX || '.'} ❯*
 *┃👑 VERSION :❯ 2.4.0*
 *┃👑 TOTAL CMNDS :❯ ❮ ${totalCmds} ❯*

@@ -153,6 +153,37 @@ function getHeaderMedia(conn, prepareWAMessageMedia, timeoutMs) {
     return upload;
 }
 
+// v33: MENU CARDS KA VIDEO HEADER — chhoti (≈45KB, 3s, 360px, bina awaaz) video, GIF-style: khud-ba-khud auto-play + loop.
+// Chhoti jpeg thumbnail saath jati hai taake slow net par bhi card foran dikhe. Upload ek baar, phir 20 min cache (har number ka alag).
+const CARD_VIDEO_FILE = path.join(__dirname, '..', 'data', 'assets', 'menu-card.mp4');
+const CARD_VIDEO_THUMB = path.join(__dirname, '..', 'data', 'assets', 'menu-card-thumb.jpg');
+const cardVideoCache = new Map();   // number -> { at, promise }
+function getCardVideoMedia(conn, prepareWAMessageMedia, timeoutMs) {
+    if (!fs.existsSync(CARD_VIDEO_FILE)) return Promise.reject(new Error('menu-card.mp4 nahi mili'));
+    const num = String((conn.user && conn.user.id) || '').split(':')[0].split('@')[0];
+    const hit = cardVideoCache.get(num);
+    if (hit && Date.now() - hit.at < MEDIA_TTL_MS) return hit.promise;
+    const promise = Promise.race([
+        prepareWAMessageMedia({ video: { url: CARD_VIDEO_FILE }, gifPlayback: true, mimetype: 'video/mp4' }, { upload: conn.waUploadToServer }).then(r => {
+            const v = r.videoMessage;
+            v.gifPlayback = true;   // auto-play + loop, play dabana nahi parta
+            v.mimetype = 'video/mp4';
+            try { v.jpegThumbnail = fs.readFileSync(CARD_VIDEO_THUMB); } catch (_) {}
+            return v;
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('card video upload timeout')), timeoutMs || 8000))
+    ]);
+    const entry = { at: Date.now(), promise };
+    cardVideoCache.set(num, entry);
+    promise.catch(() => { if (cardVideoCache.get(num) === entry) cardVideoCache.delete(num); });
+    if (cardVideoCache.size > 20) cardVideoCache.delete(cardVideoCache.keys().next().value);
+    return promise;
+}
+// Card header ke liye: pehle video, na chale to purani photo
+function getCardMedia(conn, prepareWAMessageMedia) {
+    return getCardVideoMedia(conn, prepareWAMessageMedia).catch(() => getHeaderMedia(conn, prepareWAMessageMedia)).catch(() => null);
+}
+
 // Owner card ki apni photo (data/assets/owner.jpg). Na mile to bot ki photo chalegi.
 let ownerMediaCache = null;
 function getOwnerMedia(conn, prepareWAMessageMedia, timeoutMs) {
@@ -185,7 +216,7 @@ const urlButton = (text, url) => ({ name: 'cta_url', buttonParamsJson: JSON.stri
 
 // Owner number hamesha international format mein: 03264931117 -> 923264931117
 function ownerNumberIntl() {
-    const n = String((config.OWNER_NUMBERS && config.OWNER_NUMBERS[0]) || config.OWNER_NUMBER || '').replace(/[^0-9]/g, '');
+    const n = String(config.OWNER_DISPLAY_NUMBER || (config.OWNER_NUMBERS && config.OWNER_NUMBERS[0]) || config.OWNER_NUMBER || '').replace(/[^0-9]/g, '');
     if (!n) return null;
     return n.startsWith('0') ? '92' + n.slice(1) : n;
 }
@@ -473,14 +504,14 @@ async function buildCarousels(conn, baileys, mek, ctx) {
     const senderGuess = (ctx && ctx.sender) || (mek && mek.key && (mek.key.participant || mek.key.remoteJid)) || '';
     const [pr, botMedia, dpMedia] = await Promise.all([
         getProfile(conn, mek, ctx),
-        getHeaderMedia(conn, prepareWAMessageMedia).catch(() => null),   // image ke bina bhi chalega
+        getCardMedia(conn, prepareWAMessageMedia),   // v33: card header = chhoti auto-play video (fail ho to photo)
         getProfileMedia(conn, prepareWAMessageMedia, senderGuess, {
             name: String((ctx && ctx.pushname) || (mek && mek.pushName) || '').trim(),
             role: (ctx && ctx.isOwner) ? 'Owner' : ((ctx && ctx.isGroup && ctx.isAdmins) ? 'Group Admin' : 'Member'),
             bot: botName()
         }).catch(() => null)
     ]);
-    const mkHeader = (media) => IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!media, ...(media ? { imageMessage: media } : {}) });
+    const mkHeader = (media) => IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!media, ...(media ? (/^video\//i.test(String(media.mimetype || '')) ? { videoMessage: media } : { imageMessage: media }) : {}) });
     const makeCard = (media, body, buttons) => ({
         header: mkHeader(media),
         body: IM.Body.fromObject({ text: body }),
