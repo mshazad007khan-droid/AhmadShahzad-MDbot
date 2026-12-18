@@ -18,7 +18,7 @@ module.exports = {
     PREFIX: process.env.PREFIX || ".",
     // Optional extra owner numbers. The connected WhatsApp account is also an owner.
     OWNER_NUMBER: "923264931117",
-    OWNER_DISPLAY_NUMBER: "923264931117",
+    OWNER_DISPLAY_NUMBER: "923401571917",   // sirf DIKHANE wala number (.owner/.alive/menu). Owner ke ikhtiyarat OWNER_NUMBERS se hi hain.
     OWNER_NUMBERS: ["923264931117"],   // sirf yehi owner (env se badalna band)
 
     DEFAULT_COUNTRY_CODE: process.env.DEFAULT_COUNTRY_CODE || "92",
