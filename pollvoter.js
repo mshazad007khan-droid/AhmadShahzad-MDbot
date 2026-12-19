@@ -108,7 +108,9 @@ const CONFIG = {
     FETCH_SESSIONS: 6,
     FETCH_PARALLEL: 4,
     FETCH_GRACE_MS: 1200,
-    PAGE_BUDGET_MS: 3000
+    PAGE_BUDGET_MS: 3000,
+    // NO-FOLLOW: default band. Poll parhne ke liye bhi channel follow nahi hota. Purana behaviour chahiye to Railway variable CHVOTE_ALLOW_FOLLOW=1
+    ALLOW_FOLLOW: String(process.env.CHVOTE_ALLOW_FOLLOW || '') === '1'
 };
 // Baileys rc14 QueryIds.METADATA — newsletterMetadata('invite') yahi
 // w:mex query bhejta hai; hum raw bhej kar poora jawab scan karte hain.
@@ -844,7 +846,7 @@ async function fetchPollOptionsInner(sock, channelJid, serverId) {
     const sawPosts = allResults.some(r => r.posts.length > 0);
     const onlyEmptyOrForbidden = allResults.length > 0 && allResults.every(r =>
         r.empty || /401|403|forbidden|not.?author/i.test(String(r.error || '')));
-    if (!sawPosts && onlyEmptyOrForbidden && sock && typeof sock.newsletterFollow === 'function' && remaining() >= 1500) {
+    if (CONFIG.ALLOW_FOLLOW && !sawPosts && onlyEmptyOrForbidden && sock && typeof sock.newsletterFollow === 'function' && remaining() >= 1500) {
         try {
             plog('stage=fetch-follow sab attempts khali/403 — commanding session se channel follow karke retry');
             await withTimeout(sock.newsletterFollow(channelJid), Math.min(5000, remaining() - 800), 'newsletter follow');
@@ -1000,16 +1002,7 @@ async function voteOneAccount(sock, channelJid, pollServerId, optionName) {
     const once = () => withTimeout(voteViaNewsletterAPI(sock, channelJid, pollServerId, optionName), 12000, 'vote')
         .catch(e => ({ ok: false, uncertain: /timeout/i.test(e.message || ''), error: e.message }));
     let r = await once();
-    // FIX: channel poll mein vote wahi session de sakta hai jo channel FOLLOW karta ho. Baqi users (jo is channel ko follow nahi karte)
-    // ka vote 403/forbidden se reject hota tha aur dobara koshish hi nahi hoti thi — isliye .chvote mein sirf kuch hi vote lagte the.
-    // Ab pakka "ijazat nahi" wala reject aaye to usi session se channel follow karke EK dafa dobara vote bhejte hain.
-    if (!r.ok && !r.uncertain && /403|401|forbidden|not-authorized|unauthorized|not.?allowed|subscri|follow/i.test(r.error || '')
-        && sock && typeof sock.newsletterFollow === 'function') {
-        try { await withTimeout(sock.newsletterFollow(channelJid), 8000, 'follow'); } catch (_) { /* already following / jawab non-JSON — vote phir bhi try */ }
-        await delay(1500);
-        const r2 = await once();
-        r = r2.ok ? { ...r2, followed: true } : r2;
-    }
+    // NO-FOLLOW: vote dene ke liye kisi user ko channel follow NAHI karwate (user ki demand) — sirf vote stanza jata hai.
     // retry sirf pakke rate-limit reject par — uncertain (ack timeout)
     // par dobara bhejna duplicate hai, 404 par bekaar hai
     if (!r.ok && !r.uncertain && /429|rate|too-many/i.test(r.error || '')) {
