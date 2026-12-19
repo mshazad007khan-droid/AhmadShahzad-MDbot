@@ -31,6 +31,7 @@ input:focus,select:focus{border-color:var(--b);box-shadow:0 0 0 3px #18c8ff33}
 .hint{color:var(--mut);font-size:13px;margin-top:6px}
 button{cursor:pointer;border:0;border-radius:12px;padding:14px 18px;font-size:17px;font-weight:700;color:#fff;background:linear-gradient(90deg,var(--p),var(--b));width:100%;margin-top:12px}
 button:disabled{opacity:.6;cursor:wait}
+button.ghost.pulse{border-color:var(--g);box-shadow:0 0 0 3px #ffc83d33}
 button.ghost{background:#1b1750;border:1px solid var(--line);font-size:15px;padding:10px;margin-top:10px}
 #out{display:none;text-align:center}
 #code{font-size:clamp(30px,9vw,48px);letter-spacing:6px;font-weight:800;color:var(--g);margin:10px 0;word-break:break-all}
@@ -60,6 +61,8 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
     <div class="hint">Bina + ke likhein. Misal: Pakistan 92300xxxxxxx</div>
     <div id="srvBox" style="display:none;margin-top:12px"><label for="srv">🖥️ Server</label><select id="srv"></select></div>
     <button id="go">Get Pair Code</button>
+    <button class="ghost" id="reset" type="button">🗑️ Purana session khatam karo (Force)</button>
+    <div class="hint" id="resetHint" style="text-align:center">Pehle se bot laga hai aur naya code chahiye? Ye button purana session POORA reset kar ke naya code bana deta hai.</div>
     <div id="msg"></div>
     <div id="warn" style="display:none;color:#ff7a8a;text-align:center;margin-top:10px;font-size:14px"></div>
     <div id="out">
@@ -150,10 +153,29 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       // v25: Android mode is number par fail hui thi — compatible (web) mode ka code; user ko ek line mein batao (warning na aaye tab bhi)
       else if(j.mode==='web'&&j.code){$('warn').textContent='ℹ️ Compatible mode: ye code zaroor link hoga. (Is mode mein WhatsApp view-once photo/video bot ko nahi deta, baqi saari commands chalti hain.)';$('warn').style.display='block'}
       if(j.code){$('code').textContent=String(j.code).replace(/[^A-Za-z0-9]/g,'').replace(/(.{4})(?=.)/,'$1-');$('out').style.display='block';startCountdown((j.expiresInSec&&Number(j.expiresInSec))||60);startPoll(n)}
-      else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. WhatsApp par .menu likhein.','ok')}
-      else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}
+      else if(j.status==='already_connected'){say('✅ Ye number pehle se connected hai. Naya code chahiye to neeche "Purana session khatam karo (Force)" dabayein.','ok');$('reset').classList.add('pulse')}
+      else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai. Atka hua ho to "Purana session khatam karo (Force)" dabayein.');$('reset').classList.add('pulse')}
       else{say('❌ '+(j.message||j.error||'Code nahi ban saka, dobara try karein.'),'err')}
     }).catch(function(){say('❌ Network masla, dobara try karein.','err')}).then(function(){go.disabled=false});
+  };
+  // FORCE RESET: purana session poora khatam (server: POST /force-reset), phir foran naya code
+  $('reset').onclick=function(){
+    var n=$('num').value.replace(/\D/g,'');
+    if(n.length<8||n.length>15){say('❌ Pehle apna number likhein (country code ke saath).','err');return}
+    if(!window.confirm('Number +'+n+' ka purana bot session POORA khatam ho jayega (bot band hoga aur phone se link hat jayega). Dobara code lena parega. Pakka?')) return;
+    var rb=$('reset'); rb.disabled=true; go.disabled=true; stopPoll();
+    if(cdTimer){clearInterval(cdTimer);cdTimer=null}
+    $('out').style.display='none';$('warn').style.display='none';say('⏳ Purana session khatam ho raha hai…');
+    fetch('/force-reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:n})})
+      .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j||{}}})})
+      .then(function(x){
+        if(x.ok&&x.j.status==='reset'){
+          rb.classList.remove('pulse');say('✅ Purana session khatam. Naya code ban raha hai…','ok');
+          setTimeout(function(){go.disabled=false;go.click()},1500);
+        }else{say('❌ '+(x.j.message||x.j.error||'Reset nahi ho saka, dobara try karein.'),'err');go.disabled=false}
+      })
+      .catch(function(){say('❌ Network masla, dobara try karein.','err');go.disabled=false})
+      .then(function(){rb.disabled=false});
   };
   $('copy').onclick=function(){
     var t=$('code').textContent;

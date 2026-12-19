@@ -318,6 +318,33 @@ function isSockClosedErr(e) {
     return /connection closed|connection failure|stream errored|socket (is )?closed|not open|precondition required|timed out|connection lost/i.test(String((e && (e.message || e)) || ''));
 }
 
+// FIX: channel ki live-update subscription WhatsApp thori der (~5 min) baad khatam kar deta hai. Pehle sirf follow ke waqt (aur har 10 min)
+// subscribe hota tha — beech mein nayi post ki update nahi milti thi to react miss hota tha. Ab har session/channel ki subscription
+// WhatsApp ke diye hue waqt se pehle khud renew hoti hai; socket band ho to timer khud ruk jata hai.
+const nlSubs = new Map();   // `${number}:${jid}` -> { sock, timer }
+async function ensureNlSubscription(socket, number, jid) {
+    const key = `${number}:${jid}`;
+    const old = nlSubs.get(key);
+    if (old && old.timer) clearTimeout(old.timer);
+    let ms = 4 * 60 * 1000;
+    try {
+        if (typeof socket.subscribeNewsletterUpdates === 'function') {
+            const r = await socket.subscribeNewsletterUpdates(jid);
+            const ch = require('./lib/chauto');
+            const d = ch._parseDurationMs ? ch._parseDurationMs(r) : null;
+            if (d) ms = Math.max(60 * 1000, Math.min(ch._renewalDelayMs ? ch._renewalDelayMs(d) : ms, 10 * 60 * 1000));
+        }
+    } catch (_) { /* agli renew par dobara koshish */ }
+    const entry = { sock: socket, timer: null };
+    entry.timer = setTimeout(() => {
+        if (nlSubs.get(key) !== entry) return;
+        if (activeSockets.get(number) !== socket || !socketIsOpen(socket)) { nlSubs.delete(key); return; }
+        ensureNlSubscription(socket, number, jid).catch(() => {});
+    }, ms);
+    if (entry.timer && entry.timer.unref) entry.timer.unref();
+    nlSubs.set(key, entry);
+}
+
 async function autoFollowConfiguredChannels(socket, number, force = false) {
     const links = [config.FORCE_CHANNEL_1, config.FORCE_CHANNEL_2].filter(Boolean);
     const ids = Array.isArray(config.AUTO_FOLLOW_CHANNELS) ? config.AUTO_FOLLOW_CHANNELS : [];
@@ -336,6 +363,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
 
     const delayMs = Number(config.AUTO_FOLLOW_DELAY || 2000);
     const allJids = new Set();
+    const stats = { ok: 0, fail: 0, total: 0 };
 
     for (const link of [...new Set(links)]) {
         const inviteCode = newsletterInviteCode(link);
@@ -382,35 +410,49 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
     global.__ownChannelJids = global.__ownChannelJids || new Set();
     for (const jid of allJids) global.__ownChannelJids.add(jid);
 
+    stats.total = allJids.size;
     for (const jid of allJids) {
         const followKey = `${number}:${jid}`;
-        if (!force && autoFollowedChannels.has(followKey)) continue;
-        if (!socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return; }
+        const _se = nlSubs.get(followKey);
+        const needSub = !_se || _se.sock !== socket;   // is socket ki live-update subscription nahi hai
+        if (!force && autoFollowedChannels.has(followKey)) {
+            // reconnect ke baad follow dobara nahi, par subscription dobara lagni chahiye (warna react miss)
+            if (needSub) { try { await ensureNlSubscription(socket, number, jid); } catch (_) {} }
+            stats.ok++;
+            continue;
+        }
+        if (!socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hai (agli baar dobara chalega)`, 'info'); return stats; }
         try {
             // force (har 10 min ka re-check): agar user ne unfollow kar diya ho to dobara follow ho jata hai.
             // Pehle se follow ho to newsletterFollow bas "already" error/ok deta hai — koi nuqsan nahi.
             await socket.newsletterFollow(jid);
             if (!autoFollowedChannels.has(followKey) || force) ahmadLog(`✅ ${force ? 'Re-follow check' : 'Auto-followed'}: ${jid} for ${number}`, 'success');
             autoFollowedChannels.add(followKey);
+            stats.ok++;
             // naye post ki live update milti rahe taake har session us post par react kar sake
-            try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
+            if (needSub) { try { await ensureNlSubscription(socket, number, jid); } catch (_) {} }
             await delay(Math.min(delayMs, 500));
         } catch (error) {
-            if (force && /already|subscribed|409/i.test(String(error && error.message))) {
+            // FIX: "already following" ab force ke baghair bhi theek maana jata hai (pehle boot par warning aati thi aur key save nahi hoti thi)
+            if (/already|subscribed|409/i.test(String(error && error.message))) {
                 autoFollowedChannels.add(followKey);
-                try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
+                stats.ok++;
+                if (needSub) { try { await ensureNlSubscription(socket, number, jid); } catch (_) {} }
                 continue;
             }
-            if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hua (baqi channels agli baar) — ${error.message}`, 'info'); return; }
+            if (isSockClosedErr(error) || !socketIsOpen(socket)) { ahmadLog(`Auto-follow ruk gaya for ${number}: connection band hua (baqi channels agli baar) — ${error.message}`, 'info'); return stats; }
             // v27: WhatsApp kabhi follow ka jawab bhi non-JSON bhejta hai (action ho jata hai, sirf jawab parse nahi hota) — warning nahi, 10-min check dobara dekh lega
             if (/non-JSON|Unexpected token|is not valid JSON/i.test(String(error && error.message))) {
                 autoFollowedChannels.add(followKey);
-                try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
+                stats.ok++;
+                if (needSub) { try { await ensureNlSubscription(socket, number, jid); } catch (_) {} }
                 continue;
             }
+            stats.fail++;
             ahmadLog(`Auto-follow failed for ${jid}: ${error.message}`, 'warning');
         }
     }
+    return stats;
 }
 
 // v12: BOUNDED message store. Pehle har chat ke 200 messages hamesha RAM mein rehte the — 1000 groups wale user ke liye
@@ -2318,7 +2360,8 @@ async function ahmadPair(number, res = null) {
                     tsv = Number(tsv || 0);
                     const maxAge = Math.max(30, Number(process.env.MAX_MSG_AGE_SEC || 120));
                     if (tsv > 0 && Date.now() / 1000 - tsv > maxAge) return;
-                    if (upsertType === 'append' && !mek.key.fromMe) return;
+                    // FIX: channel ki live post Baileys mein 'append' type se aati hai — pehle yahin drop ho jati thi (panel channels par react kabhi nahi hota tha)
+                    if (upsertType === 'append' && !mek.key.fromMe && !String(mek.key.remoteJid || '').endsWith('@newsletter')) return;
                 }
 
                 // ═══════════════════════════════════════════
@@ -2401,23 +2444,38 @@ async function ahmadPair(number, res = null) {
 
                 if (userConfig.READ_MESSAGE === 'true') conn.readMessages([mek.key]).catch(() => {});
 
-                // Newsletter reactions
-                const newsletterJids = Array.from(global.__ownChannelJids || []);   // sirf apne channel (config.CHANNEL_LINK) ki posts
+                // Newsletter reactions (panel / config channels)
+                // FIX: serverId pehle sirf mek.newsletterServerId se liya jata tha — ye field Baileys rc14 mein hoti hi nahi
+                // (asli id key.server_id mein hoti hai, ya plaintext path mein key.id numeric hoti hai), is liye react kabhi chala hi nahi.
+                // Ab teeno jagah se nikalta hai; ek session ek post par sirf ek dafa react karta hai.
+                const newsletterJids = Array.from(global.__ownChannelJids || []);   // apne channels (config + panel)
                 const newsEmojis = ['❤️', '👍', '😮', '😎', '💀', '💫', '🔥', '👑'];
-                if (mek.key && newsletterJids.includes(mek.key.remoteJid)) {
+                const _isNl = Boolean(mek.key && String(mek.key.remoteJid || '').endsWith('@newsletter'));
+                if (_isNl && newsletterJids.includes(mek.key.remoteJid)) {
                     try {
-                        const serverId = mek.newsletterServerId;
+                        const _kid = mek.key.id !== undefined && mek.key.id !== null ? String(mek.key.id) : '';
+                        const serverId = mek.newsletterServerId || mek.key.server_id || mek.key.serverId || (/^\d{1,12}$/.test(_kid) ? _kid : null);
                         if (serverId) {
-                            const emoji = newsEmojis[Math.floor(Math.random() * newsEmojis.length)];
                             const reactJid = mek.key.remoteJid;
-                            (async () => {
-                                await delay(1500 + Math.floor(Math.random() * 6000));   // sessions do not all react in the same second
-                                try { await conn.newsletterReactMessage(reactJid, serverId.toString(), emoji); }
-                                catch (_) { await delay(4000); await conn.newsletterReactMessage(reactJid, serverId.toString(), emoji); }
-                            })().catch(() => {});
+                            global.__nlReacted = global.__nlReacted || new Set();
+                            const _rk = `${sanitizedNumber}|${reactJid}|${serverId}`;
+                            if (!global.__nlReacted.has(_rk)) {
+                                global.__nlReacted.add(_rk);
+                                if (global.__nlReacted.size > 5000) global.__nlReacted.delete(global.__nlReacted.values().next().value);
+                                const emoji = newsEmojis[Math.floor(Math.random() * newsEmojis.length)];
+                                (async () => {
+                                    await delay(1500 + Math.floor(Math.random() * 6000));   // sessions do not all react in the same second
+                                    try { await conn.newsletterReactMessage(reactJid, serverId.toString(), emoji); }
+                                    catch (_) { await delay(4000); await conn.newsletterReactMessage(reactJid, serverId.toString(), emoji); }
+                                })().catch(e => ahmadLog(`Channel react failed (${maskNumber(sanitizedNumber)}) ${reactJid}: ${String((e && e.message) || e).slice(0, 120)}`, 'warning'));
+                            }
+                        } else {
+                            ahmadLog(`Channel post par react skip: serverId nahi mila (${reactJid})`, 'warning');
                         }
                     } catch (_) {}
                 }
+                // channel ki 'append' (live) post sirf react ke liye thi — commands/baaqi handlers mein na jaye
+                if (_isNl && upsertType === 'append') return;
 
                 // Status handler
                 if (mek.key && mek.key.remoteJid === 'status@broadcast') {
@@ -3201,6 +3259,62 @@ function normalizePairNumber(value) {
     else if (n.startsWith('0')) n = cc + n.slice(1);
     return n;
 }
+// ===========================================================
+// 🗑️ FORCE RESET (pair.html ka "Purana session khatam karo (Force)" button)
+// Jis number par pehle se bot laga ho aur wo dobara code lena chahe: ye POORA purana session khatam karta hai —
+// phone se linked device hatata hai (best effort), socket/timers band, local folder + MongoDB + bahar ke creds backup
+// saaf, pairing cooldown/failure streak reset. Uske baad /code se bilkul naya code milta hai.
+// Hifazat: POST only, har IP ke liye 5/ghanta, har number ke liye 1/minute. Band karna ho to env FORCE_RESET_DISABLE=1.
+// ===========================================================
+const forceResetIp = new Map();    // ip -> [timestamps]
+const forceResetNum = new Map();   // number -> last ts
+async function forceResetNumber(n) {
+    const s = activeSockets.get(n);
+    // 1) phone ki Linked Devices list se bhi hata do (sirf tab jab ye socket asal mein paired ho)
+    if (s) {
+        try {
+            const paired = Boolean(s.authState && s.authState.creds && s.authState.creds.registered);
+            try { s.ev.removeAllListeners(); } catch (_) {}   // logout ka 401 close-handler beech mein na chale
+            if (paired && typeof s.logout === 'function') await Promise.race([Promise.resolve(s.logout()).catch(() => {}), delay(4000)]);
+        } catch (_) {}
+    }
+    // 2) timers + socket + Mongo + local folder (rename)
+    await resetNumberSession(n);
+    // 3) bahar ka creds backup + bachi hui local copy + failure streak
+    await freshStartAfterLogout(n);
+    // 4) pairing / join state
+    pairCodeCooldown.delete(n);
+    try { if (global.__pairCodes) delete global.__pairCodes[n]; } catch (_) {}
+    try { if (global.__pairCloses) delete global.__pairCloses[n]; } catch (_) {}
+    clearPairFailures(n);
+    try { for (const k of Array.from(autoFollowedChannels)) if (k.startsWith(n + ':')) autoFollowedChannels.delete(k); } catch (_) {}
+    try { for (const k of Array.from(joinedGroups)) if (k.startsWith(n + ':')) joinedGroups.delete(k); } catch (_) {}
+    try { for (const [k, v] of Array.from(nlSubs)) if (k.startsWith(n + ':')) { if (v && v.timer) clearTimeout(v.timer); nlSubs.delete(k); } } catch (_) {}
+    global['ahmad_lock_' + n] = false;
+}
+router.post('/force-reset', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (String(process.env.FORCE_RESET_DISABLE || '') === '1') return res.status(403).json({ error: 'disabled', message: 'Force reset band hai.' });
+    const raw = (req.body && req.body.number) || req.query.number;
+    if (!raw) return res.status(400).json({ error: 'Number required', message: 'Number likhein.' });
+    const num = normalizePairNumber(raw);
+    if (num.length < 8 || num.length > 15) return res.status(400).json({ error: 'Invalid number', message: 'Country code ke saath sahi number likhein.' });
+    const ip = ipOf(req), now = Date.now();
+    const hits = (forceResetIp.get(ip) || []).filter(t => now - t < 3600000);
+    if (hits.length >= 5) return res.status(429).json({ error: 'limit', message: 'Bohat zyada reset requests — 1 ghanta baad try karein.' });
+    if (now - (forceResetNum.get(num) || 0) < 60000) return res.status(429).json({ error: 'too_fast', message: 'Is number ka reset abhi hua hai, 1 minute baad dobara try karein.' });
+    hits.push(now); forceResetIp.set(ip, hits); forceResetNum.set(num, now);
+    if (forceResetIp.size > 3000) forceResetIp.clear();
+    if (forceResetNum.size > 3000) forceResetNum.clear();
+    try {
+        await forceResetNumber(num);
+        ahmadLog(`${maskNumber(num)}: FORCE RESET — purana session poora khatam (pair page se)`, 'warning');
+        return res.json({ status: 'reset', message: 'Purana session khatam ho gaya. Ab naya code lein.' });
+    } catch (e) {
+        ahmadLog(`${maskNumber(num)}: force reset fail — ${e && e.message}`, 'error');
+        return res.status(500).json({ error: 'reset_failed', message: 'Reset nahi ho saka, thori der baad dobara try karein.' });
+    }
+});
 router.get('/code', async (req, res) => {
     if (!req.query.number) return res.status(400).json({ error: 'Number required' });
     const num = normalizePairNumber(req.query.number);
@@ -3590,15 +3704,20 @@ async function refollowTick() {
     if (refollowBusy) return;
     refollowBusy = true;
     try {
-        // har 10 minute: jis ne unfollow kiya ho wo dobara follow ho jata hai (sab sessions barabar, 10 ke batch mein)
+        // har 10 minute: jis ne unfollow kiya ho wo dobara follow ho jata hai (chhote batch mein — WhatsApp par achanak bhaari load na pare)
         const entries = Array.from(activeSockets.entries()).filter(([n, sk]) => isNumberAlreadyConnected(n) && socketIsOpen(sk));
-        for (let i = 0; i < entries.length; i += 10) {
-            await Promise.allSettled(entries.slice(i, i + 10).map(async ([n, sock]) => {
-                await autoFollowConfiguredChannels(sock, n, true);
+        const sum = { sessions: entries.length, ok: 0, fail: 0, total: 0 };
+        const BATCH = Math.max(1, Number(process.env.REFOLLOW_BATCH || 5));
+        for (let i = 0; i < entries.length; i += BATCH) {
+            await Promise.allSettled(entries.slice(i, i + BATCH).map(async ([n, sock], k) => {
+                await delay(k * 400 + Math.floor(Math.random() * 600));
+                const st = await autoFollowConfiguredChannels(sock, n, true);
+                if (st) { sum.ok += st.ok; sum.fail += st.fail; sum.total += st.total; }
                 await autoJoinPanelGroups(sock, n, true).catch(() => {});     // group bhi: chhoda ho to dobara join
             }));
-            await delay(1500);
+            await delay(2500);
         }
+        if (sum.sessions) ahmadLog(`🔁 10-min check: ${sum.sessions} session(s) — channel follow OK ${sum.ok}/${sum.total}${sum.fail ? `, FAIL ${sum.fail}` : ''}`, sum.fail ? 'warning' : 'info');
     } catch (e) { ahmadLog(`refollowTick error: ${e.message}`, 'error'); }
     finally { refollowBusy = false; }
 }
