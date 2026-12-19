@@ -171,8 +171,8 @@ function maskNumber(number) {
 }
 
 function requirePanelAuth(req, res, next) {
-    // Panel password: Railway variable AHMAD_PANEL_TOKEN set ho to wahi chalega, warna ye default password.
-    const configured = process.env.AHMAD_PANEL_TOKEN || process.env.AMAN_PANEL_TOKEN || process.env.RIZO_PANEL_TOKEN || '@ahmadshahzad4059';
+    // Panel password: SIRF Railway variable (AHMAD_PANEL_TOKEN) wala chalega — code mein koi default password nahi.
+    const configured = String(process.env.AHMAD_PANEL_TOKEN || process.env.AMAN_PANEL_TOKEN || process.env.RIZO_PANEL_TOKEN || '').trim();
     if (!configured) {
         return res.status(503).json({ error: 'Panel is not configured. Set AHMAD_PANEL_TOKEN in Railway Variables.' });
     }
