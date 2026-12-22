@@ -11,7 +11,7 @@ ENV NODE_ENV=production \
 # v32: yt-dlp[default] (sirf 'yt-dlp' nahi) — isme yt-dlp-ejs aata hai jo YouTube ka JS challenge solve karta hai.
 # Bina iske cookies ke bawajood formats nahi milte / download fail hota hai.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core libjemalloc2 \
  && rm -rf /var/lib/apt/lists/* \
  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
  && yt-dlp --version
@@ -24,6 +24,9 @@ RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm instal
 # Baileys rc14 ke WhatsApp pairing fixes (QR: companion_reg_refresh, pairing-code: nonce) — build log mein "[patch-baileys] ... patched" dikhna chahiye.
 # (Ye har bot start par bhi dobara check hota hai; strict build chahiye to: ENV PATCH_STRICT=1)
 RUN node scripts/patch-baileys.js
+
+# jemalloc: sharp/ffmpeg ke baad RAM wapas chhorta hai
+ENV LD_PRELOAD=libjemalloc.so.2 MALLOC_ARENA_MAX=2
 
 EXPOSE 8000
 CMD ["node", "index.js"]
