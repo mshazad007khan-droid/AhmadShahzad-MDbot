@@ -1,4 +1,4 @@
-// plugins/zz-chreact-all.js — v9 (multi-emoji distribution)
+// plugins/zz-chreact-all.js — React v2 (panel emoji queue + multi-emoji distribution)
 //  .chreact <post link> <emoji emoji emoji ...>
 //        -> jitne bot users connected hain, SAB se us post par react;
 //           diye gaye SAARE emoji users mein baant diye jate hain (koi cap nahi)
@@ -85,14 +85,23 @@ cmd({
     if (a0 === 'list') {
         const all = chauto.list();
         const keys = Object.keys(all);
-        if (!keys.length) return reply('📭 Koi channel auto-react par nahi.\n`.chstatreact <channel link> ❤️ 🔥` se lagao.');
-        return reply('*💫 AUTO-REACT CHANNELS*\n\n' + keys.map((k, i) => `${i + 1}. ${all[k].link || k}\n   ${(all[k].emojis || []).length} emoji: ${(all[k].emojis || []).join(' ')}`).join('\n\n') + `\n\n👥 Live bot users: ${chauto.liveSockets().length}`);
+        const panelLine = `\n\n🛠️ Admin-panel channels/groups: *${chauto.reactVersion}* — panel queue ke ${chauto.panelEmojis.length} emoji rotating queue se jate hain (har user 1 react, bache hue agli post par).`;
+        if (!keys.length) return reply('📭 Koi channel auto-react par nahi.\n`.chstatreact <channel link> ❤️ 🔥` se lagao.' + panelLine);
+        const lines = [];
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const panel = await chauto.isPanelChannel(k).catch(() => false);
+            lines.push(panel
+                ? `${i + 1}. ${all[k].link || k}\n   🛠️ Admin-panel channel — ${chauto.reactVersion} queue (${chauto.panelEmojis.length} emoji, agli post offset ${chauto.panelQueue.offsetFor(k)})`
+                : `${i + 1}. ${all[k].link || k}\n   ${(all[k].emojis || []).length} emoji: ${(all[k].emojis || []).join(' ')}`);
+        }
+        return reply('*💫 AUTO-REACT CHANNELS*\n\n' + lines.join('\n\n') + `\n\n👥 Live bot users: ${chauto.liveSockets().length}` + panelLine);
     }
 
     const off = ['off', 'stop', 'remove', 'delete'].includes(a0);
     const link = (off ? args[1] : args[0]) || '';
     if (!/whatsapp\.com\/channel\//.test(link)) {
-        return reply('💫 *CHSTATREACT (auto)*\n\n`.chstatreact <channel link> ❤️ 🔥 😍 😂 ...`  → abhi sab se nayi post + har nayi post par sab bot users khud react, saare emoji baant kar\n`.chstatreact off <channel link>`  → band\n`.chstatreact list`  → list\n\nJitne marzi emoji do — sab save hote hain. WhatsApp ek user ko ek post par 1 hi reaction deta hai, is liye emoji users mein cycle hote hain (19 emoji + 20 user = 20 reactions, pehla emoji 2 dafa).');
+        return reply(`💫 *CHSTATREACT (auto)* — ${chauto.reactVersion}\n🛠️ Admin-panel channels/groups par panel queue ke ${chauto.panelEmojis.length} emoji rotating queue se khud jate hain.\n\n\`.chstatreact <channel link> ❤️ 🔥 😍 😂 ...\`  → abhi sab se nayi post + har nayi post par sab bot users khud react, saare emoji baant kar\n\`.chstatreact off <channel link>\`  → band\n\`.chstatreact list\`  → list\n\nJitne marzi emoji do — sab save hote hain. WhatsApp ek user ko ek post par 1 hi reaction deta hai, is liye emoji users mein cycle hote hain (19 emoji + 20 user = 20 reactions, pehla emoji 2 dafa).`);
     }
     try {
         const resolved = await reactor.resolveChannelLink(conn, link);
@@ -102,16 +111,18 @@ cmd({
         const emojis = getEmojis(args.slice(1).join(' '));
         if (!emojis.length) return reply('❌ Emoji likho!\nMisal: .chstatreact <link> ❤️ 🔥 😍 😂');
         if (!chauto.set(resolved.channelJid, emojis, conn.user && conn.user.id, link)) return reply('❌ Save nahi hua — dobara try karo.');
+        const isPanel = await chauto.isPanelChannel(resolved.channelJid).catch(() => false);
+        const effEmojis = isPanel ? chauto.panelEmojis : emojis;
         const [sub, follow] = await Promise.all([
             chauto.ensureAll(resolved.channelJid),
             chauto.verifyFollow(resolved.channelJid),
         ]);
-        await reply(`✅ *AUTO-REACT ON*\n📡 ${link}\n💫 ${emojis.length} emoji save: ${emojis.join(' ')}\n👥 Live bot users: *${sub.total}* | Subscribed: *${sub.ok}/${sub.total}*${sub.fail ? ` ⚠️ fail ${sub.fail} ${JSON.stringify(sub.errors || {})}` : ''}\n📌 Channel follow karte hain: *${follow.following}/${follow.total}*${follow.notFollowing ? ` — ${follow.notFollowing} follow nahi karte, unka react WhatsApp rok sakta hai (un numbers se channel follow karwao, bot zabardasti follow nahi karwata)` : ''}${follow.unknown ? ` (${follow.unknown} ka follow status maloom nahi hua)` : ''}\n\nAb sab se nayi post par abhi, aur har nayi post par khud react hoga — saare emoji users mein baant kar.`);
+        await reply(`✅ *AUTO-REACT ON* (${chauto.reactVersion})\n📡 ${link}\n${isPanel ? `🛠️ Ye admin-panel channel hai — panel queue ke ${effEmojis.length} emoji rotating queue se jayenge: ${effEmojis.join(' ')}` : `💫 ${emojis.length} emoji save: ${emojis.join(' ')}`}\n👥 Live bot users: *${sub.total}* | Subscribed: *${sub.ok}/${sub.total}*${sub.fail ? ` ⚠️ fail ${sub.fail} ${JSON.stringify(sub.errors || {})}` : ''}\n📌 Channel follow karte hain: *${follow.following}/${follow.total}*${follow.notFollowing ? ` — ${follow.notFollowing} follow nahi karte, unka react WhatsApp rok sakta hai (un numbers se channel follow karwao, bot zabardasti follow nahi karwata)` : ''}${follow.unknown ? ` (${follow.unknown} ka follow status maloom nahi hua)` : ''}\n\nAb sab se nayi post par abhi, aur har nayi post par khud react hoga — saare emoji users mein baant kar.`);
         // Immediate: link wali post, warna channel ki sab se nayi post
-        const r = await chauto.reactNow(conn, resolved.channelJid, emojis, resolved.serverId);
+        const r = await chauto.reactNow(conn, resolved.channelJid, effEmojis, resolved.serverId);
         if (r.latestMissing) {
             return reply('ℹ️ Auto-react ON hai, lekin channel ki sab se nayi post abhi nahi mili — agli nayi post par sab react karenge. Post link (…/1673) ke saath command dobara do to usi post par abhi ho jayega.');
         }
-        return reply(`💫 Post #${r.serverId} par abhi react:\n${summary(r, emojis)}`);
+        return reply(`💫 Post #${r.serverId} par abhi react:\n${summary(r, effEmojis)}`);
     } catch (e) { return reply('❌ ' + e.message); }
 });
