@@ -77,6 +77,7 @@ const {
     removeNumberFromMongoDB,
     getAllNumbersFromMongoDB,
     getNumbersWithSavedCreds,
+    getAllCredNumbers,
     setNumberShard,
     getShardMap,
     saveOTPToMongoDB,
@@ -92,6 +93,7 @@ const { runPool } = require('./lib/boot-pool');   // boot par sessions parallel 
 const bootTiming = {
     processStartAt: Date.now() - Math.round(process.uptime() * 1000),
     mongoAt: null, keeperStartAt: null, firstLiveAt: null, allLiveAt: null,
+    pluginsMs: null, pluginsDoneAt: null,
     knownTotal: 0, livePeak: 0,
 };
 global.__bootTiming = bootTiming;
@@ -108,10 +110,13 @@ function bootTimingSummary() {
     const sec = (a, b) => (a && b) ? Math.round((a - b) / 100) / 10 : null;
     return {
         live, knownTotal: t.knownTotal,
+        mongoMs: (t.mongoAt && t.processStartAt) ? t.mongoAt - t.processStartAt : null,
+        pluginsMs: t.pluginsMs,
         mongoSec: sec(t.mongoAt, t.processStartAt),
         keeperSec: sec(t.keeperStartAt, t.processStartAt),
         firstLiveSec: sec(t.firstLiveAt, t.processStartAt),
         allLiveSec: sec(t.allLiveAt, t.processStartAt),
+        rssMB: Math.round(process.memoryUsage().rss / 1048576),
         uptimeSec: Math.floor(process.uptime()),
     };
 }
@@ -913,12 +918,31 @@ ahmadLog(`🆔 Instance: ${INSTANCE_ID} (pid ${process.pid}, server ${SERVER_ID}
 // PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.
 if (String(process.env.PAIR_CODE_FIXED || '') === '1') ahmadLog('⚠️ PAIR_CODE_FIXED=1 — har user ko ek hi fixed pairing code (AHMADXMD) milega; WhatsApp ek code sirf ek dafa accept karta hai, is liye multi-user pairing 401 degi. Railway vars se PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.', 'warning');
 {
+    // Fast v1: pehle 150 plugin files ek saath synchronous load hoti
+    // thin — event loop ruka rehta tha, Mongo connect aur session
+    // handshake ke jawab bhi usi doran atke rehte thay (boot slow ki
+    // bari wajah). Ab chhote batches mein load: har batch ke baad
+    // event loop ko saans milti hai, Mongo/sessions saath saath chalte
+    // hain. Load ORDER bilkul wahi (A-Z) — duplicate command par jeetne
+    // wala plugin nahi badla. Command aaye aur plugins abhi load ho
+    // rahe hon to dispatch thora intezar karta hai (neeche isCmd par).
     const pluginLoadStart = Date.now();
-    for (const file of pluginFiles) {
-        try { require(file.full); }
-        catch (e) { ahmadLog(`Failed to load plugin ${file.name}: ${e.message}`, 'error'); }
-    }
-    ahmadLog(`Plugins load: ${pluginFiles.length} files, ${Math.round((Date.now() - pluginLoadStart) / 100) / 10}s`, 'info');
+    global.__pluginsLoaded = false;
+    global.__pluginsReady = (async () => {
+        const BATCH = 20;
+        for (let i = 0; i < pluginFiles.length; i += BATCH) {
+            for (const file of pluginFiles.slice(i, i + BATCH)) {
+                try { require(file.full); }
+                catch (e) { ahmadLog(`Failed to load plugin ${file.name}: ${e.message}`, 'error'); }
+            }
+            if (i + BATCH < pluginFiles.length) await new Promise(r => setImmediate(r));
+        }
+        bootTiming.pluginsMs = Date.now() - pluginLoadStart;
+        bootTiming.pluginsDoneAt = Date.now();
+        global.__pluginsLoaded = true;
+        ahmadLog(`Plugins load: ${pluginFiles.length} files, ${Math.round(bootTiming.pluginsMs / 100) / 10}s (batches mein, sessions saath connect hue)`, 'info');
+    })();
+    global.__pluginsReady.catch(() => { global.__pluginsLoaded = true; });
 }
 
 async function setupCallHandlers(socket, number) {
@@ -2682,6 +2706,12 @@ async function ahmadPair(number, res = null) {
                 const quotedTarget = (m.quoted && (m.quoted.participant || m.quoted.sender)) || null;
                 const l = reply;
 
+                // Fast v1: boot ke pehle seconds mein command aaye aur
+                // plugins abhi batches mein load ho rahe hon to thora
+                // intezar — command gum nahi hogi, sessions pehle live.
+                if (isCmd && !global.__pluginsLoaded && global.__pluginsReady) {
+                    await Promise.race([global.__pluginsReady, new Promise(r => setTimeout(r, 20000))]).catch(() => {});
+                }
                 if (isCmd) {
                     incrementStats(sanitizedNumber, 'commandsUsed').catch(() => {});
                     const cmd = typeof events.findCommand === 'function' ? events.findCommand(command) : (events.commands.find(c => c.pattern === command) || events.commands.find(c => c.alias && c.alias.includes(command))); 
@@ -2812,7 +2842,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3510,7 +3540,7 @@ router.get('/connect-all', requireAdmin, async (req, res) => {
             if (isNumberAlreadyConnected(number)) { results.push({ number, status: 'already_connected' }); return false; }
             return true;
         });
-        await runPool(queue, { concurrency: Number(process.env.BOOT_CONCURRENCY || 5), launchGapMs: 500 }, async (number) => {
+        await runPool(queue, { maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 10), minConcurrency: 3, launchGapMs: 30, rssSoftMB: 380, rssHardMB: 440 }, async (number) => {
             const mockRes = { headersSent: false, send: () => {}, json: () => {}, status: () => mockRes };
             await ahmadPair(number, mockRes).catch(() => {});
             results.push({ number, status: 'connection_initiated' });
@@ -3557,7 +3587,12 @@ router.get('/stats', async (req, res) => {
 // ===========================================================
 // AUTO RECONNECT + WATCHDOG
 // ===========================================================
+// Fast v1: ye har health poll + har keeper tick par saari creds.json
+// files parh+parse karta tha (38 files). 10s cache — naya pair 10s ke
+// andar nazar aa jata hai, health/keeper halka ho gaya.
+let _localRegCache = { at: 0, list: [] };
 function localRegisteredNumbers() {
+    if (Date.now() - _localRegCache.at < 10000) return _localRegCache.list.slice();
     const out = [];
     try {
         const base = SESSION_ROOT;
@@ -3575,6 +3610,7 @@ function localRegisteredNumbers() {
             } catch (_) { /* unreadable session */ }
         }
     } catch (_) {}
+    _localRegCache = { at: Date.now(), list: out.slice() };
     return out;
 }
 
@@ -3582,11 +3618,14 @@ async function knownNumbers() {
     const local = localRegisteredNumbers();
     const withSession = [];
     try {
-        const fromDb = await getAllNumbersFromMongoDB();
+        // Fast v1: dono queries PARALLEL (pehle ek ke baad ek = do
+        // round-trip serial). Creds wale saare numbers ek query mein.
+        const [fromDb, allCreds] = await Promise.all([
+            getAllNumbersFromMongoDB(),
+            (typeof getAllCredNumbers === 'function' ? getAllCredNumbers() : Promise.resolve(null)),
+        ]);
         const nums = [...new Set((fromDb || []).map(raw => String(raw).replace(/[^0-9]/g, '')).filter(Boolean))];
-        // Boot speed: creds wale numbers EK batch query mein (pehle har
-        // number ke liye alag Mongo round-trip tha — 30 session = 30 query).
-        const withCreds = await getNumbersWithSavedCreds(nums);
+        const withCreds = allCreds || await getNumbersWithSavedCreds(nums);
         for (const n of nums) {
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
             if (local.includes(n) || withCreds.has(n)) withSession.push(n);
@@ -3680,9 +3719,15 @@ async function sessionKeeperTick(label = 'watchdog') {
             toStart.push(n);
         }
         if (toStart.length) {
+            // Fast v1 adaptive: RAM kam ho to 10 parallel, RSS 380MB se
+            // upar aadha, 440MB par sirf 3 — Stable v1 ka OOM loop
+            // wapas nahi ayega, lekin aam halat mein sessions jaldi ayenge.
             const pool = await runPool(toStart, {
-                concurrency: Number(process.env.BOOT_CONCURRENCY || 5),
-                launchGapMs: 500,
+                maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 10),
+                minConcurrency: 3,
+                launchGapMs: 30,
+                rssSoftMB: 380,
+                rssHardMB: 440,
             }, async (n) => {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
                 try { await ahmadPair(n, mockRes); }
@@ -3735,6 +3780,10 @@ try {
         else mongoose.connection.once('connected', () => setTimeout(bootTick, 200));
     } catch (_) {}
     setTimeout(bootTick, 2500);
+    // Fast v1: WA Web version boot par hi peeche se fetch kar lo —
+    // pehla session connect hote waqt network fetch ka intezar na kare
+    // (cache 3 ghante chalta hai, pairing par fresh wala rasta waisa hi).
+    try { getWaVersion(false).catch(() => {}); } catch (_) {}
     // Boot timing: pehla live + sab live kab hue (health/.dltest mein dikhta hai)
     const bootWatch = setInterval(() => {
         try {

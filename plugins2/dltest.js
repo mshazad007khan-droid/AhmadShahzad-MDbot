@@ -181,9 +181,11 @@ cmd({
             lines.push(mongoState.statusLine());
             const bt = typeof global.__bootTimingSummary === 'function' ? global.__bootTimingSummary() : null;
             if (bt) {
-                lines.push(`⚡ Sessions: ${bt.live}/${bt.knownTotal || bt.live} live`
+                lines.push(`⚡ Fast v1 — Sessions: ${bt.live}/${bt.knownTotal || bt.live} live`
                     + (bt.allLiveSec !== null ? `, sab ${bt.allLiveSec}s mein live hue` : (bt.firstLiveSec !== null ? `, pehla ${bt.firstLiveSec}s mein live` : ''))
-                    + (bt.mongoSec !== null ? ` (Mongo ${bt.mongoSec}s)` : ''));
+                    + (bt.mongoMs !== null && bt.mongoMs !== undefined ? ` (Mongo ${Math.round(bt.mongoMs / 100) / 10}s` : ' (Mongo ?')
+                    + (bt.pluginsMs !== null && bt.pluginsMs !== undefined ? `, plugins ${Math.round(bt.pluginsMs / 100) / 10}s` : '')
+                    + (bt.rssMB ? `, RAM ${bt.rssMB}MB` : '') + ')');
             }
         } catch (_) {}
         return ctx.reply('🧪 *DOWNLOAD TEST (OWNER)*\n\n' + lines.join('\n'));

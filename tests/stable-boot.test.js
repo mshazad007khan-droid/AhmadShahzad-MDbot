@@ -25,10 +25,14 @@ test('boot pool ek fail ho to baqi chalte hain', async () => {
     assert.strictEqual(r.failed, 1);
 });
 
-test('main.js boot concurrency default 5 + gap 500, health mein Stable v1 + rssMB', () => {
+test('main.js adaptive boot (Fast v1) RAM guard ke andar, health mein Stable v1 + rssMB', () => {
     const m = read('main.js');
-    assert.ok(m.includes("BOOT_CONCURRENCY || 5"));
+    // Fast v1: fixed 5 ki jagah adaptive max 10, lekin RAM hard hadd
+    // 440MB par pool khud min par aa jata hai — OOM loop wapas nahi.
+    assert.ok(m.includes("BOOT_CONCURRENCY || 10"));
     assert.ok(!m.includes("BOOT_CONCURRENCY || 15"));
+    assert.ok(m.includes('rssHardMB: 440'));
+    assert.ok(m.includes('minConcurrency: 3'));
     assert.ok(m.includes("stable: 'Stable v1'"));
     assert.ok(m.includes('rssMB'));
 });
