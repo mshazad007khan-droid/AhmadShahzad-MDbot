@@ -2811,7 +2811,8 @@ router.get('/api/health', (req, res) => {
     if (saved > 0 && live === 0 && uptimeSec > 900 && !recovering) {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    const __mem = process.memoryUsage();
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3509,7 +3510,7 @@ router.get('/connect-all', requireAdmin, async (req, res) => {
             if (isNumberAlreadyConnected(number)) { results.push({ number, status: 'already_connected' }); return false; }
             return true;
         });
-        await runPool(queue, { concurrency: 15, launchGapMs: 100 }, async (number) => {
+        await runPool(queue, { concurrency: Number(process.env.BOOT_CONCURRENCY || 5), launchGapMs: 500 }, async (number) => {
             const mockRes = { headersSent: false, send: () => {}, json: () => {}, status: () => mockRes };
             await ahmadPair(number, mockRes).catch(() => {});
             results.push({ number, status: 'connection_initiated' });
@@ -3680,8 +3681,8 @@ async function sessionKeeperTick(label = 'watchdog') {
         }
         if (toStart.length) {
             const pool = await runPool(toStart, {
-                concurrency: Number(process.env.BOOT_CONCURRENCY || 15),
-                launchGapMs: 100,
+                concurrency: Number(process.env.BOOT_CONCURRENCY || 5),
+                launchGapMs: 500,
             }, async (n) => {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
                 try { await ahmadPair(n, mockRes); }
