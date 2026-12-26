@@ -13,8 +13,13 @@ ENV NODE_ENV=production \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core libjemalloc2 libcairo2 libpango-1.0-0 libjpeg62-turbo libgif7 librsvg2-2 \
  && rm -rf /var/lib/apt/lists/* \
- && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" \
+ && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
  && yt-dlp --version
+# Media v3: bgutil plugin alag, fail-safe step mein — pehle ye main build
+# step mein tha, pip fail hota to POORI deployment fail ho jati aur purana
+# code hi chalta rehta (cookies missing wala purana message wapis aa gaya).
+RUN pip3 install --no-cache-dir --break-system-packages "bgutil-ytdlp-pot-provider==2.0.2" \
+ || echo "[bgutil] WARNING: plugin install fail — bot POT-free clients par chalega, .dltest check karo"
 
 
 # Media v2: bgutil PO-token provider isi service ke andar (alag paid service

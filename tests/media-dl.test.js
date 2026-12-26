@@ -38,12 +38,12 @@ Module._load = origLoad;
 function makeCookiesText(withAuth = true) {
     const lines = ['# Netscape HTTP Cookie File', '# https://curl.se/docs/http-cookies.html'];
     for (let i = 0; i < 8; i++) {
-        lines.push(`.youtube.com\tTRUE\t/\tTRUE\t1770000000\tCONSENT${i}\tYES+cb.${'x'.repeat(20)}-${i}`);
+        lines.push(`.youtube.com\tTRUE\t/\tTRUE\t1893456000\tCONSENT${i}\tYES+cb.${'x'.repeat(20)}-${i}`);
     }
     const names = withAuth
         ? ['SID', 'HSID', 'SSID', 'SAPISID', '__Secure-1PSID']
         : ['PREF', 'VISITOR_INFO1_LIVE', 'YSC'];
-    for (const n of names) lines.push(`.youtube.com\tTRUE\t/\tTRUE\t1770000000\t${n}\t${'v'.repeat(32)}`);
+    for (const n of names) lines.push(`.youtube.com\tTRUE\t/\tTRUE\t1893456000\t${n}\t${'v'.repeat(32)}`);
     return lines.join('\n') + '\n';
 }
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
@@ -685,7 +685,7 @@ test('Media v2: diagnose marker + PO token + auth naam + poori client error', as
         tryClients: async () => { const e = new Error(longErr); e.details = [longErr]; throw e; }
     });
     const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
-    assert.match(s, /Media v2/);
+    assert.match(s, /Media v3/);
     assert.match(s, /PO token: bgutil provider ready \(v2\.0\.2\)/);
     assert.match(s, /auth: SID, HSID/);
     assert.ok(s.includes('x'.repeat(300)), 'client error truncate nahi honi chahiye');
@@ -706,4 +706,59 @@ test('Media v2: saare audio/video commands media-dl se jate hain (bypass nahi)',
     const song = read('plugins3/song.js');
     assert.match(song, /cs\.found \? t\('song_hint_blocked_loaded'\)/);
     assert.doesNotMatch(song, /cs\.found \? t\('song_hint_ipblock'\)/);
+});
+
+// ── Media v3 (cookies missing regression) ──
+test('Media v3: env cookies + khaali/corrupt rotated copy = env hi jeet-ti hai', () => {
+    const original = makeCookiesText(true);
+    process.env.YTDLP_COOKIES_B64 = b64(original);
+    // Corrupt rotated file + meta (Mongo blob se restore hui kharab copy jaisi)
+    const rotFile = path.join(process.env.DATA_DIR, 'yt-cookies-rotated.txt');
+    const rotMeta = path.join(process.env.DATA_DIR, 'yt-cookies-rotated.json');
+    fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
+    fs.writeFileSync(rotFile, 'garbage not cookies');
+    const crypto = require('node:crypto');
+    const hash = crypto.createHash('sha256').update(original).digest('hex');
+    fs.writeFileSync(rotMeta, JSON.stringify({ sourceHash: hash, at: Date.now() }));
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, true, 'env cookies milni chahiyein');
+    assert.equal(cs.rotated, false);
+    assert.equal(cs.envPresent, true);
+    assert.ok(cs.envNames.includes('YTDLP_COOKIES_B64'));
+    assert.equal(cs.rotatedStatus, 'ignored');
+    fs.rmSync(rotFile, { force: true }); fs.rmSync(rotMeta, { force: true });
+});
+
+test('Media v3: expiry guzri auth cookies wali rotated copy env ko nahi harati', () => {
+    const original = makeCookiesText(true);
+    process.env.YTDLP_COOKIES_B64 = b64(original);
+    const dead = original.replace(/1893456000/g, '1000000000');
+    assert.equal(mediaDl.saveRotatedCookies(original, dead), false, 'mari hui rotated save nahi honi chahiye');
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, true);
+    assert.equal(cs.rotated, false);
+});
+
+test('Media v3: saari auth expiry guzri hon to wajah EXPIRED, MISSING nahi', () => {
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true).replace(/1893456000/g, '1000000000'));
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, false);
+    assert.equal(cs.reason, 'EXPIRED_AUTH_COOKIE');
+    assert.equal(cs.envPresent, true);
+});
+
+test('Media v3: quotes wali aur chhoti base64 env value bhi resolve hoti hai', () => {
+    process.env.YTDLP_COOKIES_B64 = '"' + b64(makeCookiesText(true)) + '"';
+    assert.equal(mediaDl.cookiesStatus().found, true);
+});
+
+test('Media v3: .play/.song ek hi plugin/resolver, diagnose env+rotated line deta hai', async () => {
+    const root = path.join(__dirname, '..');
+    const song = fs.readFileSync(path.join(root, 'plugins3/song.js'), 'utf8');
+    assert.match(song, /alias: \['play'/);
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', diagDeps({})));
+    assert.match(s, /Media v3/);
+    assert.match(s, /env cookies variable: hai \(YTDLP_COOKIES_B64\)/);
+    assert.match(s, /rotated copy:/);
 });
