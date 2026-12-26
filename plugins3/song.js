@@ -133,40 +133,38 @@ async function getAudioUrl(youtubeUrl) {
         }] : [])
     ];
 
-    for (const api of apis) {
-        try {
-            console.log(`[AHMAD SHAHZAD MUSIC] Trying ${api.name}`);
-
-            const cfg = {
-                method: api.method || 'GET',
-                url: api.url,
-                timeout: CONFIG.apiTimeout,
-                headers: {
-                    'User-Agent': CONFIG.userAgent,
-                    'Accept': 'application/json',
-                    ...(api.headers || {})
-                }
-            };
-            if (api.data) cfg.data = api.data;
-
-            const res = await axios(cfg);
-            const result = api.parse(res.data);
-
-            if (result?.download) {
-                // some APIs need a secondary fetch (loader.to)
-                if (result.needsFetch && result.id) {
-                    const final = await resolveLoaderTo(result.id);
-                    if (final) return { download: final, title: result.title };
-                    continue;
-                }
-            console.log(`[AHMAD SHAHZAD MUSIC] ✅ ${api.name} returned an audio link.`);
-                return result;
+    // Media v2: APIs ek ke baad ek nahi, PARALLEL race — pehle har dead API
+    // 8s khaati thi (6 APIs = ~48s sirf fallback mein). Jo pehle sahi link
+    // de wahi jeet-ta hai.
+    const tryApi = async (api) => {
+        const cfg = {
+            method: api.method || 'GET',
+            url: api.url,
+            timeout: CONFIG.apiTimeout,
+            headers: {
+                'User-Agent': CONFIG.userAgent,
+                'Accept': 'application/json',
+                ...(api.headers || {})
             }
-            console.warn(`[AHMAD SHAHZAD MUSIC] ${api.name}: no download field`);
-        } catch (err) {
-            console.warn(`[AHMAD SHAHZAD MUSIC] ${api.name} failed (${err.code || err.response?.status || 'request error'}).`);
+        };
+        if (api.data) cfg.data = api.data;
+        const res = await axios(cfg);
+        const result = api.parse(res.data);
+        if (!result?.download) throw new Error(api.name + ': no download field');
+        if (result.needsFetch && result.id) {
+            const final = await resolveLoaderTo(result.id);
+            if (!final) throw new Error(api.name + ': loader progress fail');
+            return { download: final, title: result.title };
         }
-    }
+        console.log(`[AHMAD SHAHZAD MUSIC] ✅ ${api.name} returned an audio link.`);
+        return result;
+    };
+    try {
+        return await Promise.any(apis.map(api => tryApi(api).catch(err => {
+            console.warn(`[AHMAD SHAHZAD MUSIC] ${api.name} failed (${err.code || err.response?.status || err.message || 'request error'}).`);
+            throw err;
+        })));
+    } catch (_) { /* sab fail — neeche wala error */ }
 
     throw new Error('ALL_AUDIO_APIS_FAILED');
 }
@@ -385,15 +383,19 @@ cmd({
                 // asli wajah (MISSING / INVALID_FORMAT / NO_AUTH_COOKIE /
                 // PATH_NOT_FOUND) bhi dikhao. Cookies lagi hon to purani hint.
                 const cs = mediaDl.cookiesStatus();
-                hint = cs.found ? t('song_hint_ipblock') : t('song_hint_ipblock_reason', { reason: cs.reason });
+                // Media v2 BUG FIX: pehle ye ulta tha — cookies LAGI hon to
+                // "YTDLP_COOKIES_B64 set karein" wala message jata tha, halanke
+                // user cookies pehle se daal chuka hota tha.
+                hint = cs.found ? t('song_hint_blocked_loaded') : t('song_hint_ipblock_reason', { reason: cs.reason });
             }
             else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = t('song_hint_network');
             else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = t('song_hint_ytdlp');
             else if (/ffmpeg|ffprobe/i.test(why)) hint = t('song_hint_ffmpeg');
+            // Raw yt-dlp detail user ko nahi — sirf log mein (lambi wajah .dltest mein hai).
+            if (why) console.warn('[AHMAD SHAHZAD MUSIC] fail detail:', why.slice(0, 500));
             return ctx.reply(
                 t('song_failed_title') + '\n\n' +
                 (hint ? hint + '\n\n' : '') +
-                (why ? t('song_hint_reason') + '\n```' + why.slice(0, 350) + '```\n\n' : '') +
                 t('song_hint_nettest')
             );
         }

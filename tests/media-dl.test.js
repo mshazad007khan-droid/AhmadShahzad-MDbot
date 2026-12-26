@@ -55,9 +55,17 @@ function clearCookieEnv() {
 test.beforeEach(() => { clearCookieEnv(); });
 test.afterEach(() => { clearCookieEnv(); });
 
-test('YT_CLIENTS ladder: v31 list + cookies ke saath web-family', () => {
-    assert.deepEqual(mediaDl.YT_CLIENTS, [null, 'android_vr', 'tv_downgraded', 'web_embedded', 'tv', 'web_safari', 'mweb', 'tv_simply']);
-    assert.deepEqual(mediaDl.YT_CLIENTS_COOKIES, [null, 'tv_downgraded', 'web_embedded', 'mweb', 'web_safari', 'android_vr', 'tv']);   // Fix4 order
+test('Media v2 ladder: POT ho to mweb, na ho to sirf POT-free clients', () => {
+    assert.deepEqual(mediaDl.clientLadder({ cookies: true, pot: true }),
+        [null, 'mweb', 'tv_samsung', 'visionos', 'android_vr', 'web_embedded', 'web_safari', 'tv']);
+    assert.deepEqual(mediaDl.clientLadder({ cookies: false, pot: true }),
+        [null, 'mweb', 'android_vr', 'web_embedded', 'tv_samsung', 'visionos', 'web_safari', 'tv']);
+    // POT ke baghair mweb/web nahi (GVS token na ho to formats skip hote hain)
+    for (const cookies of [true, false]) {
+        const l = mediaDl.clientLadder({ cookies, pot: false });
+        assert.ok(!l.includes('mweb') && !l.includes('web'), 'POT-free ladder mein mweb/web nahi hona chahiye');
+        assert.ok(l.includes('android_vr') && l.includes('web_embedded') && l.includes('tv_samsung') && l.includes('visionos'));
+    }
 });
 
 // ── v32: hedged search ──
@@ -221,7 +229,7 @@ test('explainError ip_block: auth cookie na ho to NO_AUTH_COOKIE dikhata hai', (
 test('explainError ip_block: cookies lagi hon to "cookies lagao" nahi, purani/rotate wajah', () => {
     process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
     const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), 'en');
-    assert.match(msg, /YouTube is blocking/);
+    assert.match(msg, /YouTube has blocked this for now/);
     assert.doesNotMatch(msg, /MISSING|PATH_NOT_FOUND|NO_AUTH_COOKIE|INVALID_FORMAT|Cookie problem|put it in the YTDLP_COOKIES_B64/);
 });
 
@@ -250,7 +258,8 @@ function diagDeps(over = {}) {
             return { out: '', err: '' };
         },
         searchMany: async () => [{ id: 'a' }, { id: 'b' }],
-        cookiesStatus: () => ({ found: true, source: 'YTDLP_COOKIES_B64', count: 13, reason: 'OK' }),
+        cookiesStatus: () => ({ found: true, source: 'YTDLP_COOKIES_B64', count: 13, reason: 'OK', authNames: ['SID', 'HSID'], expiredAuth: 0 }),
+        potStatus: () => ({ status: 'ready', url: 'http://127.0.0.1:4416', version: '2.0.2' }),
         tryClients: async (url, fn) => fn(['--extractor-args', 'youtube:player_client=mweb'], 25000),
         ...over
     };
@@ -635,4 +644,66 @@ test('Family3 song/video source: card cap 800ms, download card se pehle, ek SPEE
     }
     assert.ok(song.indexOf('const acquireAudio') < song.indexOf('const cardP'), 'download pehle, card parallel');
     assert.ok(video.indexOf('const downloadP') < video.indexOf('const cardP'), 'download pehle, card parallel');
+});
+
+// ── Media v2 ──
+test('Media v2: explainError cookies lagi hon to kabhi YTDLP_COOKIES_B64 dalne ko nahi kehta', () => {
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
+    for (const lang of ['ur', 'en', 'ar']) {
+        const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), lang);
+        assert.doesNotMatch(msg, /YTDLP_COOKIES_B64|export/i, lang);
+        assert.ok(msg.split('\n').length <= 2, 'short error: ' + lang);
+    }
+    assert.match(mediaDl.explainError(new Error('HTTP Error 403'), 'ur'), /YouTube ne abhi roka hai, thodi dair baad try karo/);
+});
+
+test('Media v2: cookiesStatus auth naam deta hai, value nahi', () => {
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.found, true);
+    assert.ok(cs.authNames.includes('SID') && cs.authNames.includes('__Secure-1PSID'));
+    assert.doesNotMatch(JSON.stringify(cs), /vvvv/);
+});
+
+test('Media v2: rotated cookies save + resolver wahi uthata hai, nayi env par purani ignore', () => {
+    const original = makeCookiesText(true);
+    process.env.YTDLP_COOKIES_B64 = b64(original);
+    assert.equal(mediaDl.cookiesStatus().rotated, false);
+    const rotated = original.replace(/v{32}/g, 'r'.repeat(32));
+    assert.equal(mediaDl.saveRotatedCookies(original, rotated), true);
+    const cs = mediaDl.cookiesStatus();
+    assert.equal(cs.rotated, true);
+    assert.match(cs.source, /rotated/);
+    // Nayi cookies env mein dalte hi purani rotated ignore
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true).replace(/CONSENT/g, 'CONSENX'));
+    assert.equal(mediaDl.cookiesStatus().rotated, false);
+});
+
+test('Media v2: diagnose marker + PO token + auth naam + poori client error', async () => {
+    const longErr = 'default: ' + 'x'.repeat(300) + ' Requested format is not available';
+    const deps = diagDeps({
+        tryClients: async () => { const e = new Error(longErr); e.details = [longErr]; throw e; }
+    });
+    const s = String(await mediaDl.diagnose('https://www.youtube.com/watch?v=x', deps));
+    assert.match(s, /Media v2/);
+    assert.match(s, /PO token: bgutil provider ready \(v2\.0\.2\)/);
+    assert.match(s, /auth: SID, HSID/);
+    assert.ok(s.includes('x'.repeat(300)), 'client error truncate nahi honi chahiye');
+});
+
+test('Media v2: saare audio/video commands media-dl se jate hain (bypass nahi)', () => {
+    const root = path.join(__dirname, '..');
+    const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+    assert.match(read('plugins3/song.js'), /mediaDl\.downloadAudio/);      // .play/.song/.ytmp3
+    assert.match(read('plugins3/video.js'), /mediaDl\.downloadVideo/);     // .video/.ytmp4
+    assert.match(read('plugins3/video-pack.js'), /vidhelper/);              // cartoon/couple/romantic/sad/movie
+    assert.match(read('lib/vidhelper.js'), /mediaDl\.downloadVideo/);
+    assert.match(read('plugins/drama.js'), /mediaDl\./);                   // .drama
+    assert.match(read('plugins2/drama.js'), /mediaDl\./);
+    assert.match(read('plugins3/islamic-cartoon-dl.js'), /mediaDl\.downloadVideo/); // naat/islamic
+    assert.match(read('plugins2/zz-movie.js'), /mediaDl\.downloadFullVideoFile/);   // .movie
+    // song.js ka ulta hint bug wapis na aye
+    const song = read('plugins3/song.js');
+    assert.match(song, /cs\.found \? t\('song_hint_blocked_loaded'\)/);
+    assert.doesNotMatch(song, /cs\.found \? t\('song_hint_ipblock'\)/);
 });

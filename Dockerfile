@@ -11,10 +11,24 @@ ENV NODE_ENV=production \
 # v32: yt-dlp[default] (sirf 'yt-dlp' nahi) — isme yt-dlp-ejs aata hai jo YouTube ka JS challenge solve karta hai.
 # Bina iske cookies ke bawajood formats nahi milte / download fail hota hai.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core libjemalloc2 \
+ && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 librubberband2 fonts-dejavu-core libjemalloc2 libcairo2 libpango-1.0-0 libjpeg62-turbo libgif7 librsvg2-2 \
  && rm -rf /var/lib/apt/lists/* \
- && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
+ && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" \
  && yt-dlp --version
+
+
+# Media v2: bgutil PO-token provider isi service ke andar (alag paid service
+# nahi). Plugin pip se oopar lag gaya; ye usi version (2.0.2) ka Node server
+# hai jise lib/media-dl.js lazily 127.0.0.1:4416 par spawn karta hai.
+# Build fail ho jaye to poori image fail NAHI hoti — bot POT-free clients par
+# chalta rehta hai aur .dltest mein PO token wali line wajah bata deti hai.
+RUN (git clone --single-branch --branch 2.0.2 --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-ytdlp-pot-provider \
+ && cd /opt/bgutil-ytdlp-pot-provider/server \
+ && npm ci --no-audit --no-fund \
+ && npx tsc \
+ && npm prune --omit=dev --no-audit --no-fund \
+ && echo "[bgutil] PO token provider build OK") \
+ || echo "[bgutil] WARNING: PO token provider build fail — bot POT-free clients par chalega, .dltest check karo"
 
 WORKDIR /app
 COPY . .
