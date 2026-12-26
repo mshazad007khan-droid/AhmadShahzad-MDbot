@@ -132,13 +132,39 @@ function isCookiesLine(l) {
     return ['✅', 'ℹ️', '❌', '⚠️', '🍪'].some(p => t.startsWith(p));
 }
 
+// .dltest — aam user ke liye sirf short jawab (theek/kharab).
+// Andar ki detail (cookies/server/PO token) sab ko nahi dikhti —
+// wo sirf owner ki hidden .dltestowner mein hai.
 cmd({
     pattern: 'dltest',
     alias: ['dlcheck', 'ytcheck'],
-    desc: 'Download system check (yt-dlp, ffmpeg, cookies)',
-    category: 'owner',
+    desc: 'Download system check',
+    category: 'download',
     react: '🧪',
-    use: '.dltest [youtube link]',
+    use: '.dltest',
+    filename: __filename
+}, async (conn, mek, m, ctx) => {
+    const LANG = langMod.getLang(ctx);
+    const cs = getCookiesStatus();
+    const ok = cs.found;
+    const msg = {
+        ur: ok ? '✅ Download system theek lag raha hai.' : '❌ Download system mein masla hai, owner ko batao.',
+        en: ok ? '✅ The download system looks fine.' : '❌ There is a problem with the download system — tell the owner.',
+        ar: ok ? '✅ يبدو نظام التنزيل سليمًا.' : '❌ توجد مشكلة في نظام التنزيل — أخبر المالك.'
+    };
+    return ctx.reply(msg[LANG] || msg.ur);
+});
+
+// .dltestowner — HIDDEN, sirf owner. Menu/cmdlist/help/search mein nahi
+// (dontAddCommandList, khaali desc — hidden react wala pattern).
+// Poori diagnostic: Media v3 marker, yt-dlp/Node/EJS, PO token, cookies
+// source/count/auth naam/expiry/rotated/env variable, search test, har
+// client ki poori error, Mongo State v1 + boot timing.
+cmd({
+    pattern: 'dltestowner',
+    dontAddCommandList: true,
+    desc: '',
+    category: 'owner',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const LANG = langMod.getLang(ctx);
@@ -146,17 +172,10 @@ cmd({
     const url = ((ctx.q || '').match(/https?:\/\/\S+/) || ['https://www.youtube.com/watch?v=dQw4w9WgXcQ'])[0];
     try { await ctx.reply(ct('running', LANG)); } catch (_) { /* report phir bhi bhejo */ }
     try {
-        // diagnose() khud bandha hua hai (~45s); ye bahar wali hadd sirf is
-        // liye hai ke kuch bhi latke to owner ko jawab lazmi mile.
         const report = await mediaDl.withTimeout(mediaDl.diagnose(url), 55000, 'DLTEST_TIMEOUT');
-        const block = cookiesBlock(getCookiesStatus(), LANG);
-        // diagnose() ki purani cookies line hata kar nayi tafseel wahan lagao —
-        // baaki report byte-identical rehti hai.
+        // diagnose() ki poori report waisi ki waisi — cookies line bhi
+        // (auth naam/expiry/rotated/env) nahi hatani, yahi owner evidence hai.
         const lines = String(report).split('\n');
-        const idx = lines.findIndex(isCookiesLine);
-        if (idx >= 0) lines.splice(idx, 1, ...block.split('\n'));
-        else lines.push(...block.split('\n'));
-        // Mongo State v1 + boot timing (restart par sessions kitni dair mein live)
         try {
             const mongoState = require('../lib/mongo-state');
             lines.push(mongoState.statusLine());
@@ -167,7 +186,7 @@ cmd({
                     + (bt.mongoSec !== null ? ` (Mongo ${bt.mongoSec}s)` : ''));
             }
         } catch (_) {}
-        return ctx.reply('🧪 *DOWNLOAD TEST*\n\n' + lines.join('\n'));
+        return ctx.reply('🧪 *DOWNLOAD TEST (OWNER)*\n\n' + lines.join('\n'));
     } catch (e) {
         return ctx.reply(ct('error', LANG, { msg: String(e.message).slice(0, 200) }));
     }

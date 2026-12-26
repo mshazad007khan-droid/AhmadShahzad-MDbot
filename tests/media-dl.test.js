@@ -208,22 +208,25 @@ test('searchYouTube: dono khaali hon to khaali array', async () => {
     assert.deepEqual(res, []);
 });
 
-test('explainError ip_block: cookies nahi to asli wajah MISSING dikhata hai', () => {
+test('explainError ip_block: cookies bilkul nahi to short IP block + owner ko batao, env instruction nahi', () => {
     const msg = mediaDl.explainError(new Error("Sign in to confirm you're not a bot"), 'en');
     assert.match(msg, /YouTube has blocked the server IP/);
-    assert.match(msg, /MISSING/);
+    assert.match(msg, /Tell the owner/);
+    assert.doesNotMatch(msg, /MISSING|YTDLP_COOKIES_B64|export/i);
 });
 
-test('explainError ip_block: ghalat path ho to PATH_NOT_FOUND dikhata hai', () => {
-    process.env.YTDLP_COOKIES = '/tmp/does-not-exist-xyz-12345/cookies.txt';
-    const msg = mediaDl.explainError(new Error('HTTP Error 403: Forbidden'), 'ur');
-    assert.match(msg, /PATH_NOT_FOUND/);
-});
-
-test('explainError ip_block: auth cookie na ho to NO_AUTH_COOKIE dikhata hai', () => {
+test('explainError ip_block: cookies env mein hon lekin auth na ho to "missing" nahi, purani cookies shak', () => {
     process.env.YTDLP_COOKIES = makeCookiesText(false);
-    const msg = mediaDl.explainError(new Error('Sign in to confirm you are not a bot'), 'en');
-    assert.match(msg, /NO_AUTH_COOKIE/);
+    const msg = mediaDl.explainError(new Error('Sign in to confirm you are not a bot'), 'ur');
+    assert.match(msg, /Cookies purani lag rahi hain, owner ko batao/);
+    assert.doesNotMatch(msg, /missing|NO_AUTH_COOKIE|YTDLP_COOKIES_B64/i);
+});
+
+test('explainError ip_block: auth expiry guzri cookies par bhi "cookies missing" nahi', () => {
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true).replace(/1893456000/g, '1000000000'));
+    const msg = mediaDl.explainError(new Error('HTTP Error 403: Forbidden'), 'ur');
+    assert.match(msg, /Cookies purani lag rahi hain, owner ko batao/);
+    assert.doesNotMatch(msg, /missing|EXPIRED|YTDLP_COOKIES_B64/i);
 });
 
 test('explainError ip_block: cookies lagi hon to "cookies lagao" nahi, purani/rotate wajah', () => {
@@ -654,7 +657,7 @@ test('Media v2: explainError cookies lagi hon to kabhi YTDLP_COOKIES_B64 dalne k
         assert.doesNotMatch(msg, /YTDLP_COOKIES_B64|export/i, lang);
         assert.ok(msg.split('\n').length <= 2, 'short error: ' + lang);
     }
-    assert.match(mediaDl.explainError(new Error('HTTP Error 403'), 'ur'), /YouTube ne abhi roka hai, thodi dair baad try karo/);
+    assert.match(mediaDl.explainError(new Error('HTTP Error 403'), 'ur'), /YouTube ne abhi roka hai — cookies purani lag rahi hain/);
 });
 
 test('Media v2: cookiesStatus auth naam deta hai, value nahi', () => {
@@ -704,7 +707,7 @@ test('Media v2: saare audio/video commands media-dl se jate hain (bypass nahi)',
     assert.match(read('plugins2/zz-movie.js'), /mediaDl\.downloadFullVideoFile/);   // .movie
     // song.js ka ulta hint bug wapis na aye
     const song = read('plugins3/song.js');
-    assert.match(song, /cs\.found \? t\('song_hint_blocked_loaded'\)/);
+    assert.match(song, /cs\.envPresent/);
     assert.doesNotMatch(song, /cs\.found \? t\('song_hint_ipblock'\)/);
 });
 
@@ -761,4 +764,43 @@ test('Media v3: .play/.song ek hi plugin/resolver, diagnose env+rotated line det
     assert.match(s, /Media v3/);
     assert.match(s, /env cookies variable: hai \(YTDLP_COOKIES_B64\)/);
     assert.match(s, /rotated copy:/);
+});
+
+
+// ── .dltest short + hidden .dltestowner ──
+test('dltestowner hidden hai, dltest short hai, non-owner ko mana', async () => {
+    const root = path.join(__dirname, '..');
+    for (const f of ['plugins/dltest.js', 'plugins2/dltest.js']) {
+        const src = fs.readFileSync(path.join(root, f), 'utf8');
+        assert.match(src, /pattern: 'dltestowner',\s*\n\s*dontAddCommandList: true,\s*\n\s*desc: '',/, f + ' hidden');
+        assert.match(src, /pattern: 'dltest',/, f + ' dltest hai');
+    }
+    // Asli registry mein load karke visible list check (allmenu/carousel filter)
+    const core = require('../ahmadcore');
+    const load2 = Module._load;
+    Module._load = function (req, ...rest) {
+        if (req === 'axios') return { get: async () => { throw new Error('stub'); }, post: async () => { throw new Error('stub'); } };
+        return load2.call(this, req, ...rest);
+    };
+    try { require('../plugins/dltest'); } finally { Module._load = load2; }
+    const owner = core.findCommand('dltestowner');
+    assert.ok(owner, 'dltestowner registered');
+    assert.equal(owner.dontAddCommandList, true);
+    assert.equal(owner.desc, '');
+    const visible = core.commands.filter(c => c.pattern && !c.dontAddCommandList).map(c => c.pattern);
+    assert.ok(!visible.includes('dltestowner'), 'menu/cmdlist mein nahi');
+    assert.ok(visible.includes('dltest'), 'dltest visible short command hai');
+    // Non-owner: short mana, diagnostic nahi
+    const replies = [];
+    const ctx = { isOwner: false, isCreator: false, q: '', reply: async (t) => { replies.push(String(t)); } };
+    await owner.function({}, {}, {}, ctx);
+    assert.match(replies.join('\n'), /Sirf bot owner/);
+    assert.doesNotMatch(replies.join('\n'), /Media v3|cookies:/i);
+    // .dltest aam user ko sirf short jawab, andar ki detail nahi
+    process.env.YTDLP_COOKIES_B64 = b64(makeCookiesText(true));
+    const r2 = [];
+    await core.findCommand('dltest').function({}, {}, {}, { isOwner: false, isCreator: false, reply: async (t) => { r2.push(String(t)); } });
+    assert.equal(r2.length, 1);
+    assert.ok(r2[0].split('\n').length <= 2, 'dltest short');
+    assert.doesNotMatch(r2[0], /YTDLP_COOKIES|PO token|auth:|dltestowner/i);
 });

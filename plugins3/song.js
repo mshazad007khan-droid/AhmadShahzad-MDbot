@@ -386,7 +386,11 @@ cmd({
                 // Media v2 BUG FIX: pehle ye ulta tha — cookies LAGI hon to
                 // "YTDLP_COOKIES_B64 set karein" wala message jata tha, halanke
                 // user cookies pehle se daal chuka hota tha.
-                hint = cs.found ? t('song_hint_blocked_loaded') : t('song_hint_ipblock_reason', { reason: cs.reason });
+                // Cookies env mein hon (chahe auth expiry guzri ho) to wajah
+                // kabhi "cookies missing" nahi — purani cookies ka shak.
+                hint = (cs.found || cs.envPresent || cs.source || cs.count > 0)
+                    ? t('song_hint_blocked_loaded')
+                    : t('song_hint_ipblock_reason');
             }
             else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = t('song_hint_network');
             else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = t('song_hint_ytdlp');
