@@ -156,6 +156,17 @@ cmd({
         const idx = lines.findIndex(isCookiesLine);
         if (idx >= 0) lines.splice(idx, 1, ...block.split('\n'));
         else lines.push(...block.split('\n'));
+        // Mongo State v1 + boot timing (restart par sessions kitni dair mein live)
+        try {
+            const mongoState = require('../lib/mongo-state');
+            lines.push(mongoState.statusLine());
+            const bt = typeof global.__bootTimingSummary === 'function' ? global.__bootTimingSummary() : null;
+            if (bt) {
+                lines.push(`⚡ Sessions: ${bt.live}/${bt.knownTotal || bt.live} live`
+                    + (bt.allLiveSec !== null ? `, sab ${bt.allLiveSec}s mein live hue` : (bt.firstLiveSec !== null ? `, pehla ${bt.firstLiveSec}s mein live` : ''))
+                    + (bt.mongoSec !== null ? ` (Mongo ${bt.mongoSec}s)` : ''));
+            }
+        } catch (_) {}
         return ctx.reply('🧪 *DOWNLOAD TEST*\n\n' + lines.join('\n'));
     } catch (e) {
         return ctx.reply(ct('error', LANG, { msg: String(e.message).slice(0, 200) }));

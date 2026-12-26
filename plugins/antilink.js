@@ -1,6 +1,7 @@
 const { cmd } = require('../arslan');
 const fs = require('fs-extra');
 const path = require('path');
+const settingsStore = require('../lib/settings-store');   // Mongo State v1: antilink settings MongoDB mein bhi
 
 // Persistent per-group AntiLink settings.
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -8,18 +9,18 @@ const DATA_FILE = path.join(DATA_DIR, 'antilink.json');
 fs.ensureDirSync(DATA_DIR);
 
 function loadStore() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) return {};
-    return fs.readJsonSync(DATA_FILE);
-  } catch (_) { return {}; }
+  const v = settingsStore.loadJson(DATA_FILE, {});
+  return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
 }
 
-const store = loadStore();
+let store = loadStore();
+try { require('../lib/mongo-state').onSync(() => { store = loadStore(); }); } catch (_) {}
 let saveTimer;
 function saveStore() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { fs.writeJsonSync(DATA_FILE, store, { spaces: 2 }); } catch (e) { console.error('AntiLink save error:', e.message); }
+    const r = settingsStore.saveJson(DATA_FILE, store);
+    if (!r.ok) console.error('AntiLink save error:', r.code || '', r.message);
   }, 150);
 }
 

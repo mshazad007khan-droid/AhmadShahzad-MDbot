@@ -76,6 +76,7 @@ const {
     addNumberToMongoDB,
     removeNumberFromMongoDB,
     getAllNumbersFromMongoDB,
+    getNumbersWithSavedCreds,
     setNumberShard,
     getShardMap,
     saveOTPToMongoDB,
@@ -84,6 +85,37 @@ const {
     getStatsForNumber,
 } = require('./lib/database');
 const { handleAntidelete } = require('./lib/antidelete');
+const mongoState = require('./lib/mongo-state');   // Mongo State v1: saari state MongoDB mein
+const { runPool } = require('./lib/boot-pool');   // boot par sessions parallel restore
+// Boot timing (user spec: restart par 5s ke andar sab sessions live).
+// processStart -> mongo connect -> keeper start -> pehla live -> sab live.
+const bootTiming = {
+    processStartAt: Date.now() - Math.round(process.uptime() * 1000),
+    mongoAt: null, keeperStartAt: null, firstLiveAt: null, allLiveAt: null,
+    knownTotal: 0, livePeak: 0,
+};
+global.__bootTiming = bootTiming;
+try {
+    const mongoose = require('mongoose');
+    const markMongo = () => { if (!bootTiming.mongoAt) bootTiming.mongoAt = Date.now(); };
+    mongoose.connection.on('connected', markMongo);
+    mongoose.connection.on('reconnected', markMongo);
+    if (mongoose.connection.readyState === 1) markMongo();
+} catch (_) {}
+function bootTimingSummary() {
+    const live = liveSessionNumbers().length;
+    const t = bootTiming;
+    const sec = (a, b) => (a && b) ? Math.round((a - b) / 100) / 10 : null;
+    return {
+        live, knownTotal: t.knownTotal,
+        mongoSec: sec(t.mongoAt, t.processStartAt),
+        keeperSec: sec(t.keeperStartAt, t.processStartAt),
+        firstLiveSec: sec(t.firstLiveAt, t.processStartAt),
+        allLiveSec: sec(t.allLiveAt, t.processStartAt),
+        uptimeSec: Math.floor(process.uptime()),
+    };
+}
+global.__bootTimingSummary = bootTimingSummary;
 
 const express = require('express');
 const fs = require('fs-extra');
@@ -791,6 +823,9 @@ const LOGICAL_CAPACITY = Math.max(1, Number(process.env.LOGICAL_CAPACITY || 25))
 const shardOf = new Map();   // number -> '1'..'N'
 const shardFile = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'shards.json');
 for (const [n, sh] of Object.entries(settingsStore.loadJson(shardFile, {}))) shardOf.set(n, String(sh));
+mongoState.onSync(() => {   // Mongo State v1: shards Mongo se wapas
+    for (const [n, sh] of Object.entries(settingsStore.loadJson(shardFile, {}))) shardOf.set(n, String(sh));
+});
 function saveShardFile() { settingsStore.saveJson(shardFile, Object.fromEntries(shardOf)); }
 function validShard(v) { const n = parseInt(v, 10); return n >= 1 && n <= LOGICAL_SERVERS ? String(n) : null; }
 function assignShard(number, shard) {
@@ -877,9 +912,13 @@ ahmadLog(`🆔 Instance: ${INSTANCE_ID} (pid ${process.pid}, server ${SERVER_ID}
 // aaye, is liye boot par saaf warning. Band karne ke liye Railway vars se
 // PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.
 if (String(process.env.PAIR_CODE_FIXED || '') === '1') ahmadLog('⚠️ PAIR_CODE_FIXED=1 — har user ko ek hi fixed pairing code (AHMADXMD) milega; WhatsApp ek code sirf ek dafa accept karta hai, is liye multi-user pairing 401 degi. Railway vars se PAIR_CODE_FIXED hatao (ya 0 karo) aur redeploy karo.', 'warning');
-for (const file of pluginFiles) {
-    try { require(file.full); }
-    catch (e) { ahmadLog(`Failed to load plugin ${file.name}: ${e.message}`, 'error'); }
+{
+    const pluginLoadStart = Date.now();
+    for (const file of pluginFiles) {
+        try { require(file.full); }
+        catch (e) { ahmadLog(`Failed to load plugin ${file.name}: ${e.message}`, 'error'); }
+    }
+    ahmadLog(`Plugins load: ${pluginFiles.length} files, ${Math.round((Date.now() - pluginLoadStart) / 100) / 10}s`, 'info');
 }
 
 async function setupCallHandlers(socket, number) {
@@ -2772,7 +2811,7 @@ router.get('/api/health', (req, res) => {
     if (saved > 0 && live === 0 && uptimeSec > 900 && !recovering) {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3466,13 +3505,15 @@ router.get('/connect-all', requireAdmin, async (req, res) => {
         const numbers = await getAllNumbersFromMongoDB();
         if (!numbers.length) return res.status(404).json({ error: 'No numbers found' });
         const results = [];
-        for (const number of numbers) {
-            if (isNumberAlreadyConnected(number)) { results.push({ number, status: 'already_connected' }); continue; }
-            const mockRes = { headersSent: false, send: () => {}, json: () => {}, status: () => mockRes };   // PAIR3-B5: send chahiye — live pairing code par cached-reuse res.send() bulata hai (TypeError se bacho)
-            await ahmadPair(number, mockRes);
+        const queue = numbers.filter(number => {
+            if (isNumberAlreadyConnected(number)) { results.push({ number, status: 'already_connected' }); return false; }
+            return true;
+        });
+        await runPool(queue, { concurrency: 15, launchGapMs: 100 }, async (number) => {
+            const mockRes = { headersSent: false, send: () => {}, json: () => {}, status: () => mockRes };
+            await ahmadPair(number, mockRes).catch(() => {});
             results.push({ number, status: 'connection_initiated' });
-            await delay(1000);
-        }
+        });
         res.json({ status: 'success', total: numbers.length, connections: results });
     } catch (e) { res.status(500).json({ error: 'Failed' }); }
 });
@@ -3541,11 +3582,13 @@ async function knownNumbers() {
     const withSession = [];
     try {
         const fromDb = await getAllNumbersFromMongoDB();
-        for (const raw of fromDb || []) {
-            const n = String(raw).replace(/[^0-9]/g, '');
-            if (!n) continue;
+        const nums = [...new Set((fromDb || []).map(raw => String(raw).replace(/[^0-9]/g, '')).filter(Boolean))];
+        // Boot speed: creds wale numbers EK batch query mein (pehle har
+        // number ke liye alag Mongo round-trip tha — 30 session = 30 query).
+        const withCreds = await getNumbersWithSavedCreds(nums);
+        for (const n of nums) {
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
-            if (local.includes(n) || await getSessionFromMongoDB(n)) withSession.push(n);
+            if (local.includes(n) || withCreds.has(n)) withSession.push(n);
         }
     } catch (e) { ahmadLog(`DB number list failed: ${e.message}`, 'warning'); }
     keeperKnownCounts = { local: local.length, db: withSession.length };
@@ -3604,45 +3647,49 @@ async function sessionKeeperTick(label = 'watchdog') {
 
         const numbers = await knownNumbers();
         totalKnown = numbers.length;
+        if (!bootTiming.keeperStartAt) bootTiming.keeperStartAt = Date.now();
+        bootTiming.knownTotal = Math.max(bootTiming.knownTotal, totalKnown);
+        // Boot speed (user spec: 5s ke andar sab live): pehle ek-ek karke
+        // session khulta tha + har ek ke baad 3s stagger — 30 session matlab
+        // 90s se zyada sirf stagger. Ab parallel pool (default 15 ek saath,
+        // BOOT_CONCURRENCY se badal sakte ho), launch ke darmiyan sirf
+        // 100ms ka faasla taake WhatsApp par ek hi pal mein flood na ho.
+        // Ek session fail ho to baqi nahi rukte. Pairing/quarantine/cooldown
+        // wale saare guard pehle jaise hi hain.
+        const toStart = [];
         for (const n of numbers) {
             if (isNumberAlreadyConnected(n)) continue;
-            if (logoutConfirmed.has(n)) continue;                            // user ne khud logout kiya (confirm) — dobara pair karega
-            if (global.__justPaired && Date.now() - (global.__justPaired.get(n) || 0) < 60000) continue;   // v22.3: abhi pair hua — post-pair restart khud sambhalta hai
+            if (logoutConfirmed.has(n)) continue;
+            if (global.__justPaired && Date.now() - (global.__justPaired.get(n) || 0) < 60000) continue;
             if (reconnectTimers.has(n)) continue;
-            if (global[`ahmad_lock_${n}`]) continue;                       // connecting right now
-            if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down
-            if (activeSockets.has(n)) {                                      // socket exists, still handshaking
+            if (global[`ahmad_lock_${n}`]) continue;
+            if ((blockedUntil.get(n) || 0) > Date.now()) continue;
+            if (activeSockets.has(n)) {
                 const age = Date.now() - (socketCreationTime.get(n) || 0);
                 const sk = activeSockets.get(n);
-                // PAIR FIX: pairing ke doran wala socket (creds abhi registered nahi)
-                // 2 minute mein gira dena user ke haath se code chheen leta tha — dobara
-                // pairing (re-pairing) wala number knownNumbers mein aa jata hai, aur
-                // keeper chup-chaap naya socket bana kar naya code generate kar deta tha
-                // jo user ko kabhi dikhta hi nahi tha (purana code invalid). Pairing
-                // socket ko 10 minute do; uske baad sirf gira do (dobara pair nahi karte —
-                // user dobara code mangega to fresh milega).
-                if (sk && isPairingPhase(sk.authState && sk.authState.creds, lastOpenAt.has(n))) {   // PAIR-STAGE-516: adhoori pairing ko 10-min pairing rule do, 2-min stuck-restart nahi
+                if (sk && isPairingPhase(sk.authState && sk.authState.creds, lastOpenAt.has(n))) {
                     if (age < 10 * 60 * 1000) continue;
                     ahmadLog(`keeper: ${n} ki adhoori pairing 10 min se atki hui — socket gira raha hu (naya code dobara mangna hoga)`, 'warning');
                     dropSocket(n);
                     continue;
                 }
                 if (age < 120000) continue;
-                // PAIR4-D: stuck socket gira kar foran ahmadPair na karo —
-                // pehle purani ws band hone do (max 3s), warna nayi LOGIN
-                // 401 conflict kha sakti hai. (Is path mein yehi wait asal
-                // hai — socket yahan gir chuki hoti hai, is liye ahmadPair ki
-                // B1/H2 yahan kuch nahi karti; wo /code/.pair paths par wait
-                // karti hai jahan socket abhi maujood hoti hai. 10-min pairing
-                // rule aur baaki keeper logic untouched.)
-                await dropSocketAndWait(n);                                  // stuck for 2+ minutes -> restart it
+                await dropSocketAndWait(n);
             }
-            try {
+            toStart.push(n);
+        }
+        if (toStart.length) {
+            const pool = await runPool(toStart, {
+                concurrency: Number(process.env.BOOT_CONCURRENCY || 15),
+                launchGapMs: 100,
+            }, async (n) => {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
-                await ahmadPair(n, mockRes);
-                started++;
-            } catch (e) { failed++; ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); }
-            await delay(3000);                                               // stagger so WhatsApp is not flooded
+                try { await ahmadPair(n, mockRes); }
+                catch (e) { ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); throw e; }
+            });
+            started += pool.started;
+            failed += pool.failed;
+            ahmadLog(`${label}: ${pool.started}/${toStart.length} sessions ${Math.round(pool.ms / 100) / 10}s mein start hue (parallel)`, 'info');
         }
         if (started) ahmadLog(`${label}: restarted ${started} session(s)`, 'success');
     } catch (e) { ahmadLog(`${label} error: ${e.message}`, 'error'); }
@@ -3676,7 +3723,33 @@ try {
     DG.start(diskOpts);
 } catch (e) { ahmadLog(`disk-guard start failed: ${e.message}`, 'warning'); }
 // First pass shortly after boot (sessions come back after every update/restart)…
-setTimeout(() => { sessionKeeperTick('boot'); }, 3000);
+{
+    // Boot speed: pehla keeper tick Mongo connect hote hi (local sessions
+    // ko Mongo ka intezar nahi), zyada se zyada 2.5s — pehle fixed 3s tha.
+    let bootTickDone = false;
+    const bootTick = () => { if (!bootTickDone) { bootTickDone = true; sessionKeeperTick('boot'); } };
+    try {
+        const mongoose = require('mongoose');
+        if (mongoose.connection.readyState === 1) setTimeout(bootTick, 200);
+        else mongoose.connection.once('connected', () => setTimeout(bootTick, 200));
+    } catch (_) {}
+    setTimeout(bootTick, 2500);
+    // Boot timing: pehla live + sab live kab hue (health/.dltest mein dikhta hai)
+    const bootWatch = setInterval(() => {
+        try {
+            const live = liveSessionNumbers().length;
+            if (live > 0 && !bootTiming.firstLiveAt) bootTiming.firstLiveAt = Date.now();
+            bootTiming.livePeak = Math.max(bootTiming.livePeak, live);
+            if (bootTiming.knownTotal > 0 && live >= bootTiming.knownTotal && !bootTiming.allLiveAt) {
+                bootTiming.allLiveAt = Date.now();
+                ahmadLog(`⚡ Boot: ${live}/${bootTiming.knownTotal} sessions ${Math.round((bootTiming.allLiveAt - bootTiming.processStartAt) / 100) / 10}s mein live`, 'success');
+                clearInterval(bootWatch);
+            }
+            if (Date.now() - bootTiming.processStartAt > 180000) clearInterval(bootWatch);
+        } catch (_) { clearInterval(bootWatch); }
+    }, 250);
+    if (bootWatch.unref) bootWatch.unref();
+}
 // …then keep watching. Anything registered but offline is brought back.
 setInterval(() => { sessionKeeperTick('watchdog'); }, 60 * 1000);   // v18.1: 90s -> 60s (zombie jaldi pakda jaye)
 
