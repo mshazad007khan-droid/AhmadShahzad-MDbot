@@ -504,11 +504,11 @@ test('isFaststartMp4: moov pehle ho to true, mdat pehle ho to false', () => {
 
 // ── Fix4 speed P0 ──
 test('Family3 hedge defaults: audio 3s, video 3.5s, search 2s; env override', () => {
-    assert.deepEqual(mediaDl.HEDGE_DEFAULTS, { audio: 3000, video: 3500, search: 2000 });
+    assert.deepEqual(mediaDl.HEDGE_DEFAULTS, { audio: 2000, video: 2500, search: 1200 });
     delete process.env.AUDIO_HEDGE_MS; delete process.env.VIDEO_HEDGE_MS; delete process.env.SEARCH_HEDGE_MS;
-    assert.equal(mediaDl.hedgeMs('audio'), 3000);
-    assert.equal(mediaDl.hedgeMs('video'), 3500);
-    assert.equal(mediaDl.hedgeMs('search'), 2000);
+    assert.equal(mediaDl.hedgeMs('audio'), 2000);
+    assert.equal(mediaDl.hedgeMs('video'), 2500);
+    assert.equal(mediaDl.hedgeMs('search'), 1200);
     process.env.AUDIO_HEDGE_MS = '1234';
     try { assert.equal(mediaDl.hedgeMs('audio'), 1234); } finally { delete process.env.AUDIO_HEDGE_MS; }
 });

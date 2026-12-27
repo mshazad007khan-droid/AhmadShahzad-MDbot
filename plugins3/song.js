@@ -286,6 +286,7 @@ cmd({
         // sirf card + audio upload. Link par purana raasta.
         const pre = /youtube\.com|youtu\.be/i.test(query) ? null : mediaDl.mediaCacheLookupQuery('audio', query);
         const video = pre ? pre.video : await searchSong(query);
+        if (pre) { try { mediaDl.scheduleDownloadCleanup(ctx.senderNumber, () => {}); } catch (_) {} }
         const searchMs = Date.now() - _t0;
 
         const songCaption =
@@ -302,15 +303,15 @@ cmd({
         // pehle har fallback apna poora timeout kha kar minute-minute hang karta tha.
         // (Background mein chalti koshish apne timeouts par khud ruk jati hai.)
         const acquireAudio = (async () => {
-            if (pre) return { buffer: pre.buffer, ext: pre.ext, finalTitle: baseName, cached: 'disk' };
+            if (pre) return { buffer: pre.file ? null : pre.buffer, file: pre.file || null, size: pre.size || null, ext: pre.ext, finalTitle: baseName, cached: 'disk' };
             let buf = null;
             let e = 'mp3';
             let title = baseName;
             // 1) LOCAL (no API): yt-dlp / ytdl-core
             let cachedFlag = 'miss';
             try {
-                const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
-                buf = local.buffer;
+                const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title, userKey: ctx.senderNumber });
+                buf = local.file ? null : local.buffer; var localFile = local.file || null; var localSize = local.size || null;
                 e = local.ext || 'mp3';
                 cachedFlag = local.cached || 'miss';
             } catch (localErr) {
@@ -327,7 +328,7 @@ cmd({
                 e = 'mp3';
                 if (audioData.title) title = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
             }
-            return { buffer: buf, ext: e, finalTitle: title, cached: cachedFlag };
+            return { buffer: buf, file: (typeof localFile !== 'undefined' ? localFile : null), size: (typeof localSize !== 'undefined' ? localSize : null), ext: e, finalTitle: title, cached: cachedFlag };
         })();
         // Family3: download PEHLE shuru, card parallel; card wait max 800ms —
         // thumbnail audio ko kabhi nahi rokta.
@@ -349,22 +350,23 @@ cmd({
         const downloadMs = Date.now() - _td;
         const cardMs = await Promise.race([cardP, sleep(800).then(() => -1)]);
         let buffer = acquired.buffer;
+        const dlSize = acquired.size || (buffer && buffer.length) || 0;
         let ext = acquired.ext;
         let finalTitle = acquired.finalTitle;
 
-        if (buffer.length > mediaDl.MAX_BYTES) throw new Error('TOO_LARGE');
+        if (dlSize > mediaDl.MAX_BYTES) throw new Error('TOO_LARGE');
 
         const mimeMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg', webm: 'audio/webm' };
 
         const _tu = Date.now();
         await conn.sendMessage(ctx.from, {
-            audio: buffer,
+            audio: acquired.file ? { url: acquired.file } : buffer,
             mimetype: mimeMap[ext] || 'audio/mpeg',
             fileName: `${finalTitle}.${ext}`,
             ptt: false
         }, { quoted: mek });
-        if (!pre) mediaDl.mediaCacheRememberQuery('audio', query, video, { buffer, ext });
-        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length, cache: acquired.cached || 'miss' });
+        if (!pre) mediaDl.mediaCacheRememberQuery('audio', query, video, acquired.file ? { file: acquired.file, size: dlSize, ext } : { buffer, ext });
+        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: dlSize, cache: acquired.cached || 'miss' });
 
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {

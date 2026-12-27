@@ -181,7 +181,7 @@ cmd({
             lines.push(mongoState.statusLine());
             const bt = typeof global.__bootTimingSummary === 'function' ? global.__bootTimingSummary() : null;
             if (bt) {
-                lines.push(`⚡ Fast v2 + Media Stable v1 — Sessions: ${bt.live}/${bt.knownTotal || bt.live} live`
+                lines.push(`⚡ Fast v2 + Media Stable v1 + Download Fast v1 — Sessions: ${bt.live}/${bt.knownTotal || bt.live} live`
                     + (bt.allLiveSec !== null ? `, sab ${bt.allLiveSec}s mein live hue` : (bt.firstLiveSec !== null ? `, pehla ${bt.firstLiveSec}s mein live` : ''))
                     + (bt.mongoMs !== null && bt.mongoMs !== undefined ? ` (Mongo ${Math.round(bt.mongoMs / 100) / 10}s` : ' (Mongo ?')
                     + (bt.pluginsMs !== null && bt.pluginsMs !== undefined ? `, plugins ${Math.round(bt.pluginsMs / 100) / 10}s` : '')
@@ -189,6 +189,8 @@ cmd({
             }
             try { const j = require('../lib/ram-janitor').janitorStatus();
                 lines.push(`🧹 Janitor: ${j.runs} safai, aakhri ${j.beforeMB}MB -> ${j.afterMB}MB${j.gc ? ' (GC on)' : ''}`); } catch (_) {}
+            try { const c = require('../lib/download-cleanup').cleanupStatus();
+                lines.push(`⬇️ Download Fast v1: 10-min RAM safai pending ${c.pending}, ho chuki ${c.runs}${c.lastAt ? ', aakhri ' + new Date(c.lastAt).toLocaleTimeString() : ''}`); } catch (_) {}
         } catch (_) {}
         return ctx.reply('🧪 *DOWNLOAD TEST (OWNER)*\n\n' + lines.join('\n'));
     } catch (e) {

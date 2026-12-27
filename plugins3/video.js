@@ -67,6 +67,7 @@ cmd({
         // Family3 disk cache: wahi video pehle aa chuki ho to search bhi skip.
         const pre = /youtube\.com|youtu\.be/i.test(query) ? null : mediaDl.mediaCacheLookupQuery('video', query, wantH);
         const vid = pre ? pre.video : await findVideo(query);
+        if (pre) { try { mediaDl.scheduleDownloadCleanup(senderNumber, () => {}); } catch (_) {} }
         const searchMs = Date.now() - _t0;
         if (!vid) return reply(t('video_not_found'));
 
@@ -79,25 +80,25 @@ cmd({
 
         // Family3: download PEHLE shuru, card parallel; card wait max 800ms.
         const _td = Date.now();
-        const downloadP = pre ? Promise.resolve(pre) : withTimeout(mediaDl.downloadVideo(vid.url, wantH), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
+        const downloadP = pre ? Promise.resolve(pre) : withTimeout(mediaDl.downloadVideo(vid.url, wantH, { userKey: senderNumber }), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
         const _tc = Date.now();
         const cardP = (vid.thumbnail
             ? conn.sendMessage(from, { image: { url: vid.thumbnail }, caption }, { quoted: mek }).catch(() => reply(caption))
             : Promise.resolve(reply(caption))).then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
         const dlRes = await downloadP;
-        const buffer = dlRes.buffer;
         const downloadMs = Date.now() - _td;
-        if (buffer.length > mediaDl.MAX_BYTES) return reply(t('video_too_big'));
+        const dlSize = dlRes.size || (dlRes.buffer && dlRes.buffer.length) || 0;
+        if (dlSize > mediaDl.MAX_BYTES) return reply(t('video_too_big'));
         const cardMs = await Promise.race([cardP, new Promise(r => setTimeout(() => r(-1), 800))]);
 
         const _tu = Date.now();
         await conn.sendMessage(from, {
-            video: buffer,
+            video: dlRes.file ? { url: dlRes.file } : dlRes.buffer,
             mimetype: 'video/mp4',
             caption: `╭━━━〔 🎬 𝐕𝐈𝐃𝐄𝐎 〕━━━╮\n┃ ${vid.title}\n╰━━━━━━━━━━━━━━━━━━━━╯`
         }, { quoted: mek });
-        if (!pre) mediaDl.mediaCacheRememberQuery('video', query, vid, { buffer, ext: 'mp4' }, wantH);
-        mediaDl.speedLog('video', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length, height: wantH, cache: dlRes.cached || 'miss' });
+        if (!pre) mediaDl.mediaCacheRememberQuery('video', query, vid, dlRes.file ? { file: dlRes.file, size: dlSize, ext: 'mp4' } : { buffer: dlRes.buffer, ext: 'mp4' }, wantH);
+        mediaDl.speedLog('video', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: dlSize, height: wantH, cache: dlRes.cached || 'miss' });
     } catch (err) {
         console.error('[VIDEO]', (err.details && err.details.join(' | ')) || err.message);
         if (err.message === 'SEARCH_TIMEOUT') return reply(t('search_timeout'));
