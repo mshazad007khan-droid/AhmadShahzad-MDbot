@@ -45,7 +45,7 @@ RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm instal
 RUN node scripts/patch-baileys.js
 
 # jemalloc: sharp/ffmpeg ke baad RAM wapas chhorta hai
-ENV LD_PRELOAD=libjemalloc.so.2 MALLOC_ARENA_MAX=2 NODE_OPTIONS=--max-old-space-size=320
+ENV LD_PRELOAD=libjemalloc.so.2 MALLOC_ARENA_MAX=2 NODE_OPTIONS="--max-old-space-size=320 --expose-gc"
 
 EXPOSE 8000
 CMD ["node", "index.js"]

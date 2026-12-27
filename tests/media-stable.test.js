@@ -49,3 +49,16 @@ test('Fast v2: local-creds-first race + markers', () => {
     for (const p of ['plugins/dltest.js', 'plugins2/dltest.js'])
         assert.match(fs.readFileSync(path.join(__dirname, '..', p), 'utf8'), /Fast v2 \+ Media Stable v1/);
 });
+
+test('janitor: download mana nahi, safai peeche hoti hai', async () => {
+    const janitor = require('../lib/ram-janitor');
+    let cleaned = 0;
+    janitor.registerCleaner('test-cleaner', () => { cleaned++; });
+    const r = await q.runMediaJob('janitor-test', async () => 'download-ho-gaya');
+    assert.equal(r, 'download-ho-gaya');
+    assert.ok(cleaned >= 2, 'job se pehle + baad safai');
+    const s = fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-queue.js'), 'utf8');
+    assert.ok(!/MEDIA_RAM_HIGH|MEDIA_QUEUE_FULL/.test(s), 'mana wala code nahi');
+    const d = fs.readFileSync(path.join(__dirname, '..', 'Dockerfile'), 'utf8');
+    assert.match(d, /--expose-gc/);
+});

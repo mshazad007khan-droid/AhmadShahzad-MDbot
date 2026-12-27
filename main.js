@@ -496,9 +496,9 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
 // 200,000 messages (GBs of RAM). Ab: har chat ke sirf aakhri STORE_PER_CHAT messages + sirf STORE_MAX_CHATS sabse
 // recent chats (LRU). Status ke liye alag bada limit. Purane chats khud nikal jate hain.
 function createahmadStore() {
-    const PER_CHAT = Math.max(10, Number(process.env.STORE_PER_CHAT || 40));
+    const PER_CHAT = Math.max(10, Number(process.env.STORE_PER_CHAT || 25));
     const PER_STATUS = Math.max(50, Number(process.env.STORE_PER_STATUS || 300));
-    const MAX_CHATS = Math.max(20, Number(process.env.STORE_MAX_CHATS || 150));
+    const MAX_CHATS = Math.max(20, Number(process.env.STORE_MAX_CHATS || 100));
     const chats = new Map();   // jid -> [msg]  (Map ka insertion order = LRU order)
     const store = {
         chats,
@@ -626,10 +626,14 @@ const isEnospcErr = (e) => !!(e && (e.code === 'ENOSPC' || /ENOSPC|no space left
 // ===========================================================
 // 1) Group metadata cache — before, EVERY group message did a live groupMetadata() query
 //    (slow, and a classic WhatsApp rate-limit / ban trigger when many sessions are online).
-const groupMetaCache = new Map();           // "number|jid" -> { at, meta }
+const groupMetaCache = new Map();
+try { require('./lib/ram-janitor').registerCleaner('main-caches', () => {
+    while (groupMetaCache.size > 300) groupMetaCache.delete(groupMetaCache.keys().next().value);
+    try { const m = global.__processedMsgIds; if (m) while (m.size > 2000) m.delete(m.keys().next().value); } catch (_) {}
+}); } catch (_) {}           // "number|jid" -> { at, meta }
 const GROUP_META_TTL_MS = 10 * 60 * 1000;
 const GROUP_META_STALE_MS = 60 * 60 * 1000; // purana (stale) metadata is se zyada purana kabhi use nahi hoga
-const GROUP_META_MAX = Math.max(500, Number(process.env.GROUP_META_MAX || 4000));
+const GROUP_META_MAX = Math.max(500, Number(process.env.GROUP_META_MAX || 1500));
 const groupMetaFailed = new Map();
 const groupMetaInflight = new Map();        // v12: ek hi group ke 100 messages = 1 hi query (pehle 100 queries jati thi)
 // v12: ek waqt mein sirf GROUP_META_CONCURRENCY groupMetadata queries — 1000 groups ek saath active hon to
@@ -2842,7 +2846,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v2', mediaStable: 'Media Stable v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v2', mediaStable: 'Media Stable v1', janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).

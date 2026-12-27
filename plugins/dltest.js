@@ -187,6 +187,8 @@ cmd({
                     + (bt.pluginsMs !== null && bt.pluginsMs !== undefined ? `, plugins ${Math.round(bt.pluginsMs / 100) / 10}s` : '')
                     + (bt.rssMB ? `, RAM ${bt.rssMB}MB` : '') + ')');
             }
+            try { const j = require('../lib/ram-janitor').janitorStatus();
+                lines.push(`🧹 Janitor: ${j.runs} safai, aakhri ${j.beforeMB}MB -> ${j.afterMB}MB${j.gc ? ' (GC on)' : ''}`); } catch (_) {}
         } catch (_) {}
         return ctx.reply('🧪 *DOWNLOAD TEST (OWNER)*\n\n' + lines.join('\n'));
     } catch (e) {
