@@ -2842,7 +2842,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v2', mediaStable: 'Media Stable v1', rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3620,9 +3620,18 @@ async function knownNumbers() {
     try {
         // Fast v1: dono queries PARALLEL (pehle ek ke baad ek = do
         // round-trip serial). Creds wale saare numbers ek query mein.
-        const [fromDb, allCreds] = await Promise.all([
+        // Fast v2 (local-creds-first): Mongo slow ho (10-19s) to local
+        // sessions uske intezar mein atke na rahen. DB jawab 1.2s mein na
+        // aaye to is tick mein sirf local numbers uthao; DB wale agle
+        // keeper tick (60s) ya Mongo connect par aa jayenge. Creds/identity
+        // bilkul nahi chhuti — sirf list ka intezar khatam.
+        const __dbRace = Promise.all([
             getAllNumbersFromMongoDB(),
             (typeof getAllCredNumbers === 'function' ? getAllCredNumbers() : Promise.resolve(null)),
+        ]);
+        const [fromDb, allCreds] = await Promise.race([
+            __dbRace,
+            new Promise(r => setTimeout(() => r([null, null]), 1200)),
         ]);
         const nums = [...new Set((fromDb || []).map(raw => String(raw).replace(/[^0-9]/g, '')).filter(Boolean))];
         const withCreds = allCreds || await getNumbersWithSavedCreds(nums);
@@ -3779,7 +3788,7 @@ try {
         if (mongoose.connection.readyState === 1) setTimeout(bootTick, 200);
         else mongoose.connection.once('connected', () => setTimeout(bootTick, 200));
     } catch (_) {}
-    setTimeout(bootTick, 2500);
+    setTimeout(bootTick, 800); // Fast v2: local sessions Mongo ka intezar nahi karte
     // Fast v1: WA Web version boot par hi peeche se fetch kar lo —
     // pehla session connect hote waqt network fetch ka intezar na kare
     // (cache 3 ghante chalta hai, pairing par fresh wala rasta waisa hi).
