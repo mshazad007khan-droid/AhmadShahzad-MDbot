@@ -101,7 +101,7 @@ cmd({
 // ===========================================================
 cmd({
     pattern: 'setstatus',
-    alias: ['botstatus', 'setabout', 'setbotbio', 'setbio', 'setdesc', 'setdescription'],
+    alias: ['setabout', 'setbotbio', 'setbio', 'setdesc', 'setdescription'],
     desc: 'Premium/Owner: Bot ka about/status change karo',
     category: 'tools',
     react: '💬',

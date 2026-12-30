@@ -95,13 +95,13 @@ const adminChannels = async () => new Map([
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.ok(main.includes("channelGroupBroadcast: 'Channel Group Broadcast v1'"));
   assert.ok(main.includes('/api/panel/channelgroupbroadcast'));
-  assert.ok(main.includes('global.__channelGroupBroadcast = createChannelGroupBroadcast'));
+  assert.ok(!main.includes('global.__channelGroupBroadcast'));   // Panel Tool v1
   assert.ok(main.includes("it.kind === 'chgr'"));
   assert.ok(main.includes("statusBroadcast: 'Status Broadcast v1'"));   // purana status waisa hi
   const panel = fs.readFileSync(path.join(__dirname, '..', 'panel.html'), 'utf8');
-  assert.ok(panel.includes('ntChGr') && panel.includes('/api/panel/channelgroupbroadcast'));
-  assert.ok(panel.includes('ntStatus'));   // status button bhi raha
+  assert.ok(panel.includes('toolPost') && panel.includes('/api/panel/tool'));
+  assert.ok(panel.includes('toolStatus'));   // Bot Status bhi Tool mein
   const plug = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'botchgr.js'), 'utf8');
-  assert.ok(plug.includes("pattern: 'botchgr'") && plug.includes('isCreator'));
+  assert.ok(!plug.includes("pattern: 'botchgr'"));
   console.log('channel-group-broadcast.test.js ALL PASS');
 })().catch(e => { console.error(e); process.exit(1); });

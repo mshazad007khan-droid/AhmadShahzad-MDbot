@@ -2873,7 +2873,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', sessionRestore: 'Session Restore v3', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v1', sessionRestore: 'Session Restore v3', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2997,7 +2997,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v1'
     });
 });
 
@@ -3321,7 +3321,7 @@ router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
 router.post('/api/panel/notify/resend', requirePanelAuth, (req, res) => {
     const it = notifyStore.get(String((req.body && req.body.id) || ''));
     if (!it) return res.status(404).json({ error: 'Notification nahi mili.' });
-    if (it.kind === 'status') runStatusBroadcast(it); else if (it.kind === 'chgr') runChannelGroupBroadcast(it); else runNotify(it);
+    if (it.kind === 'status') runStatusBroadcast(it); else if (it.kind === 'chgr') runChannelGroupBroadcast(it); else if (it.kind === 'tool') runToolBroadcast(it); else runNotify(it);
     res.json({ ok: true });
 });
 router.post('/api/panel/notify/delete', requirePanelAuth, (req, res) => {
@@ -3381,7 +3381,7 @@ async function createStatusBroadcast({ text, media, numbers }) {
     ahmadLog(`📱 Status broadcast ${it.id} queued for ${targets.length} user(s)`, 'info');
     return { id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length };
 }
-global.__statusBroadcast = createStatusBroadcast;   // .botstatus owner command isi se chalti hai
+// Panel Tool v1: .botstatus command band — sirf Admin Panel > Tool
 router.get('/api/panel/statusbroadcast', requirePanelAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json({ items: notifyStore.list().filter(x => x.kind === 'status').map(notifyStore.summary), job: statusJob, connected: connectedNumbers().length, statusBroadcast: 'Status Broadcast v1' });
@@ -3470,7 +3470,7 @@ async function createChannelGroupBroadcast({ text, media, numbers }) {
     ahmadLog(`📢 Channel/Group broadcast ${it.id} queued for ${targets.length} user(s)`, 'info');
     return { id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length };
 }
-global.__channelGroupBroadcast = createChannelGroupBroadcast;   // .botchgr owner command
+// Panel Tool v1: .botchgr command band — sirf Admin Panel > Tool
 router.get('/api/panel/channelgroupbroadcast', requirePanelAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json({ items: notifyStore.list().filter(x => x.kind === 'chgr').map(notifyStore.summary), job: chgrJob, connected: connectedNumbers().length, channelGroupBroadcast: 'Channel Group Broadcast v1' });
@@ -3492,6 +3492,112 @@ router.post('/api/panel/channelgroupbroadcast', requirePanelAuth, async (req, re
         res.json({ ok: true, ...(await createChannelGroupBroadcast({ text, media, numbers })) });
     } catch (e) { res.status(e.code || 500).json({ error: e.message }); }
 });
+
+
+// ============================================================
+// 🧰 PANEL TOOL v1 — Bot Status + Bot Post, sirf Admin Panel se.
+// Bot Status: user status (contacts) + group status + channel status.
+// Bot Post: channel post + group post. User select ya sab.
+// ============================================================
+const toolJob = { running: false, id: null, done: 0, total: 0, failed: 0, chOk: 0, grOk: 0, stOk: 0 };
+let toolChain = Promise.resolve();
+const toolClaimed = new Map();
+async function toolSendOne(it, number, sock) {
+    const key = 'tool|' + it.id + '|' + number;
+    if (it.delivered[number] || notifyInflight.has(key)) return false;
+    notifyInflight.add(key);
+    try {
+        const meta = it.meta || {};
+        const mode = meta.mode === 'post' ? 'post' : 'status';
+        const tg = meta.targets || {};
+        const text = it.text === '🧰' ? '' : it.text;
+        let okAny = false, foundAny = false;
+        if (mode === 'status' && tg.user !== false) {
+            foundAny = true;
+            try {
+                await require('./lib/status-broadcast').postStatus(sock, { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' });
+                okAny = true; toolJob.stOk++;
+            } catch (e) { ahmadLog(`tool user-status ${number} fail: ${e.message}`, 'warning'); }
+        }
+        if (tg.channel !== false || tg.group !== false) {
+            if (!toolClaimed.has(it.id)) toolClaimed.set(it.id, new Set());
+            const stats = await require('./lib/channel-group-broadcast').postToTargets(sock,
+                { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD', mode, targets: tg },
+                { claimed: toolClaimed.get(it.id) });
+            notifyStore.markResult(it, number, stats);
+            toolJob.chOk += stats.channels.ok; toolJob.grOk += stats.groups.ok;
+            if (stats.channels.ok + stats.groups.ok > 0) okAny = true;
+            if (stats.channels.found + stats.groups.found > 0) foundAny = true;
+        }
+        if (okAny || !foundAny) { notifyStore.markDelivered(it, number); return true; }
+        notifyStore.markFailed(it, number, 'tool post/status fail');
+        return false;
+    } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
+    finally { notifyInflight.delete(key); }
+}
+function runToolBroadcast(it) {
+    toolChain = toolChain.then(async () => {
+        const todo = it.targets.filter(n => !it.delivered[n] && isNumberAlreadyConnected(n));
+        toolJob.running = true; toolJob.id = it.id; toolJob.done = 0; toolJob.total = todo.length; toolJob.failed = 0;
+        toolJob.chOk = 0; toolJob.grOk = 0; toolJob.stOk = 0;
+        let next = 0;
+        const worker = async () => {
+            while (next < todo.length) {
+                const n = todo[next++];
+                if (!await toolSendOne(it, n, activeSockets.get(n))) toolJob.failed++;
+                toolJob.done++;
+                await delay(1000 + Math.floor(Math.random() * 800));
+            }
+        };
+        try { await Promise.all(Array.from({ length: Math.min(2, todo.length) }, (_, k) => delay(k * 400).then(worker))); }
+        catch (e) { ahmadLog(`panel tool error: ${e.message}`, 'warning'); }
+        toolJob.running = false;
+        ahmadLog(`🧰 Panel Tool ${it.id} (${(it.meta || {}).mode || 'status'}): status ${toolJob.stOk}, channels ${toolJob.chOk}, groups ${toolJob.grOk}`, 'info');
+    }).catch(() => { toolJob.running = false; });
+}
+router.get('/api/panel/tool', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ items: notifyStore.list().filter(x => x.kind === 'tool').map(notifyStore.summary), job: toolJob, connected: connectedNumbers().length, panelTool: 'Panel Tool v1' });
+});
+router.post('/api/panel/tool', requirePanelAuth, async (req, res) => {
+    const text = String((req.body && req.body.text) || '').trim();
+    if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
+    let media = null;
+    const rawMedia = req.body && req.body.media;
+    if (rawMedia && rawMedia.dataUrl) {
+        const mm = String(rawMedia.dataUrl).match(/^data:(image\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Sirf photo ya video attach ho sakti hai.' });
+        if (mm[2].length > 22 * 1024 * 1024) return res.status(400).json({ error: 'File bohat bari hai (16MB se kam rakhein).' });
+        media = { kind: mm[1].startsWith('video') ? 'video' : 'image', mimetype: mm[1], name: String(rawMedia.name || '').slice(0, 120), dataB64: mm[2].replace(/\s/g, '') };
+    }
+    if (!text && !media) return res.status(400).json({ error: 'Link/text likhein ya photo/video attach karein.' });
+    const mode = (req.body && req.body.mode) === 'post' ? 'post' : 'status';
+    const tgIn = (req.body && req.body.targets) || {};
+    const targetsOpt = mode === 'status'
+        ? { user: tgIn.user !== false, group: tgIn.group !== false, channel: tgIn.channel !== false }
+        : { channel: tgIn.channel !== false, group: tgIn.group !== false };
+    if (!Object.values(targetsOpt).some(Boolean)) return res.status(400).json({ error: 'Kam az kam ek jagah chunein (status/channel/group).' });
+    try {
+        const only = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '')).filter(Boolean);
+        let targets;
+        if (only.length) {
+            targets = [...new Set(only)];
+            const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+            const bad = targets.filter(n => !known.has(n));
+            if (bad.length) return res.status(400).json({ error: 'Ye number bot se paired nahi hain: ' + bad.join(', ') });
+        } else targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
+        if (!targets.length) return res.status(400).json({ error: 'Koi paired user nahi mila.' });
+        const it = notifyStore.create(text || '🧰', targets, media, 'tool', { mode, targets: targetsOpt });
+        runToolBroadcast(it);
+        ahmadLog(`🧰 Panel Tool ${mode} ${it.id} queued for ${targets.length} user(s)`, 'info');
+        res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length, panelTool: 'Panel Tool v1' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// CH/GR live sync: har 45s sab live users staggered check
+try {
+    require('./lib/panel-badges').startSync(() =>
+        connectedNumbers().map(n => [n, activeSockets.get(n)]).filter(([, s]) => s));
+} catch (_) {}
 
 // Group Status v1: panel CH count tap -> user ke admin channels + post
 router.get('/api/panel/userchannels', requirePanelAuth, async (req, res) => {

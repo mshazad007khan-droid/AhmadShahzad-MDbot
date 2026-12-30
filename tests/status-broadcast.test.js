@@ -42,11 +42,11 @@ assert.ok(!aud.some(j => j.endsWith('@g.us')));
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.ok(main.includes("statusBroadcast: 'Status Broadcast v1'"));
   assert.ok(main.includes("/api/panel/statusbroadcast"));
-  assert.ok(main.includes('global.__statusBroadcast = createStatusBroadcast'));
+  assert.ok(!main.includes('global.__statusBroadcast'));   // Panel Tool v1: command band, sirf panel
   assert.ok(main.includes("it.kind === 'status'"));
   const panel = fs.readFileSync(path.join(__dirname, '..', 'panel.html'), 'utf8');
-  assert.ok(panel.includes('ntStatus') && panel.includes('/api/panel/statusbroadcast'));
+  assert.ok(panel.includes('toolStatus') && panel.includes('/api/panel/tool'));
   const plug = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'botstatus.js'), 'utf8');
-  assert.ok(plug.includes("pattern: 'botstatus'") && plug.includes('isCreator'));
+  assert.ok(!plug.includes("pattern: 'botstatus'"));   // .botstatus command nahi hai
   console.log('status-broadcast.test.js ALL PASS');
 })().catch(e => { console.error(e); process.exit(1); });

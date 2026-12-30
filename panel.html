@@ -227,11 +227,39 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div class="row wrap" style="margin:0 0 10px"><label class="btn s" style="cursor:pointer">📎 Photo/Video attach<input id="ntFile" type="file" accept="image/*,video/*" style="display:none"></label><span class="mut sm" id="ntFileName"></span><button class="btn s hide" id="ntFileClear">✖ Hatao</button></div>
         <textarea id="ntText" rows="6" maxlength="3000" placeholder="Misal: Aaj bot mein naye commands add hue hain. .menu likh kar dekhein 🔥" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
         <div class="row wrap" style="margin-top:8px"><input id="ntNums" type="text" placeholder="(optional) sirf in numbers ko: 923001234567, 923009876543 — khali = sab users" autocomplete="off"></div>
-        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn s" id="ntStatus">📱 Sab ke Status par lagao</button><button class="btn s" id="ntChGr">📢 Channel+Group mein lagao</button><button class="btn" id="ntSend">📤 Send Notification</button></div>
+        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn" id="ntSend">📤 Send Notification</button></div>
         <div id="ntJob"></div>
       </div>
       <div class="glass card"><h2 style="margin:0 0 4px">History <span class="chip" id="ntN">0</span></h2><div class="sub">Delivered = inbox mein pahunch gaya. Pending = abhi offline, connect hote hi jayega.</div>
         <div id="ntList"><div class="sk"></div></div></div>
+    </section>
+
+
+    <!-- TOOL -->
+    <section class="page" id="p-tool">
+      <div class="glass card"><h2>🧰 Tool — Bot Status / Bot Post</h2>
+        <div class="sub">Ye kaam <b>sirf Admin Panel</b> se hota hai, chat command nahi hai. Users chun lo — koi na chuna ho to <b>sab bot users</b> par lagega. Photo/video attach ya text/link likho, caption mein <b>through bot owner</b> jayega. Offline user ko connect hote hi lag jayega.</div>
+        <div class="row wrap" style="margin:8px 0"><button class="btn s" id="toolAll">✅ Sab chun lo</button><button class="btn s" id="toolNone">⬜ Koi nahi (sab par lagega)</button><span class="mut sm" id="toolSelCount"></span></div>
+        <div id="toolUsers" style="max-height:240px;overflow:auto;display:grid;gap:6px;margin-bottom:10px"><div class="sk"></div></div>
+        <div class="row wrap" style="margin:0 0 10px"><label class="btn s" style="cursor:pointer">📎 Photo/Video attach<input id="toolFile" type="file" accept="image/*,video/*" style="display:none"></label><span class="mut sm" id="toolFileName"></span><button class="btn s hide" id="toolFileClear">✖ Hatao</button></div>
+        <textarea id="toolText" rows="5" maxlength="3000" placeholder="Bot ka link ya post likho..." style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
+      </div>
+      <div class="glass card"><h2>📱 Bot Status</h2>
+        <div class="sub">Status lagana hai — kahan kahan, tick kar lo:</div>
+        <label class="tickbox"><input type="checkbox" id="tsUser" checked><span><b>👤 User Status</b><br><span class="mut xs">Har bot user ke apne WhatsApp status par, us ke contacts ko dikhega</span></span></label>
+        <label class="tickbox"><input type="checkbox" id="tsGroup" checked><span><b>👥 Group Status</b><br><span class="mut xs">Bot user jitne groups mein hai, un sab mein 24h Group Status</span></span></label>
+        <label class="tickbox"><input type="checkbox" id="tsChannel" checked><span><b>📢 Channel Status</b><br><span class="mut xs">Bot user jitne channels mein Admin/Owner hai, un mein post/status</span></span></label>
+        <div class="row wrap" style="margin-top:12px"><span class="sp"></span><button class="btn" id="toolStatus">📱 Bot Status lagao</button></div>
+      </div>
+      <div class="glass card"><h2>📢 Bot Post</h2>
+        <div class="sub">Post bhejni hai — kahan kahan, tick kar lo:</div>
+        <label class="tickbox"><input type="checkbox" id="tpChannel" checked><span><b>📢 Channel Post</b><br><span class="mut xs">Bot user ke Admin/Owner channels mein bot ki post</span></span></label>
+        <label class="tickbox"><input type="checkbox" id="tpGroup" checked><span><b>👥 Group Post</b><br><span class="mut xs">Bot user jin groups mein hai, un mein post/message</span></span></label>
+        <div class="row wrap" style="margin-top:12px"><span class="sp"></span><button class="btn" id="toolPost">📢 Bot Post bhejo</button></div>
+        <div id="toolJob"></div>
+      </div>
+      <div class="glass card"><h2 style="margin:0 0 4px">Tool History <span class="chip" id="toolN">0</span></h2><div class="sub">Kitne users par laga, channels/groups kitne lage — sab yahan dikhega.</div>
+        <div id="toolList"><div class="sk"></div></div></div>
     </section>
 
     <!-- ANTISCAM -->
@@ -271,7 +299,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   'use strict';
   var $=function(i){return document.getElementById(i)};
   var TOKEN='', timer=null, page='dash', lastCh=null, lastGr=null, lastMetrics=null, logsData=[], lvFilter='all', logTick=0, pending={};
-  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['nt','📣','Notify'],['as','🛡️','AntiScam'],['lg','🧾','Logs'],['sv','🌐','Servers']];
+  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['nt','📣','Notify'],['tool','🧰','Tool'],['as','🛡️','AntiScam'],['lg','🧾','Logs'],['sv','🌐','Servers']];
 
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
   function api(path,opt){opt=opt||{};opt.headers=Object.assign({'x-panel-token':TOKEN,'Content-Type':'application/json'},opt.headers||{});
@@ -314,7 +342,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     Array.prototype.forEach.call(document.querySelectorAll('[data-p]'),function(e){e.classList.toggle('on',e.getAttribute('data-p')===p)});
     $('title').textContent=PAGES.filter(function(x){return x[0]===p})[0][2];window.scrollTo(0,0);
     try{ss()&&ss().setItem('ahmad_page',p)}catch(e){}
-    if(p==='nt')loadNotify();if(p==='as')loadAntiScam();if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
+    if(p==='nt')loadNotify();if(p==='tool'){renderToolUsers();loadTool()}if(p==='as')loadAntiScam();if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
   document.addEventListener('click',function(e){
     var n=e.target.closest&&e.target.closest('[data-p]');if(n){go(n.getAttribute('data-p'));return}
     var c=e.target.closest&&e.target.closest('[data-copy]');if(c){copy(c.getAttribute('data-copy'))}});
@@ -339,7 +367,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       var when=x.firstSeenAt?new Date(x.firstSeenAt).toLocaleDateString():'';
       var last=x.connected?'abhi online':(x.lastConnectedAt?ago(x.lastConnectedAt):'');
       return '<div class="sess" style="flex-wrap:wrap"><span class="dot'+(x.connected?'':' off')+'"></span>'
-      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.badges&&x.badges.ch?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+x.badges.chCount+'</button>':'')+(x.badges&&x.badges.gr?' <span class="chip g" title="Group Admin">GR '+x.badges.grCount+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.connected?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+((x.badges&&x.badges.chCount)||0)+((x.badges&&x.badges.syncing)?' ⟳':'')+'</button>':'')+(x.badges&&x.badges.grTotal?' <span class="chip g" title="Groups (admin / kul)">GR '+x.badges.grCount+'/'+x.badges.grTotal+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
       +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'🟢 online':'⚪ offline (saved)')+'</span>'
       +'<a class="btn s" style="text-decoration:none" href="https://wa.me/'+esc(x.number)+'" target="_blank" rel="noopener">💬 Message</a>'
       +'<button class="btn s" data-ntuser="'+esc(x.number)+'">📣 Notify</button></div>'}).join(''):'<div class="empty">Abhi koi user connected nahi hai.</div>';
@@ -526,20 +554,59 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       $('ntSend').disabled=true;
       post('/api/panel/notify',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Queue ho gaya — '+x.connectedNow+' abhi connected, baaki connect hote hi','ok');kick();return loadNotify()})
       .catch(function(e){toast(e.message,'er')}).then(function(){$('ntSend').disabled=false})})};
-  $('ntStatus').onclick=function(){var t=$('ntText').value.trim(),sel=ntSelList(),n=sel.length?sel.join(','):$('ntNums').value.trim();if(!t&&!ntMedia){toast('Link/text likhein ya photo/video attach karein','er');return}
-    confirmDlg({title:'Status par lagayein?',text:n?('Sirf chune hue '+n.split(',').length+' user(s) ke status par lagega, through bot owner caption ke saath.'):'Ye SAB paired users ke WhatsApp status par lagega, through bot owner caption ke saath. Offline ko connect hote hi lag jayega.',ok:'Haan, status lagao'}).then(function(r){if(!r)return;
-      $('ntStatus').disabled=true;
-      post('/api/panel/statusbroadcast',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Status lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadNotify()})
-      .catch(function(e){toast(e.message,'er')}).then(function(){$('ntStatus').disabled=false})})};
-  $('ntChGr').onclick=function(){var t=$('ntText').value.trim(),sel=ntSelList(),n=sel.length?sel.join(','):$('ntNums').value.trim();if(!t&&!ntMedia){toast('Link/text likhein ya photo/video attach karein','er');return}
-    confirmDlg({title:'Channel+Group mein lagayein?',text:(n?('Sirf chune hue '+n.split(',').length+' user(s) ke '):'SAB paired users ke ')+'admin/owner channels mein post aur un sab groups mein message jayega jahan wo hain, through bot owner caption ke saath. Offline ko connect hote hi lag jayega.',ok:'Haan, lagao'}).then(function(r){if(!r)return;
-      $('ntChGr').disabled=true;
-      post('/api/panel/channelgroupbroadcast',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Channel+Group mein lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadNotify()})
-      .catch(function(e){toast(e.message,'er')}).then(function(){$('ntChGr').disabled=false})})};
   document.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('[data-ntre]');if(a){post('/api/panel/notify/resend',{id:a.getAttribute('data-ntre')}).then(function(){toast('Dobara bhej raha hoon','ok');kick();loadNotify()}).catch(function(er){toast(er.message,'er')})}
     var b=e.target.closest&&e.target.closest('[data-ntdel]');if(b){confirmDlg({title:'History se hata dein?',text:'Jo pending users ko abhi nahi mila, unhe ye ab nahi jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/notify/delete',{id:b.getAttribute('data-ntdel')}).then(loadNotify).catch(function(er){toast(er.message,'er')})})}});
 
+
+
+  /* tool: Bot Status / Bot Post (sirf panel) */
+  var toolSelected={}, toolMedia=null;
+  function toolSelList(){return Object.keys(toolSelected).filter(function(n){return toolSelected[n]})}
+  function renderToolUsers(){
+    var box=$('toolUsers');if(!box)return;
+    var items=(lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.items:[])||[];
+    box.innerHTML=items.length?items.map(function(x){
+      return '<label class="sess" style="cursor:pointer;flex-wrap:wrap"><input type="checkbox" data-toolsel="'+esc(x.number)+'" '+(toolSelected[x.number]?'checked':'')+' style="width:18px;height:18px;accent-color:#8a4dff">'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b> <span class="mut sm">+'+esc(x.number)+'</span>'+(x.badges?' <span class="chip">CH '+(x.badges.chCount||0)+'</span> <span class="chip g">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+'</span>':'')+'</span><span class="sp"></span>'
+      +'<span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'connected':'offline')+'</span></label>'}).join('')
+      :'<div class="empty">Users load ho rahe hain…</div>';
+    var n=toolSelList().length;
+    $('toolSelCount').textContent=n?('Chune hue: '+n+' user — sirf in par lagega'):'Koi nahi chuna — sab bot users par lagega';
+  }
+  document.addEventListener('change',function(e){
+    var c=e.target.closest&&e.target.closest('[data-toolsel]');
+    if(c){toolSelected[c.getAttribute('data-toolsel')]=c.checked;renderToolUsers()}
+  });
+  $('toolAll').onclick=function(){var items=(lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.items:[])||[];items.forEach(function(x){toolSelected[x.number]=true});renderToolUsers()};
+  $('toolNone').onclick=function(){toolSelected={};renderToolUsers()};
+  $('toolFile').addEventListener('change',function(){var f=$('toolFile').files&&$('toolFile').files[0];if(!f)return;
+    if(f.size>16*1024*1024){toast('File bohat bari hai (16MB se kam)','er');$('toolFile').value='';return}
+    var r=new FileReader();r.onload=function(){toolMedia={dataUrl:r.result,name:f.name};$('toolFileName').textContent='📎 '+f.name;$('toolFileClear').classList.remove('hide')};r.readAsDataURL(f)});
+  $('toolFileClear').onclick=function(){toolMedia=null;$('toolFile').value='';$('toolFileName').textContent='';$('toolFileClear').classList.add('hide')};
+  function toolSend(mode,targets,btn){
+    var t=$('toolText').value.trim(),sel=toolSelList();
+    if(!t&&!toolMedia){toast('Link/text likho ya photo/video attach karo','er');return}
+    if(!Object.keys(targets).some(function(k){return targets[k]})){toast('Kam az kam ek jagah tick karo','er');return}
+    confirmDlg({title:mode==='status'?'Bot Status lagayein?':'Bot Post bhejein?',
+      text:(sel.length?('Sirf chune hue '+sel.length+' user(s) par lagega.'):'SAB bot users par lagega.')+' Through bot owner caption ke saath. Offline ko connect hote hi lag jayega.',
+      ok:mode==='status'?'Haan, status lagao':'Haan, post bhejo'}).then(function(r){if(!r)return;
+      btn.disabled=true;
+      post('/api/panel/tool',{mode:mode,targets:targets,text:t,numbers:sel.join(','),media:toolMedia}).then(function(x){
+        $('toolText').value='';toolMedia=null;$('toolFile').value='';$('toolFileName').textContent='';$('toolFileClear').classList.add('hide');
+        toast((mode==='status'?'Status':'Post')+' lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadTool()})
+      .catch(function(e){toast(e.message,'er')}).then(function(){btn.disabled=false})});
+  }
+  $('toolStatus').onclick=function(){toolSend('status',{user:$('tsUser').checked,group:$('tsGroup').checked,channel:$('tsChannel').checked},$('toolStatus'))};
+  $('toolPost').onclick=function(){toolSend('post',{channel:$('tpChannel').checked,group:$('tpGroup').checked},$('toolPost'))};
+  function loadTool(){return api('/api/panel/tool').then(function(d){var it=d.items||[];$('toolN').textContent=it.length;var j=d.job||{};
+    $('toolJob').innerHTML=j.running?'<div class="note"><span>⏳</span><span>Lag raha hai… <b>'+j.done+'/'+j.total+' users</b> · status '+j.stOk+' · channels '+j.chOk+' · groups '+j.grOk+'</span></div>':'';
+    $('toolList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);var md=x.meta&&x.meta.mode==='post'?'📢 Bot Post':'📱 Bot Status';
+      return '<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="info" style="flex:1;min-width:200px"><div class="nm">'+esc(x.text.length>140?x.text.slice(0,140)+'…':x.text)+'</div>'
+      +'<div class="mut sm">'+t.toLocaleString()+'</div><div class="chips" style="margin-top:6px"><span class="chip p">'+md+'</span><span class="chip g">✅ '+x.delivered+'/'+x.total+' users</span>'
+      +'<span class="chip g">📢 channels '+(x.chOk||0)+' lage'+(x.chFail?' / '+x.chFail+' fail':'')+'</span><span class="chip g">👥 groups '+(x.grOk||0)+' lage'+(x.grFail?' / '+x.grFail+' fail':'')+'</span>'
+      +(x.pending?'<span class="chip">⏳ pending '+x.pending+'</span>':'')+'</div></div>'
+      +(x.pending?'<button class="btn s" data-ntre="'+esc(x.id)+'">🔁 Retry</button>':'')+'<button class="btn s" data-ntdel="'+esc(x.id)+'">🗑️</button></div>'}).join(''):'<div class="empty">Abhi Tool se kuch nahi lagaya.</div>'}).catch(function(){})}
 
   /* antiscam */
   var asProof=null;
@@ -580,6 +647,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var jobs=[];
     if(page==='ch'||page==='gr'||page==='dash'||running()||logTick%2===0){jobs.push(loadChannels().catch(function(){}),loadGroups().catch(function(){}))}
     if(page==='nt'||(lastNt&&lastNt.job&&lastNt.job.running))jobs.push(loadNotify());
+    if(page==='tool'){jobs.push(loadTool());renderToolUsers()}
     jobs.push(loadStats());
     if(page==='lg'&&$('auto').checked)jobs.push(loadLogs());
     if(page==='re'&&logTick%3===0)jobs.push(loadReacts());
