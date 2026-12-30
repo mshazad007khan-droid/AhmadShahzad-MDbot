@@ -112,7 +112,7 @@ function bootTimingSummary() {
     const t = bootTiming;
     const sec = (a, b) => (a && b) ? Math.round((a - b) / 100) / 10 : null;
     return {
-        live, knownTotal: t.knownTotal, deadSkipped: t.deadSkipped || 0,
+        live, knownTotal: t.knownTotal, deadSkipped: t.deadSkipped || 0, keeperCounts: t.keeperCounts || null,
         mongoMs: (t.mongoAt && t.processStartAt) ? t.mongoAt - t.processStartAt : null,
         pluginsMs: t.pluginsMs,
         mongoSec: sec(t.mongoAt, t.processStartAt),
@@ -2872,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', sessionRestore: 'Session Restore v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3891,7 +3891,7 @@ async function knownEntries() {
     const localSet = new Set(localMeta.map(e => e.n));
     const entries = new Map();
     for (const e of localMeta) entries.set(e.n, { n: e.n, local: true, localMtime: e.mtime, mongoRegistered: null, mongoUpdatedAt: 0 });
-    let dbCount = 0;
+    let dbCount = 0; let credMetaCount = 0;
     try {
         // Fast v1: dono queries PARALLEL (pehle ek ke baad ek = do
         // round-trip serial). Creds wale saare numbers ek query mein.
@@ -3912,12 +3912,19 @@ async function knownEntries() {
             new Promise(r => setTimeout(() => r([null, null]), 600)),
         ]);
         keeperDbTruncated = fromDb === null;
+        credMetaCount = credMeta ? credMeta.size : 0;
+        bootTiming.keeperCounts = { local: localMeta.length, dbList: fromDb ? fromDb.length : null, credMeta: credMetaCount, truncated: keeperDbTruncated };
         const nums = [...new Set((fromDb || []).map(raw => String(raw).replace(/[^0-9]/g, '')).filter(Boolean))];
         let withCreds = null;
         if (!credMeta) {
             const allCreds = (typeof getAllCredNumbers === 'function' ? await getAllCredNumbers() : null);
             withCreds = allCreds || await getNumbersWithSavedCreds(nums);
         }
+        // SESSION RESTORE FIX 2026-12-31: ActiveNumber list khaali/server
+        // mismatch ho to keeper ko 0 numbers milte thay halanke Mongo mein
+        // registered creds maujood thin — redeploy par live 0/knownTotal 0.
+        // Ab credMeta ke registered numbers bhi known, bina re-pair uthenge.
+        if (credMeta) for (const [n, meta] of credMeta) if (meta && meta.registered === true && !nums.includes(n)) nums.push(n);
         for (const n of nums) {
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
             const meta = credMeta ? credMeta.get(n) : null;
@@ -3929,7 +3936,7 @@ async function knownEntries() {
             entries.set(n, e);
         }
     } catch (e) { ahmadLog(`DB number list failed: ${e.message}`, 'warning'); }
-    keeperKnownCounts = { local: localMeta.length, db: dbCount };
+    keeperKnownCounts = { local: localMeta.length, db: dbCount, credMeta: credMetaCount };
     return sortBootEntries([...entries.values()]);
 }
 async function knownNumbers() {
@@ -4110,7 +4117,15 @@ try {
     // Mongo-only sessions 60s watchdog ka intezar na karen — 4s baad
     // ek aur tick. RAM Guard bhi yahin se shuru (restart kabhi nahi,
     // sirf caches safai — bot band na ho wali shart).
-    setTimeout(() => { if (keeperDbTruncated) sessionKeeperTick('boot-db'); }, 4000);
+    // SESSION RESTORE FIX: follow-up ek dafa tha; keeper busy ho to tick
+    // kho jata tha aur Mongo-only sessions 60s watchdog tak rukte thay.
+    // Ab 5s par 6 dafa check — DB list milte hi ruk jata hai.
+    let _dbFollow = 0;
+    const _dbFollowTimer = setInterval(() => {
+        _dbFollow++;
+        if (keeperDbTruncated) sessionKeeperTick('boot-db');
+        if (!keeperDbTruncated || _dbFollow >= 6) clearInterval(_dbFollowTimer);
+    }, 5000);
     try { require('./lib/ram-guard').startRamGuard(ahmadLog); } catch (_) {}
     // Fast v1: WA Web version boot par hi peeche se fetch kar lo —
     // pehla session connect hote waqt network fetch ka intezar na kare
