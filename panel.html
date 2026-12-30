@@ -210,13 +210,13 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     <!-- NOTIFY -->
     <section class="page" id="p-nt">
       <div class="glass card"><h2>📣 Owner Notification</h2>
-        <div class="sub">Neeche users chun lo — notification <b>sirf chune hue users</b> ke apne inbox (Message yourself) mein jayegi. Koi na chuna ho to sab ko jayegi. Offline user ko wapas connect hote hi mil jayegi (7 din tak).</div>
+        <div class="sub">Neeche users chun lo — notification ya <b>📱 Status</b> (link/text/photo/video sab chune hue users ke WhatsApp status par, through bot owner caption ke saath). Notification <b>sirf chune hue users</b> ke apne inbox (Message yourself) mein jayegi. Koi na chuna ho to sab ko jayegi. Offline user ko wapas connect hote hi mil jayegi (7 din tak).</div>
         <div class="row wrap" style="margin:8px 0"><button class="btn s" id="ntAll">✅ Sab chun lo</button><button class="btn s" id="ntNone">⬜ Koi nahi (sab ko jayegi)</button><span class="mut sm" id="ntSelCount"></span></div>
         <div id="ntUsers" style="max-height:260px;overflow:auto;display:grid;gap:6px;margin-bottom:10px"><div class="sk"></div></div>
         <div class="row wrap" style="margin:0 0 10px"><label class="btn s" style="cursor:pointer">📎 Photo/Video attach<input id="ntFile" type="file" accept="image/*,video/*" style="display:none"></label><span class="mut sm" id="ntFileName"></span><button class="btn s hide" id="ntFileClear">✖ Hatao</button></div>
         <textarea id="ntText" rows="6" maxlength="3000" placeholder="Misal: Aaj bot mein naye commands add hue hain. .menu likh kar dekhein 🔥" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
         <div class="row wrap" style="margin-top:8px"><input id="ntNums" type="text" placeholder="(optional) sirf in numbers ko: 923001234567, 923009876543 — khali = sab users" autocomplete="off"></div>
-        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn" id="ntSend">📤 Send Notification</button></div>
+        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn s" id="ntStatus">📱 Sab ke Status par lagao</button><button class="btn" id="ntSend">📤 Send Notification</button></div>
         <div id="ntJob"></div>
       </div>
       <div class="glass card"><h2 style="margin:0 0 4px">History <span class="chip" id="ntN">0</span></h2><div class="sub">Delivered = inbox mein pahunch gaya. Pending = abhi offline, connect hote hi jayega.</div>
@@ -466,6 +466,11 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       $('ntSend').disabled=true;
       post('/api/panel/notify',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Queue ho gaya — '+x.connectedNow+' abhi connected, baaki connect hote hi','ok');kick();return loadNotify()})
       .catch(function(e){toast(e.message,'er')}).then(function(){$('ntSend').disabled=false})})};
+  $('ntStatus').onclick=function(){var t=$('ntText').value.trim(),sel=ntSelList(),n=sel.length?sel.join(','):$('ntNums').value.trim();if(!t&&!ntMedia){toast('Link/text likhein ya photo/video attach karein','er');return}
+    confirmDlg({title:'Status par lagayein?',text:n?('Sirf chune hue '+n.split(',').length+' user(s) ke status par lagega, through bot owner caption ke saath.'):'Ye SAB paired users ke WhatsApp status par lagega, through bot owner caption ke saath. Offline ko connect hote hi lag jayega.',ok:'Haan, status lagao'}).then(function(r){if(!r)return;
+      $('ntStatus').disabled=true;
+      post('/api/panel/statusbroadcast',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Status lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadNotify()})
+      .catch(function(e){toast(e.message,'er')}).then(function(){$('ntStatus').disabled=false})})};
   document.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('[data-ntre]');if(a){post('/api/panel/notify/resend',{id:a.getAttribute('data-ntre')}).then(function(){toast('Dobara bhej raha hoon','ok');kick();loadNotify()}).catch(function(er){toast(er.message,'er')})}
     var b=e.target.closest&&e.target.closest('[data-ntdel]');if(b){confirmDlg({title:'History se hata dein?',text:'Jo pending users ko abhi nahi mila, unhe ye ab nahi jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/notify/delete',{id:b.getAttribute('data-ntdel')}).then(loadNotify).catch(function(er){toast(er.message,'er')})})}});

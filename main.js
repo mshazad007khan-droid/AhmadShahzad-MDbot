@@ -2872,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2995,7 +2995,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1'
     });
 });
 
@@ -3269,9 +3269,14 @@ async function deliverPendingNotifications(conn, number) {
     try {
         const now = Date.now();
         for (const it of notifyStore.list().reverse()) {          // purani pehle
-            if (now - Date.parse(it.createdAt) > NOTIFY_MAX_AGE_MS) continue;
             if (!it.targets.includes(number) || it.delivered[number]) continue;
-            await notifySendOne(it, number, conn);
+            if (it.kind === 'status') {   // Status Broadcast v1: offline ko connect par status (24h tak)
+                if (now - Date.parse(it.createdAt) > 24 * 3600 * 1000) continue;
+                await statusSendOne(it, number, conn);
+            } else {
+                if (now - Date.parse(it.createdAt) > NOTIFY_MAX_AGE_MS) continue;
+                await notifySendOne(it, number, conn);
+            }
             await delay(1200);
         }
     } catch (_) {}
@@ -3311,12 +3316,87 @@ router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
 router.post('/api/panel/notify/resend', requirePanelAuth, (req, res) => {
     const it = notifyStore.get(String((req.body && req.body.id) || ''));
     if (!it) return res.status(404).json({ error: 'Notification nahi mili.' });
-    runNotify(it);
+    if (it.kind === 'status') runStatusBroadcast(it); else runNotify(it);
     res.json({ ok: true });
 });
 router.post('/api/panel/notify/delete', requirePanelAuth, (req, res) => {
     if (!notifyStore.remove(String((req.body && req.body.id) || ''))) return res.status(404).json({ error: 'Notification nahi mili.' });
     res.json({ ok: true });
+});
+
+// ============================================================
+// 📱 STATUS BROADCAST v1 — owner link/text/photo/video sab (ya chune hue)
+// live bot users ke apne WhatsApp status par, through bot owner caption.
+// Offline selected user ko connect hote hi (24h tak) status lag jata hai.
+// ============================================================
+const statusJob = { running: false, id: null, done: 0, total: 0, failed: 0 };
+let statusChain = Promise.resolve();
+async function statusSendOne(it, number, sock) {
+    const key = 'st|' + it.id + '|' + number;
+    if (it.delivered[number] || notifyInflight.has(key)) return false;
+    notifyInflight.add(key);
+    try {
+        await require('./lib/status-broadcast').postStatus(sock, { text: it.text === '📱' ? '' : it.text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' });
+        notifyStore.markDelivered(it, number);
+        return true;
+    } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
+    finally { notifyInflight.delete(key); }
+}
+function runStatusBroadcast(it) {
+    statusChain = statusChain.then(async () => {
+        const todo = it.targets.filter(n => !it.delivered[n] && isNumberAlreadyConnected(n));
+        statusJob.running = true; statusJob.id = it.id; statusJob.done = 0; statusJob.total = todo.length; statusJob.failed = 0;
+        let next = 0;
+        const worker = async () => {
+            while (next < todo.length) {
+                const n = todo[next++];
+                if (!await statusSendOne(it, n, activeSockets.get(n))) statusJob.failed++;
+                statusJob.done++;
+                await delay(800 + Math.floor(Math.random() * 700));   // status rate-limit se bachne ke liye gap
+            }
+        };
+        try { await Promise.all(Array.from({ length: Math.min(3, todo.length) }, (_, k) => delay(k * 300).then(worker))); }
+        catch (e) { ahmadLog(`status broadcast error: ${e.message}`, 'warning'); }
+        statusJob.running = false;
+        ahmadLog(`📱 Status broadcast ${it.id}: ${Object.keys(it.delivered).length}/${it.targets.length} users ke status par laga`, 'info');
+    }).catch(() => { statusJob.running = false; });
+}
+async function createStatusBroadcast({ text, media, numbers }) {
+    let targets;
+    const only = (numbers || []).map(x => String(x).replace(/\D/g, '')).filter(Boolean);
+    if (only.length) {
+        targets = [...new Set(only)];
+        const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+        const bad = targets.filter(n => !known.has(n));
+        if (bad.length) { const e = new Error('Ye number bot se paired nahi hain: ' + bad.join(', ')); e.code = 400; throw e; }
+    } else targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
+    if (!targets.length) { const e = new Error('Koi paired user nahi mila.'); e.code = 400; throw e; }
+    const it = notifyStore.create(text || '📱', targets, media, 'status');
+    runStatusBroadcast(it);
+    ahmadLog(`📱 Status broadcast ${it.id} queued for ${targets.length} user(s)`, 'info');
+    return { id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length };
+}
+global.__statusBroadcast = createStatusBroadcast;   // .botstatus owner command isi se chalti hai
+router.get('/api/panel/statusbroadcast', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ items: notifyStore.list().filter(x => x.kind === 'status').map(notifyStore.summary), job: statusJob, connected: connectedNumbers().length, statusBroadcast: 'Status Broadcast v1' });
+});
+router.post('/api/panel/statusbroadcast', requirePanelAuth, async (req, res) => {
+    const text = String((req.body && req.body.text) || '').trim();
+    let media = null;
+    const rawMedia = req.body && req.body.media;
+    if (rawMedia && rawMedia.dataUrl) {
+        const mm = String(rawMedia.dataUrl).match(/^data:(image\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Sirf photo ya video attach ho sakti hai.' });
+        if (mm[2].length > 22 * 1024 * 1024) return res.status(400).json({ error: 'File bohat bari hai (16MB se kam rakhein).' });
+        media = { kind: mm[1].startsWith('video') ? 'video' : 'image', mimetype: mm[1], name: String(rawMedia.name || '').slice(0, 120), dataB64: mm[2].replace(/\s/g, '') };
+    }
+    if (!text && !media) return res.status(400).json({ error: 'Link/text likhein ya photo/video attach karein.' });
+    if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
+    try {
+        const numbers = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).filter(Boolean);
+        res.json({ ok: true, ...(await createStatusBroadcast({ text, media, numbers })) });
+    } catch (e) { res.status(e.code || 500).json({ error: e.message }); }
 });
 
 router.get('/api/server-info', (req, res) => {
