@@ -216,7 +216,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div class="row wrap" style="margin:0 0 10px"><label class="btn s" style="cursor:pointer">📎 Photo/Video attach<input id="ntFile" type="file" accept="image/*,video/*" style="display:none"></label><span class="mut sm" id="ntFileName"></span><button class="btn s hide" id="ntFileClear">✖ Hatao</button></div>
         <textarea id="ntText" rows="6" maxlength="3000" placeholder="Misal: Aaj bot mein naye commands add hue hain. .menu likh kar dekhein 🔥" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
         <div class="row wrap" style="margin-top:8px"><input id="ntNums" type="text" placeholder="(optional) sirf in numbers ko: 923001234567, 923009876543 — khali = sab users" autocomplete="off"></div>
-        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn s" id="ntStatus">📱 Sab ke Status par lagao</button><button class="btn" id="ntSend">📤 Send Notification</button></div>
+        <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn s" id="ntStatus">📱 Sab ke Status par lagao</button><button class="btn s" id="ntChGr">📢 Channel+Group mein lagao</button><button class="btn" id="ntSend">📤 Send Notification</button></div>
         <div id="ntJob"></div>
       </div>
       <div class="glass card"><h2 style="margin:0 0 4px">History <span class="chip" id="ntN">0</span></h2><div class="sub">Delivered = inbox mein pahunch gaya. Pending = abhi offline, connect hote hi jayega.</div>
@@ -452,7 +452,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     $('ntJob').innerHTML=j.running?'<div class="note"><span>⏳</span><span>Bhej raha hoon… <b>'+j.done+'/'+j.total+'</b></span></div>':'';
     $('ntList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);
       return '<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="info" style="flex:1;min-width:200px"><div class="nm">'+esc(x.text.length>140?x.text.slice(0,140)+'…':x.text)+'</div>'
-      +'<div class="mut sm">'+t.toLocaleString()+'</div><div class="chips" style="margin-top:6px"><span class="chip g">✅ '+x.delivered+'/'+x.total+'</span>'+(x.pending?'<span class="chip">⏳ pending '+x.pending+'</span>':'')+'</div></div>'
+      +'<div class="mut sm">'+t.toLocaleString()+'</div><div class="chips" style="margin-top:6px">'+(x.kind==='status'?'<span class="chip p">📱 Status</span>':x.kind==='chgr'?'<span class="chip p">📢 Channel+Group</span>':'')+'<span class="chip g">✅ '+x.delivered+'/'+x.total+'</span>'+(x.kind==='chgr'?'<span class="chip g">📢 channels '+((x.chOk||0))+' lage'+(x.chFail?' / '+x.chFail+' fail':'')+'</span><span class="chip g">👥 groups '+((x.grOk||0))+' lage'+(x.grFail?' / '+x.grFail+' fail':'')+'</span>':'')+(x.pending?'<span class="chip">⏳ pending '+x.pending+'</span>':'')+'</div></div>'
       +(x.pending?'<button class="btn s" data-ntre="'+esc(x.id)+'">🔁 Retry</button>':'')+'<button class="btn s" data-ntdel="'+esc(x.id)+'">🗑️</button></div>'}).join(''):'<div class="empty">Abhi koi notification nahi bheji.</div>'}
   function loadNotify(){return api('/api/panel/notify').then(renderNotify).catch(function(){})}
   $('ntText').addEventListener('input',function(){$('ntCount').textContent=$('ntText').value.length+'/3000'});
@@ -471,6 +471,11 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       $('ntStatus').disabled=true;
       post('/api/panel/statusbroadcast',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Status lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadNotify()})
       .catch(function(e){toast(e.message,'er')}).then(function(){$('ntStatus').disabled=false})})};
+  $('ntChGr').onclick=function(){var t=$('ntText').value.trim(),sel=ntSelList(),n=sel.length?sel.join(','):$('ntNums').value.trim();if(!t&&!ntMedia){toast('Link/text likhein ya photo/video attach karein','er');return}
+    confirmDlg({title:'Channel+Group mein lagayein?',text:(n?('Sirf chune hue '+n.split(',').length+' user(s) ke '):'SAB paired users ke ')+'admin/owner channels mein post aur un sab groups mein message jayega jahan wo hain, through bot owner caption ke saath. Offline ko connect hote hi lag jayega.',ok:'Haan, lagao'}).then(function(r){if(!r)return;
+      $('ntChGr').disabled=true;
+      post('/api/panel/channelgroupbroadcast',{text:t,numbers:n,media:ntMedia}).then(function(x){$('ntText').value='';ntMedia=null;$('ntFile').value='';$('ntFileName').textContent='';$('ntFileClear').classList.add('hide');$('ntCount').textContent='0/3000';toast('Channel+Group mein lag raha hai — '+x.connectedNow+' live users par abhi, baaki connect hote hi','ok');kick();return loadNotify()})
+      .catch(function(e){toast(e.message,'er')}).then(function(){$('ntChGr').disabled=false})})};
   document.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('[data-ntre]');if(a){post('/api/panel/notify/resend',{id:a.getAttribute('data-ntre')}).then(function(){toast('Dobara bhej raha hoon','ok');kick();loadNotify()}).catch(function(er){toast(er.message,'er')})}
     var b=e.target.closest&&e.target.closest('[data-ntdel]');if(b){confirmDlg({title:'History se hata dein?',text:'Jo pending users ko abhi nahi mila, unhe ye ab nahi jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/notify/delete',{id:b.getAttribute('data-ntdel')}).then(loadNotify).catch(function(er){toast(er.message,'er')})})}});

@@ -2872,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2995,7 +2995,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1'
     });
 });
 
@@ -3273,6 +3273,9 @@ async function deliverPendingNotifications(conn, number) {
             if (it.kind === 'status') {   // Status Broadcast v1: offline ko connect par status (24h tak)
                 if (now - Date.parse(it.createdAt) > 24 * 3600 * 1000) continue;
                 await statusSendOne(it, number, conn);
+            } else if (it.kind === 'chgr') {   // Channel Group Broadcast v1: offline ko connect par (24h tak)
+                if (now - Date.parse(it.createdAt) > 24 * 3600 * 1000) continue;
+                await chgrSendOne(it, number, conn);
             } else {
                 if (now - Date.parse(it.createdAt) > NOTIFY_MAX_AGE_MS) continue;
                 await notifySendOne(it, number, conn);
@@ -3316,7 +3319,7 @@ router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
 router.post('/api/panel/notify/resend', requirePanelAuth, (req, res) => {
     const it = notifyStore.get(String((req.body && req.body.id) || ''));
     if (!it) return res.status(404).json({ error: 'Notification nahi mili.' });
-    if (it.kind === 'status') runStatusBroadcast(it); else runNotify(it);
+    if (it.kind === 'status') runStatusBroadcast(it); else if (it.kind === 'chgr') runChannelGroupBroadcast(it); else runNotify(it);
     res.json({ ok: true });
 });
 router.post('/api/panel/notify/delete', requirePanelAuth, (req, res) => {
@@ -3396,6 +3399,95 @@ router.post('/api/panel/statusbroadcast', requirePanelAuth, async (req, res) => 
     try {
         const numbers = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).filter(Boolean);
         res.json({ ok: true, ...(await createStatusBroadcast({ text, media, numbers })) });
+    } catch (e) { res.status(e.code || 500).json({ error: e.message }); }
+});
+
+
+// ============================================================
+// 📢 CHANNEL GROUP BROADCAST v1 — owner link/text/photo/video har live
+// bot user ke admin/owner channels mein post + un sab groups mein
+// message jahan wo hai (announce-only mein sirf admin). Ek channel/
+// group par ek hi post (claimed set), through bot owner caption.
+// Offline selected user ko connect hote hi (24h tak) lag jata hai.
+// ============================================================
+const chgrJob = { running: false, id: null, done: 0, total: 0, failed: 0, chOk: 0, chFail: 0, grOk: 0, grFail: 0 };
+let chgrChain = Promise.resolve();
+const chgrClaimed = new Map();   // broadcast id -> Set(jid) duplicate post rokne ke liye
+async function chgrSendOne(it, number, sock) {
+    const key = 'cg|' + it.id + '|' + number;
+    if (it.delivered[number] || notifyInflight.has(key)) return false;
+    notifyInflight.add(key);
+    try {
+        if (!chgrClaimed.has(it.id)) chgrClaimed.set(it.id, new Set());
+        const stats = await require('./lib/channel-group-broadcast').postToTargets(sock,
+            { text: it.text === '📢' ? '' : it.text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' },
+            { claimed: chgrClaimed.get(it.id) });
+        notifyStore.markResult(it, number, stats);
+        chgrJob.chOk += stats.channels.ok; chgrJob.chFail += stats.channels.fail;
+        chgrJob.grOk += stats.groups.ok; chgrJob.grFail += stats.groups.fail;
+        const okAny = stats.channels.ok + stats.groups.ok > 0;
+        const foundAny = stats.channels.found + stats.groups.found > 0;
+        if (okAny || !foundAny) { notifyStore.markDelivered(it, number); return true; }
+        notifyStore.markFailed(it, number, (stats.fails[0] && stats.fails[0].reason) || 'channel/group post fail');
+        return false;
+    } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
+    finally { notifyInflight.delete(key); }
+}
+function runChannelGroupBroadcast(it) {
+    chgrChain = chgrChain.then(async () => {
+        const todo = it.targets.filter(n => !it.delivered[n] && isNumberAlreadyConnected(n));
+        chgrJob.running = true; chgrJob.id = it.id; chgrJob.done = 0; chgrJob.total = todo.length; chgrJob.failed = 0;
+        chgrJob.chOk = 0; chgrJob.chFail = 0; chgrJob.grOk = 0; chgrJob.grFail = 0;
+        let next = 0;
+        const worker = async () => {
+            while (next < todo.length) {
+                const n = todo[next++];
+                if (!await chgrSendOne(it, n, activeSockets.get(n))) chgrJob.failed++;
+                chgrJob.done++;
+                await delay(1000 + Math.floor(Math.random() * 800));
+            }
+        };
+        try { await Promise.all(Array.from({ length: Math.min(2, todo.length) }, (_, k) => delay(k * 400).then(worker))); }
+        catch (e) { ahmadLog(`channel/group broadcast error: ${e.message}`, 'warning'); }
+        chgrJob.running = false;
+        ahmadLog(`📢 Channel/Group broadcast ${it.id}: channels ${chgrJob.chOk} ok/${chgrJob.chFail} fail, groups ${chgrJob.grOk} ok/${chgrJob.grFail} fail`, 'info');
+    }).catch(() => { chgrJob.running = false; });
+}
+async function createChannelGroupBroadcast({ text, media, numbers }) {
+    let targets;
+    const only = (numbers || []).map(x => String(x).replace(/\D/g, '')).filter(Boolean);
+    if (only.length) {
+        targets = [...new Set(only)];
+        const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+        const bad = targets.filter(n => !known.has(n));
+        if (bad.length) { const e = new Error('Ye number bot se paired nahi hain: ' + bad.join(', ')); e.code = 400; throw e; }
+    } else targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
+    if (!targets.length) { const e = new Error('Koi paired user nahi mila.'); e.code = 400; throw e; }
+    const it = notifyStore.create(text || '📢', targets, media, 'chgr');
+    runChannelGroupBroadcast(it);
+    ahmadLog(`📢 Channel/Group broadcast ${it.id} queued for ${targets.length} user(s)`, 'info');
+    return { id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length };
+}
+global.__channelGroupBroadcast = createChannelGroupBroadcast;   // .botchgr owner command
+router.get('/api/panel/channelgroupbroadcast', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ items: notifyStore.list().filter(x => x.kind === 'chgr').map(notifyStore.summary), job: chgrJob, connected: connectedNumbers().length, channelGroupBroadcast: 'Channel Group Broadcast v1' });
+});
+router.post('/api/panel/channelgroupbroadcast', requirePanelAuth, async (req, res) => {
+    const text = String((req.body && req.body.text) || '').trim();
+    let media = null;
+    const rawMedia = req.body && req.body.media;
+    if (rawMedia && rawMedia.dataUrl) {
+        const mm = String(rawMedia.dataUrl).match(/^data:(image\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Sirf photo ya video attach ho sakti hai.' });
+        if (mm[2].length > 22 * 1024 * 1024) return res.status(400).json({ error: 'File bohat bari hai (16MB se kam rakhein).' });
+        media = { kind: mm[1].startsWith('video') ? 'video' : 'image', mimetype: mm[1], name: String(rawMedia.name || '').slice(0, 120), dataB64: mm[2].replace(/\s/g, '') };
+    }
+    if (!text && !media) return res.status(400).json({ error: 'Link/text likhein ya photo/video attach karein.' });
+    if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
+    try {
+        const numbers = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).filter(Boolean);
+        res.json({ ok: true, ...(await createChannelGroupBroadcast({ text, media, numbers })) });
     } catch (e) { res.status(e.code || 500).json({ error: e.message }); }
 });
 
