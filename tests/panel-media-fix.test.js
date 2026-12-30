@@ -95,7 +95,7 @@ async function main() {
         async () => Buffer.from('AUDIO'));
     assert.strictEqual(content.ptt, true);
     assert.strictEqual(content.waveform.length, 64);
-    assert.ok([...content.waveform].every(v=>v===50)); // Vip Notify Fix v1: single line, waves nahi
+    assert.ok([...content.waveform].every(v=>v===1)); // Vip Notify Fix v1: Waveform Line v1: one long line, columns nahi
 
     // 9) panel merge firstSeenAt (kab connect kiya)
     const items2 = PU.mergePanelUsers({ live: [], savedNumbers: ['923001111111'] });

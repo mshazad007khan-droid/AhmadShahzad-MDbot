@@ -5,10 +5,10 @@ const Module=require('module'); const orig=Module._load;
 Module._load=function(r,...a){ if(r==='axios')return{get:async()=>({data:{}}),post:async()=>({data:{}})}; if(r==='@whiskeysockets/baileys')return{downloadContentFromMessage:async()=>{throw new Error('stub')},downloadMediaMessage:async()=>Buffer.from('x')}; return orig.call(this,r,...a)};
 // 1 flat waveform single line
 const chf=require('../lib/chforward');
-const w=chf.flatWaveform(); assert.strictEqual(w.length,64); assert.ok([...w].every(v=>v===50),'single line');
+const w=chf.flatWaveform(); assert.strictEqual(w.length,64); assert.ok([...w].every(v=>v===1),'single line');
 (async()=>{
  const c=await chf.buildContent({audioMessage:{ptt:true,seconds:3,waveform:[1,90,5,100]}},async()=>Buffer.from('x'));
- assert.ok([...c.waveform].every(v=>v===50),'buildContent flat');
+ assert.ok([...c.waveform].every(v=>v===1),'buildContent flat');
  // 2 vip getMedia quoted incomplete -> sent registry
  const qm=require('../lib/quoted-media');
  qm.rememberSentMessage({key:{id:'VIP1',remoteJid:'1@s.whatsapp.net'},message:{audioMessage:{url:'u',directPath:'/d',mediaKey:Buffer.from([1]),mimetype:'audio/mpeg'}}});
