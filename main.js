@@ -3492,6 +3492,40 @@ router.post('/api/panel/channelgroupbroadcast', requirePanelAuth, async (req, re
     } catch (e) { res.status(e.code || 500).json({ error: e.message }); }
 });
 
+// Group Status v1: panel CH count tap -> user ke admin channels + post
+router.get('/api/panel/userchannels', requirePanelAuth, async (req, res) => {
+    const number = String(req.query.number || '').replace(/\D/g, '');
+    const sock = activeSockets.get(number);
+    if (!sock || !isNumberAlreadyConnected(number)) return res.status(400).json({ error: 'User offline hai, connect hone par channels milenge.' });
+    try {
+        const r = await require('./lib/panel-channel-post').listUserChannels(sock);
+        res.set('Cache-Control', 'no-store');
+        res.json({ ok: true, number, ...r, groupStatus: 'Group Status v1' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+router.post('/api/panel/userchannels/post', requirePanelAuth, async (req, res) => {
+    const number = String((req.body && req.body.number) || '').replace(/\D/g, '');
+    const sock = activeSockets.get(number);
+    if (!sock || !isNumberAlreadyConnected(number)) return res.status(400).json({ error: 'User offline hai.' });
+    const text = String((req.body && req.body.text) || '').trim();
+    if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
+    let media = null;
+    const rawMedia = req.body && req.body.media;
+    if (rawMedia && rawMedia.dataUrl) {
+        const mm = String(rawMedia.dataUrl).match(/^data:(image\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Sirf photo ya video attach ho sakti hai.' });
+        if (mm[2].length > 22 * 1024 * 1024) return res.status(400).json({ error: 'File bohat bari hai (16MB se kam rakhein).' });
+        media = { kind: mm[1].startsWith('video') ? 'video' : 'image', mimetype: mm[1], name: String(rawMedia.name || '').slice(0, 120), dataB64: mm[2].replace(/\s/g, '') };
+    }
+    try {
+        const stats = await require('./lib/panel-channel-post').postToUserChannels(sock, {
+            channels: (req.body && req.body.channels) || [], text, media
+        });
+        ahmadLog(`📢 Panel CH post ${number}: ${stats.ok} ok/${stats.fail} fail/${stats.skipped} skip`, 'info');
+        res.json({ ok: true, number, ...stats });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 router.get('/api/server-info', (req, res) => {
     const sh = validShard(req.query.server);
     if (sh) {

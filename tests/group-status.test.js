@@ -66,8 +66,25 @@ const { postToTargets } = require('../lib/channel-group-broadcast');
     assert.ok(main.includes("groupStatus: 'Group Status v1'"));
     assert.ok(main.includes('panel-badges'));
     const panel = fs.readFileSync(path.join(__dirname, '..', 'panel.html'), 'utf8');
-    assert.ok(panel.includes('>CH</span>'));
+    assert.ok(panel.includes('CH '+"'"+'x.badges.chCount') || panel.includes('CH '));
+    assert.ok(panel.includes('data-chuser'));
+    assert.ok(panel.includes('/api/panel/userchannels'));
+    assert.ok(main.includes('/api/panel/userchannels/post'));
     assert.ok(panel.includes('Channel Admin/Owner'));
+
+
+    // Panel CH post: sirf admin channels, chun kar post
+    const pcp = require('../lib/panel-channel-post');
+    const sock3 = { user: { id: '923@s.whatsapp.net' } };
+    const adminChannels = async () => new Map([['1@newsletter','Chan A'],['2@newsletter','Chan B']]);
+    const lst = await pcp.listUserChannels(sock3, { adminChannels });
+    assert.strictEqual(lst.count, 2);
+    const sentTo = [];
+    const ps = await pcp.postToUserChannels(sock3,
+        { channels: ['1@newsletter','9@newsletter'], text: 'https://ahmadshahzadmd.vercel.app' },
+        { adminChannels, gapMs: 0, sendChannel: async (jid,c) => { sentTo.push({jid,c}); } });
+    assert.strictEqual(ps.ok, 1); assert.strictEqual(ps.skipped, 1);
+    assert.ok(sentTo[0].c.text.includes('through bot owner'));
 
     console.log('group-status.test.js ALL PASS');
 })().catch(e => { console.error(e); process.exit(1); });

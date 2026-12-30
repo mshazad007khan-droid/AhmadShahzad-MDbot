@@ -170,7 +170,18 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div class="owner"><div><div><b>𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃</b></div><div class="mut sm">Owner: <span id="ownerNo">923264931117</span></div></div><span class="sp"></span>
         <button class="btn s sq" data-copy="923264931117" title="Copy owner number">📋</button>
         <a class="btn s" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/923264931117" target="_blank" rel="noopener">💬 WhatsApp</a></div></div>
-      <div class="glass card"><h2>📱 Users <span class="chip g" id="sessCount">0</span></h2><div class="sub">Online = abhi connected. Offline = saved session hai, abhi connected nahi (dobara connect hote hi online ho jayega). Har user: naam, number, kab connect kiya. <b>CH</b> = kisi channel mein Admin/Owner hai, <b>GR</b> = kisi group mein admin hai. 💬 Message = us ki chat, 📣 Notify = sirf usay notification.</div><div id="sessList"><div class="sk"></div><div class="sk"></div></div></div>
+      <div class="glass card"><h2>📱 Users <span class="chip g" id="sessCount">0</span></h2><div class="sub">Online = abhi connected. Offline = saved session hai, abhi connected nahi (dobara connect hote hi online ho jayega). Har user: naam, number, kab connect kiya. <b>CH 1, CH 2</b> = kitne channels mein Admin/Owner hai — CH par tap karo to us ke channels ki list ayegi, chun kar bot ki post bhej sakte ho. <b>GR</b> = kitne groups mein admin hai. 💬 Message = us ki chat, 📣 Notify = sirf usay notification.</div><div id="sessList"><div class="sk"></div><div class="sk"></div></div>
+      <div id="chBox" class="hide" style="margin-top:12px;border:1px solid var(--line);border-radius:12px;padding:12px">
+        <div><b id="chBoxTitle">📢 User ke channels</b> <span class="sp"></span><button class="btn s" id="chBoxClose">✖ Band karo</button></div>
+        <div class="sub">Channels chun lo, bot ki post (link/text/photo/video) un mein jayegi, through bot owner caption ke saath.</div>
+        <div id="chList" style="margin:8px 0"></div>
+        <textarea id="chText" rows="3" maxlength="3000" placeholder="Bot ka link ya post likho..." style="width:100%"></textarea>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <label class="btn s" style="cursor:pointer">📎 Photo/Video<input type="file" id="chFile" accept="image/*,video/*" class="hide"></label>
+          <span id="chFileName" class="mut sm"></span>
+          <button class="btn s" id="chPost">📢 Chune hue channels mein post karo</button>
+        </div>
+      </div></div>
       <div class="glass card hide" id="sysCard"><h2>🖥️ System</h2><div id="sysInfo" class="chips"></div></div>
     </section>
 
@@ -313,7 +324,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       var when=x.firstSeenAt?new Date(x.firstSeenAt).toLocaleDateString():'';
       var last=x.connected?'abhi online':(x.lastConnectedAt?ago(x.lastConnectedAt):'');
       return '<div class="sess" style="flex-wrap:wrap"><span class="dot'+(x.connected?'':' off')+'"></span>'
-      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.badges&&x.badges.ch?' <span class="chip" style="background:#f5c542;color:#111" title="Channel Admin/Owner ('+x.badges.chCount+')">CH</span>':'')+(x.badges&&x.badges.gr?' <span class="chip g" title="Group Admin ('+x.badges.grCount+')">GR</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.badges&&x.badges.ch?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+x.badges.chCount+'</button>':'')+(x.badges&&x.badges.gr?' <span class="chip g" title="Group Admin">GR '+x.badges.grCount+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
       +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'🟢 online':'⚪ offline (saved)')+'</span>'
       +'<a class="btn s" style="text-decoration:none" href="https://wa.me/'+esc(x.number)+'" target="_blank" rel="noopener">💬 Message</a>'
       +'<button class="btn s" data-ntuser="'+esc(x.number)+'">📣 Notify</button></div>'}).join(''):'<div class="empty">Abhi koi user connected nahi hai.</div>';
@@ -448,6 +459,40 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var b=e.target.closest&&e.target.closest('[data-ntuser]');
     if(b){ntSelected={};ntSelected[b.getAttribute('data-ntuser')]=true;go('nt');renderNtUsers();$('ntText').focus();toast('Sirf is user ko notification jayegi','ok')}
   });
+
+  var chUser=null,chMedia=null;
+  document.addEventListener('click',function(e){
+    var b=e.target.closest&&e.target.closest('[data-chuser]');
+    if(!b)return;
+    chUser=b.getAttribute('data-chuser');
+    $('chBox').classList.remove('hide');
+    $('chBoxTitle').textContent='📢 +'+chUser+' ke admin channels';
+    $('chList').innerHTML='<div class="mut sm">Channels dhoond raha hu...</div>';
+    api('/api/panel/userchannels?number='+encodeURIComponent(chUser)).then(function(d){
+      var list=d.channels||[];
+      $('chBoxTitle').textContent='📢 +'+chUser+' — CH '+list.length+' (admin/owner channels)';
+      $('chList').innerHTML=list.length?list.map(function(c){
+        return '<label style="display:flex;gap:8px;align-items:center;padding:6px 0"><input type="checkbox" class="chPick" value="'+esc(c.jid)+'" checked><span><b>'+esc(c.name)+'</b><br><span class="mut sm">'+esc(c.jid)+'</span></span></label>'}).join('')
+        :'<div class="empty">Is user ka koi admin channel nahi mila.</div>';
+    }).catch(function(er){$('chList').innerHTML='<div class="empty">'+esc(er.message)+'</div>'});
+    $('chBox').scrollIntoView({behavior:'smooth',block:'nearest'});
+  });
+  $('chBoxClose').onclick=function(){$('chBox').classList.add('hide')};
+  $('chFile').addEventListener('change',function(){
+    var f=this.files&&this.files[0];if(!f)return;
+    if(f.size>16*1024*1024){toast('File bohat bari hai (16MB se kam)','er');this.value='';return}
+    var r=new FileReader();r.onload=function(){chMedia={dataUrl:r.result,name:f.name};$('chFileName').textContent='📎 '+f.name};r.readAsDataURL(f)});
+  $('chPost').onclick=function(){
+    var picks=[].slice.call(document.querySelectorAll('.chPick:checked')).map(function(x){return x.value});
+    var t=$('chText').value.trim();
+    if(!picks.length){toast('Pehle channel chuno','er');return}
+    if(!t&&!chMedia){toast('Post likho ya photo/video attach karo','er');return}
+    $('chPost').disabled=true;
+    post('/api/panel/userchannels/post',{number:chUser,channels:picks,text:t,media:chMedia}).then(function(x){
+      toast('Post ho gayi: '+x.ok+' channel mein lagi'+(x.fail?', '+x.fail+' fail':'')+(x.skipped?', '+x.skipped+' skip':''),'ok');
+      $('chText').value='';chMedia=null;$('chFile').value='';$('chFileName').textContent='';
+    }).catch(function(er){toast(er.message,'er')}).then(function(){$('chPost').disabled=false});
+  };
   function renderNotify(d){lastNt=d;var it=d.items||[];$('ntN').textContent=it.length;var j=d.job||{};
     $('ntJob').innerHTML=j.running?'<div class="note"><span>⏳</span><span>Bhej raha hoon… <b>'+j.done+'/'+j.total+'</b></span></div>':'';
     $('ntList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);
