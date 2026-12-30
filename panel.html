@@ -234,6 +234,21 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div id="ntList"><div class="sk"></div></div></div>
     </section>
 
+    <!-- ANTISCAM -->
+    <section class="page" id="p-as">
+      <div class="glass card"><h2>🛡️ AntiScam — Report</h2>
+        <div class="sub">Blackmailer/scammer ka number ya channel dalo, <b>screenshot proof lazmi hai</b>. Pehle tum proof dekh kar <b>Verify</b> karo ge, phir victim ko official WhatsApp report + block ki guide jayegi aur users ko <b>warning</b> jayegi taake wo bach saken. <b>Mass report nahi hoti</b> — WhatsApp report sirf usi chat se kaam karti hai jahan scam aya ho, dusron ki report khaali jati hai aur un ke number ban ho sakte hain.</div>
+        <div class="row wrap" style="margin:8px 0"><input id="asTarget" type="text" placeholder="Scammer number: 923001234567" autocomplete="off"><input id="asChannel" type="text" placeholder="ya channel link: https://whatsapp.com/channel/..." autocomplete="off"></div>
+        <div class="row wrap" style="margin:8px 0"><input id="asVictim" type="text" placeholder="Victim ka number (guide bhejne ke liye)" autocomplete="off">
+        <select id="asType" style="padding:10px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit"><option value="blackmail">Blackmail</option><option value="scam">Scam / Fraud</option><option value="spam">Spam</option><option value="impersonation">Fake account</option><option value="other">Aur kuch</option></select></div>
+        <textarea id="asDesc" rows="3" maxlength="1000" placeholder="Kya hua tha? Thodi tafseel likho" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
+        <div class="row wrap" style="margin:10px 0"><label class="btn s" style="cursor:pointer">📸 Screenshot proof<input id="asFile" type="file" accept="image/*" style="display:none"></label><span class="mut sm" id="asFileName"></span><span class="sp"></span><button class="btn" id="asCreate">🛡️ Case banao</button></div>
+        <div id="asProofBox"></div>
+      </div>
+      <div class="glass card"><h2 style="margin:0 0 4px">Cases <span class="chip" id="asN">0</span></h2><div class="sub">Pending = proof dekh kar Verify ya Reject karo. Verified par victim guide aur warning bhej sakte ho.</div>
+        <div id="asList"><div class="sk"></div></div></div>
+    </section>
+
     <!-- LOGS -->
     <section class="page" id="p-lg">
       <div class="glass card"><div class="row wrap"><h2 style="margin:0">🧾 Logs</h2><span class="sp"></span>
@@ -256,7 +271,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   'use strict';
   var $=function(i){return document.getElementById(i)};
   var TOKEN='', timer=null, page='dash', lastCh=null, lastGr=null, lastMetrics=null, logsData=[], lvFilter='all', logTick=0, pending={};
-  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['nt','📣','Notify'],['lg','🧾','Logs'],['sv','🌐','Servers']];
+  var PAGES=[['dash','📊','Dashboard'],['ch','📢','Channels'],['gr','👥','Groups'],['re','😍','React'],['nt','📣','Notify'],['as','🛡️','AntiScam'],['lg','🧾','Logs'],['sv','🌐','Servers']];
 
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
   function api(path,opt){opt=opt||{};opt.headers=Object.assign({'x-panel-token':TOKEN,'Content-Type':'application/json'},opt.headers||{});
@@ -299,7 +314,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     Array.prototype.forEach.call(document.querySelectorAll('[data-p]'),function(e){e.classList.toggle('on',e.getAttribute('data-p')===p)});
     $('title').textContent=PAGES.filter(function(x){return x[0]===p})[0][2];window.scrollTo(0,0);
     try{ss()&&ss().setItem('ahmad_page',p)}catch(e){}
-    if(p==='nt')loadNotify();if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
+    if(p==='nt')loadNotify();if(p==='as')loadAntiScam();if(p==='lg')loadLogs();if(p==='sv')loadServers();if(p==='re')loadReacts()}
   document.addEventListener('click',function(e){
     var n=e.target.closest&&e.target.closest('[data-p]');if(n){go(n.getAttribute('data-p'));return}
     var c=e.target.closest&&e.target.closest('[data-copy]');if(c){copy(c.getAttribute('data-copy'))}});
@@ -524,6 +539,39 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   document.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('[data-ntre]');if(a){post('/api/panel/notify/resend',{id:a.getAttribute('data-ntre')}).then(function(){toast('Dobara bhej raha hoon','ok');kick();loadNotify()}).catch(function(er){toast(er.message,'er')})}
     var b=e.target.closest&&e.target.closest('[data-ntdel]');if(b){confirmDlg({title:'History se hata dein?',text:'Jo pending users ko abhi nahi mila, unhe ye ab nahi jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/notify/delete',{id:b.getAttribute('data-ntdel')}).then(loadNotify).catch(function(er){toast(er.message,'er')})})}});
+
+
+  /* antiscam */
+  var asProof=null;
+  function loadAntiScam(){return api('/api/panel/antiscam').then(function(d){var it=d.items||[];$('asN').textContent=it.length;
+    $('asList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);
+      var st=x.status==='verified'?'<span class="chip g">✅ Verified</span>':x.status==='rejected'?'<span class="chip">❌ Rejected</span>':'<span class="chip p">⏳ Pending verify</span>';
+      return '<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="info" style="flex:1;min-width:220px"><div class="nm">🛡️ '+esc(x.type)+' — '+esc(x.targetNumber?('+'+x.targetNumber):x.channelLink)+'</div>'
+      +'<div class="mut sm">'+t.toLocaleString()+(x.victimNumber?' · victim +'+esc(x.victimNumber):'')+'</div><div class="mut sm" style="margin-top:4px">'+esc(x.description)+'</div>'
+      +'<div class="chips" style="margin-top:6px">'+st+(x.hasProof?'<span class="chip">📸 proof hai</span>':'')+(x.warningSentAt?'<span class="chip g">⚠️ warning '+x.warningTargets+' users ko gayi</span>':'')+'</div></div>'
+      +'<div class="row wrap" style="gap:6px"><button class="btn s" data-asproof="'+esc(x.id)+'">📸 Proof dekho</button>'
+      +(x.status!=='verified'?'<button class="btn s" data-asverify="'+esc(x.id)+'">✅ Verify</button>':'')
+      +(x.status!=='rejected'?'<button class="btn s" data-asreject="'+esc(x.id)+'">❌ Reject</button>':'')
+      +(x.status==='verified'?'<button class="btn s" data-asguide="'+esc(x.id)+'">📩 Victim ko guide</button><button class="btn s" data-aswarn="'+esc(x.id)+'">⚠️ Sab ko warning</button>':'')
+      +'<button class="btn s" data-asdel="'+esc(x.id)+'">🗑️</button></div></div>'}).join(''):'<div class="empty">Abhi koi case nahi hai.</div>'}).catch(function(e){toast(e.message,'er')})}
+  $('asFile').addEventListener('change',function(){var f=$('asFile').files&&$('asFile').files[0];if(!f)return;
+    if(f.size>8*1024*1024){toast('Screenshot bohat bara hai (8MB se kam)','er');$('asFile').value='';return}
+    var r=new FileReader();r.onload=function(){asProof={dataUrl:r.result,name:f.name};$('asFileName').textContent='📸 '+f.name};r.readAsDataURL(f)});
+  $('asCreate').onclick=function(){
+    if(!asProof){toast('Screenshot proof lazmi hai','er');return}
+    $('asCreate').disabled=true;
+    post('/api/panel/antiscam',{targetNumber:$('asTarget').value.trim(),channelLink:$('asChannel').value.trim(),victimNumber:$('asVictim').value.trim(),type:$('asType').value,description:$('asDesc').value.trim(),proof:asProof})
+    .then(function(){toast('Case ban gaya — proof dekh kar Verify karo','ok');$('asTarget').value='';$('asChannel').value='';$('asVictim').value='';$('asDesc').value='';asProof=null;$('asFile').value='';$('asFileName').textContent='';return loadAntiScam()})
+    .catch(function(e){toast(e.message,'er')}).then(function(){$('asCreate').disabled=false})};
+  document.addEventListener('click',function(e){
+    var q=function(a){return e.target.closest&&e.target.closest('['+a+']')};
+    var p=q('data-asproof');if(p){api('/api/panel/antiscam/proof?id='+encodeURIComponent(p.getAttribute('data-asproof'))).then(function(d){$('asProofBox').innerHTML='<img src="'+d.dataUrl+'" style="max-width:100%;border-radius:12px;margin-top:8px">';window.scrollTo(0,0)}).catch(function(er){toast(er.message,'er')});return}
+    var v=q('data-asverify');if(v){confirmDlg({title:'Case verify karein?',text:'Proof dekh liya hai aur ye asal blackmail/scam hai?',ok:'Haan, verify karo'}).then(function(r){if(!r)return;post('/api/panel/antiscam/status',{id:v.getAttribute('data-asverify'),status:'verified'}).then(function(){toast('Verified ✓ ab guide/warning bhej sakte ho','ok');loadAntiScam()}).catch(function(er){toast(er.message,'er')})});return}
+    var rj=q('data-asreject');if(rj){post('/api/panel/antiscam/status',{id:rj.getAttribute('data-asreject'),status:'rejected'}).then(loadAntiScam).catch(function(er){toast(er.message,'er')});return}
+    var g=q('data-asguide');if(g){post('/api/panel/antiscam/guide',{id:g.getAttribute('data-asguide')}).then(function(){toast('Victim ko official report guide bhej di','ok')}).catch(function(er){toast(er.message,'er')});return}
+    var w=q('data-aswarn');if(w){confirmDlg({title:'Sab ko warning bhejein?',text:'Ye warning SAB paired users ko jayegi ke is scammer se bachein. Ye report karwana nahi hai, sirf hifazat ki khabar hai.',ok:'Haan, warning bhejo'}).then(function(r){if(!r)return;post('/api/panel/antiscam/warning',{id:w.getAttribute('data-aswarn')}).then(function(x){toast('Warning queue ho gayi — '+x.targets+' users ko','ok');loadAntiScam()}).catch(function(er){toast(er.message,'er')})});return}
+    var d=q('data-asdel');if(d){confirmDlg({title:'Case hata dein?',text:'Proof aur record hat jayega.',ok:'Haan, hata do'}).then(function(r){if(!r)return;post('/api/panel/antiscam/delete',{id:d.getAttribute('data-asdel')}).then(loadAntiScam).catch(function(er){toast(er.message,'er')})});return}
+  });
 
   /* polling: 2s while a job runs, else 5s */
   function running(){return !!((lastNt&&lastNt.job&&lastNt.job.running)||(lastCh&&lastCh.job&&lastCh.job.running)||(lastGr&&lastGr.job&&lastGr.job.running))}

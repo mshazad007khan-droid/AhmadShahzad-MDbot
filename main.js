@@ -2872,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', sessionRestore: 'Session Restore v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', sessionRestore: 'Session Restore v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2996,7 +2996,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1'
     });
 });
 
@@ -3524,6 +3524,82 @@ router.post('/api/panel/userchannels/post', requirePanelAuth, async (req, res) =
         ahmadLog(`📢 Panel CH post ${number}: ${stats.ok} ok/${stats.fail} fail/${stats.skipped} skip`, 'info');
         res.json({ ok: true, number, ...stats });
     } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+
+// ============================================================
+// 🛡️ ANTISCAM v1 — safe process. Mass report / block-unblock repeat
+// NAHI hai (WhatsApp report sirf victim ki apni chat se asar karti hai,
+// dusron ki report khaali jati hai aur number ban ka risk hai).
+// Case: screenshot proof -> owner verify -> victim ko official report
+// guide -> verified scammer ki warning selected/sab users ko.
+// ============================================================
+const antiScam = require('./lib/antiscam');
+router.get('/api/panel/antiscam', requirePanelAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, antiScam: 'AntiScam v1', items: antiScam.list().map(antiScam.summary) });
+});
+router.get('/api/panel/antiscam/proof', requirePanelAuth, (req, res) => {
+    const c = antiScam.get(String(req.query.id || ''));
+    if (!c || !c.proof || !c.proof.dataB64) return res.status(404).json({ error: 'Proof nahi mila.' });
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, dataUrl: `data:${c.proof.mimetype};base64,${c.proof.dataB64}` });
+});
+router.post('/api/panel/antiscam', requirePanelAuth, (req, res) => {
+    const b = req.body || {};
+    let proof = null;
+    if (b.proof && b.proof.dataUrl) {
+        const mm = String(b.proof.dataUrl).match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Proof sirf screenshot (photo) ho sakta hai.' });
+        proof = { mimetype: mm[1], name: String(b.proof.name || '').slice(0, 120), dataB64: mm[2] };
+    }
+    try {
+        const c = antiScam.createCase({ targetNumber: b.targetNumber, channelLink: b.channelLink, victimNumber: b.victimNumber, type: b.type, description: b.description, proof });
+        ahmadLog(`🛡️ AntiScam case ${c.id} (${c.type}) pending verify`, 'info');
+        res.json({ ok: true, item: antiScam.summary(c) });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+});
+router.post('/api/panel/antiscam/status', requirePanelAuth, (req, res) => {
+    try {
+        const c = antiScam.setStatus(String((req.body && req.body.id) || ''), String((req.body && req.body.status) || ''));
+        if (!c) return res.status(404).json({ error: 'Case nahi mila.' });
+        res.json({ ok: true, item: antiScam.summary(c), guide: c.status === 'verified' ? antiScam.victimGuide(c) : null });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+});
+router.post('/api/panel/antiscam/guide', requirePanelAuth, async (req, res) => {
+    const c = antiScam.get(String((req.body && req.body.id) || ''));
+    if (!c) return res.status(404).json({ error: 'Case nahi mila.' });
+    if (c.status !== 'verified') return res.status(400).json({ error: 'Pehle proof dekh kar case Verify karo.' });
+    const victim = String(c.victimNumber || '').replace(/\D/g, '');
+    if (!victim) return res.status(400).json({ error: 'Case mein victim ka number nahi hai.' });
+    const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+    if (!known.has(victim)) return res.status(400).json({ error: 'Victim bot se paired nahi hai, guide khud bhej do.' });
+    const it = notifyStore.create(antiScam.victimGuide(c), [victim], null);
+    runNotify(it);
+    res.json({ ok: true, id: it.id, victim });
+});
+router.post('/api/panel/antiscam/warning', requirePanelAuth, async (req, res) => {
+    const c = antiScam.get(String((req.body && req.body.id) || ''));
+    if (!c) return res.status(404).json({ error: 'Case nahi mila.' });
+    if (c.status !== 'verified') return res.status(400).json({ error: 'Pehle proof dekh kar case Verify karo — bina verify warning nahi jayegi.' });
+    let targets;
+    const only = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '')).filter(Boolean);
+    if (only.length) {
+        targets = [...new Set(only)];
+        const known = new Set([...(await knownNumbers()), ...connectedNumbers()]);
+        const bad = targets.filter(n => !known.has(n));
+        if (bad.length) return res.status(400).json({ error: 'Ye number bot se paired nahi hain: ' + bad.join(', ') });
+    } else targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
+    if (!targets.length) return res.status(400).json({ error: 'Koi paired user nahi mila.' });
+    const it = notifyStore.create(antiScam.warningText(c), targets, null);
+    runNotify(it);
+    antiScam.markWarning(c.id, targets.length);
+    ahmadLog(`🛡️ AntiScam warning ${c.id} queued for ${targets.length} user(s)`, 'info');
+    res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length });
+});
+router.post('/api/panel/antiscam/delete', requirePanelAuth, (req, res) => {
+    if (!antiScam.remove(String((req.body && req.body.id) || ''))) return res.status(404).json({ error: 'Case nahi mila.' });
+    res.json({ ok: true });
 });
 
 router.get('/api/server-info', (req, res) => {
