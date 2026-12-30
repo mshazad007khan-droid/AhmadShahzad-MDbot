@@ -79,6 +79,7 @@ const {
     getNumbersWithSavedCreds,
     getAllCredNumbers,
     getAllCredMeta,
+    getCredMetaFor,
     prefetchSessions,
     setNumberShard,
     getShardMap,
@@ -2872,7 +2873,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', sessionRestore: 'Session Restore v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', sessionRestore: 'Session Restore v2', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3979,14 +3980,19 @@ async function knownEntries() {
         // Fast v3: race 1.2s -> 600ms, aur race haare to 4s baad
         // follow-up tick (pehle DB wale poora 60s watchdog intezar karte
         // thay). Meta query registered/updatedAt bhi lati hai.
-        const __dbRace = Promise.all([
+        // Session Restore v2: pehle ActiveNumber list (halki query),
+        // phir sirf unhi numbers ki cred meta. Poori Session collection
+        // scan + 600ms race = keeper 0, sessions 2min late (live saboot
+        // 2026-12-31: dbList 39, credMeta 183, firstLive 147s).
+        // Local sessions pehle hi entries mein hain; DB list ke liye
+        // 15s tak intezar is tick mein theek hai (watchdog dobara ayega).
+        const fromDb = await Promise.race([
             getAllNumbersFromMongoDB(),
-            (typeof getAllCredMeta === 'function' ? getAllCredMeta() : Promise.resolve(null)),
+            new Promise(r => setTimeout(() => r(null), 15000)),
         ]);
-        const [fromDb, credMeta] = await Promise.race([
-            __dbRace,
-            new Promise(r => setTimeout(() => r([null, null]), 600)),
-        ]);
+        const credMeta = fromDb && typeof getCredMetaFor === 'function'
+            ? await Promise.race([getCredMetaFor(fromDb), new Promise(r => setTimeout(() => r(null), 15000))])
+            : null;
         keeperDbTruncated = fromDb === null;
         credMetaCount = credMeta ? credMeta.size : 0;
         bootTiming.keeperCounts = { local: localMeta.length, dbList: fromDb ? fromDb.length : null, credMeta: credMetaCount, truncated: keeperDbTruncated };
@@ -3996,11 +4002,6 @@ async function knownEntries() {
             const allCreds = (typeof getAllCredNumbers === 'function' ? await getAllCredNumbers() : null);
             withCreds = allCreds || await getNumbersWithSavedCreds(nums);
         }
-        // SESSION RESTORE FIX 2026-12-31: ActiveNumber list khaali/server
-        // mismatch ho to keeper ko 0 numbers milte thay halanke Mongo mein
-        // registered creds maujood thin — redeploy par live 0/knownTotal 0.
-        // Ab credMeta ke registered numbers bhi known, bina re-pair uthenge.
-        if (credMeta) for (const [n, meta] of credMeta) if (meta && meta.registered === true && !nums.includes(n)) nums.push(n);
         for (const n of nums) {
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
             const meta = credMeta ? credMeta.get(n) : null;
