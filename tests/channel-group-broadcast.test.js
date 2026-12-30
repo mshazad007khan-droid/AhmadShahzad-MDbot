@@ -10,7 +10,15 @@ function mkSock(groups) {
     user: { id: me + ':5@s.whatsapp.net' },
     sent: [],
     async groupFetchAllParticipating() { return groups; },
-    async sendMessage(jid, content) { this.sent.push({ jid, content }); return { key: { id: 'x' } }; }
+    async sendMessage(jid, content) { this.sent.push({ jid, content }); return { key: { id: 'x' } }; },
+    // Group Status v1: groups par asal group status relay hota hai
+    async relayMessage(jid, message, opts) {
+      const inner = message.groupStatusMessageV2.message;
+      const content = inner.extendedTextMessage ? { text: inner.extendedTextMessage.text }
+        : inner.videoMessage ? { video: Buffer.from('vid'), caption: inner.videoMessage.caption || 'through bot owner' }
+        : { text: '' };
+      this.sent.push({ jid, content, groupStatus: true, opts });
+    }
   };
 }
 const groups = {
@@ -67,7 +75,8 @@ const adminChannels = async () => new Map([
   const sock4 = mkSock({ '111@g.us': groups['111@g.us'] });
   await cg.postToTargets(sock4,
     { media: { kind: 'video', mimetype: 'video/mp4', dataB64: Buffer.from('vid').toString('base64') } },
-    { adminChannels: async () => new Map(), claimed: new Set(), gapMs: 0 });
+    { adminChannels: async () => new Map(), claimed: new Set(), gapMs: 0,
+      groupStatusDeps: { baileys: { prepareWAMessageMedia: async (c) => ({ videoMessage: { caption: c.caption } }) } } });
   assert.ok(Buffer.isBuffer(sock4.sent[0].content.video));
   assert.ok(sock4.sent[0].content.caption.includes('through bot owner'));
 
