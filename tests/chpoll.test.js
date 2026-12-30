@@ -567,5 +567,106 @@ function fakeSock(id, posts, opts = {}) {
         assert.ok(sock.calls.fetch.some(c => c[1] === 5 && c[3] === 120), 'window2 anchor after=120 count=5 chala ho');
     });
 
+    // ── Chvote v10: forwarded/replied poll + link-fail hint ──
+    const quotedPollMek = (fnInfo, pollField = 'pollCreationMessageV3') => ({
+        key: { remoteJid: '923001@s.whatsapp.net', id: 'CMD1' },
+        message: {
+            extendedTextMessage: {
+                text: '.chvote 1',
+                contextInfo: {
+                    stanzaId: 'FWD1',
+                    participant: '923001@s.whatsapp.net',
+                    quotedMessage: {
+                        [pollField]: {
+                            name: 'Best?',
+                            options: [{ optionName: 'Yes' }, { optionName: 'No' }],
+                            selectableOptionsCount: 1,
+                            ...(fnInfo ? { contextInfo: { forwardingScore: 1, isForwarded: true, forwardedNewsletterMessageInfo: fnInfo } } : {})
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    await ok('v10 forwarded poll reply: options + newsletterJid/serverMessageId (Long) pehchan', () => {
+        const q = voter.extractQuotedPoll(quotedPollMek({
+            newsletterJid: '120363407571099651@newsletter',
+            newsletterName: 'Test Channel',
+            serverMessageId: { low: 1673, high: 0 }
+        }), null);
+        assert.deepStrictEqual(q.options, ['Yes', 'No']);
+        assert.strictEqual(q.channelJid, '120363407571099651@newsletter');
+        assert.strictEqual(q.serverId, 1673);
+        // option 1-5/A-E/naam teeno forwarded options par
+        assert.strictEqual(voter.parseOption('1', q.options).option, 'Yes');
+        assert.strictEqual(voter.parseOption('B', q.options).option, 'No');
+        assert.strictEqual(voter.parseOption('yes', q.options).option, 'Yes');
+    });
+
+    await ok('v10 forwarded poll variants: plain pollCreationMessage, numeric id, bahar wala contextInfo, m.quoted fallback', () => {
+        const q1 = voter.extractQuotedPoll(quotedPollMek(
+            { newsletterJid: '120363111222333444@newsletter', serverMessageId: 55 }, 'pollCreationMessage'), null);
+        assert.strictEqual(q1.serverId, 55);
+        assert.strictEqual(q1.channelJid, '120363111222333444@newsletter');
+        // pehchan bahar wale reply contextInfo mein ho tab bhi
+        const mek = quotedPollMek(null);
+        mek.message.extendedTextMessage.contextInfo.forwardedNewsletterMessageInfo =
+            { newsletterJid: '120363111222333444@newsletter', serverMessageId: '77' };
+        assert.strictEqual(voter.extractQuotedPoll(mek, null).serverId, 77);
+        // mek na mile to m.quoted.message se
+        const m = { quoted: { message: quotedPollMek({
+            newsletterJid: '120363111222333444@newsletter', serverMessageId: 88
+        }).message.extendedTextMessage.contextInfo.quotedMessage } };
+        assert.strictEqual(voter.extractQuotedPoll(null, m).serverId, 88);
+    });
+
+    await ok('v10 poll ho magar channel pehchan na ho: vote nahi, pehchan null; quoted poll hi na ho to null', () => {
+        const q = voter.extractQuotedPoll(quotedPollMek(null), null);
+        assert.deepStrictEqual(q.options, ['Yes', 'No']);
+        assert.strictEqual(q.channelJid, null);
+        assert.strictEqual(q.serverId, null);
+        assert.strictEqual(voter.extractQuotedPoll({ message: { conversation: '.chvote 1' } }, null), null);
+        assert.strictEqual(voter.extractQuotedPoll({
+            message: { extendedTextMessage: { text: '.chvote 1', contextInfo: {
+                stanzaId: 'X', quotedMessage: { conversation: 'hello' } } } }
+        }, null), null);
+    });
+
+    await ok('v10 link fail message: short Urdu forward + reply .chvote, marker ke saath', () => {
+        assert.match(voter.FORWARD_HINT, /forward/i);
+        assert.match(voter.FORWARD_HINT, /reply karke likho: \*\.chvote 1\*/);
+        assert.match(voter.FORWARD_HINT, /Chvote v10/);
+        assert.ok(voter.FORWARD_HINT.length < 200, 'hint short rahe');
+    });
+
+    await ok('v10 asal tally: pehle wali tally na ho tab bhi baad wali fetch/report', async () => {
+        const sock = fakeSock('923001@s.whatsapp.net', [pollNode(1673, ['Yes', 'No'], { Yes: 8 })]);
+        global.activeSockets = new Map([['923001', sock]]);
+        const r = await voter.voteAllSessions('120363111@newsletter', 1673, 'Yes', { tallyBefore: null });
+        assert.strictEqual(r.success, 1);
+        assert.strictEqual(r.tallyBefore, null);
+        assert.strictEqual(r.tallyAfter, 8);
+        assert.strictEqual(sock.calls.query[0].attrs.server_id, '1673');
+        assert.strictEqual(sock.calls.query[0].attrs.to, '120363111@newsletter');
+    });
+
+    await ok('v10 duplicate chvote registration: plugins + plugins2 copies ek jaisi, registry mein baad wali jeet-ti hai', () => {
+        const fs = require('fs'), path = require('path');
+        const a = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'chpoll.js'), 'utf8');
+        const b = fs.readFileSync(path.join(__dirname, '..', 'plugins2', 'chpoll.js'), 'utf8');
+        const norm = (s) => s.replace(/require\('\.\.\/(arslan|ahmadcore)'\)/, "require('../REGISTRY')");
+        assert.strictEqual(norm(a), norm(b), 'dono chpoll copies sync rakho warna plugins2 purani jeetegi');
+        for (const s of [a, b]) {
+            assert.match(s, /Chvote v10/);
+            assert.match(s, /extractQuotedPoll\(mek, m\)/);
+            assert.match(s, /FORWARD_HINT/);
+        }
+        const core = require('../ahmadcore');
+        core.cmd({ pattern: 'chvote-dup-test' }, async () => 'pehli');
+        core.cmd({ pattern: 'chvote-dup-test' }, async () => 'doosri');
+        assert.strictEqual(core.commands.filter(c => c.pattern === 'chvote-dup-test').length, 1);
+    });
+
     console.log(`\n${passed} pass`);
 })().catch(e => { console.error(e); process.exit(1); });

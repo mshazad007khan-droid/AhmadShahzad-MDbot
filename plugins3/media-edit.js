@@ -21,7 +21,13 @@ function run(args, timeout = 240000) {
 }
 
 // reply kiya hua media ya current message ka media -> { buffer, kind }
-async function getMedia(m, mek) {
+async function getMedia(conn, m, mek) {
+    // Panel Media Fix v1: quoted node adhoora ho to store/sent-registry se asal media
+    try {
+        const r = await require('../lib/quoted-media').downloadQuotedMedia(conn, mek, m, { kinds: ['image', 'video', 'audio', 'sticker'] });
+        if (r && r.buffer && r.buffer.length) return { buffer: r.buffer, kind: r.kind, media: r.node };
+        if (r) return null;
+    } catch (_) {}
     const tryMsg = async (msg) => {
         if (!msg) return null;
         let inner = msg;
@@ -132,7 +138,7 @@ const AUD = [
 function guard(ctx) { return ctx.reply; }
 async function work(conn, mek, m, ctx, kindWanted, fn) {
     const reply = ctx.reply;
-    const media = await getMedia(m, mek).catch(() => null);
+    const media = await getMedia(conn, m, mek).catch(() => null);
     if (!media || !kindWanted.includes(media.kind)) {
         return reply(`❌ Kisi *${kindWanted.map(k => ({ image: 'photo', video: 'video', audio: 'audio/voice', sticker: 'sticker' }[k] || k)).join(' / ')}* par reply karke command likho.`);
     }

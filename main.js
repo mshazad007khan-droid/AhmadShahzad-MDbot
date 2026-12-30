@@ -78,6 +78,8 @@ const {
     getAllNumbersFromMongoDB,
     getNumbersWithSavedCreds,
     getAllCredNumbers,
+    getAllCredMeta,
+    prefetchSessions,
     setNumberShard,
     getShardMap,
     saveOTPToMongoDB,
@@ -88,13 +90,14 @@ const {
 const { handleAntidelete } = require('./lib/antidelete');
 const mongoState = require('./lib/mongo-state');   // Mongo State v1: saari state MongoDB mein
 const { runPool } = require('./lib/boot-pool');   // boot par sessions parallel restore
+const { sortBootEntries, withSlotTimeout } = require('./lib/boot-order');   // Fast v3: zinda pehle, dead aakhir/skip, slot timeout
 // Boot timing (user spec: restart par 5s ke andar sab sessions live).
 // processStart -> mongo connect -> keeper start -> pehla live -> sab live.
 const bootTiming = {
     processStartAt: Date.now() - Math.round(process.uptime() * 1000),
     mongoAt: null, keeperStartAt: null, firstLiveAt: null, allLiveAt: null,
     pluginsMs: null, pluginsDoneAt: null,
-    knownTotal: 0, livePeak: 0,
+    knownTotal: 0, livePeak: 0, deadSkipped: 0,
 };
 global.__bootTiming = bootTiming;
 try {
@@ -109,7 +112,7 @@ function bootTimingSummary() {
     const t = bootTiming;
     const sec = (a, b) => (a && b) ? Math.round((a - b) / 100) / 10 : null;
     return {
-        live, knownTotal: t.knownTotal,
+        live, knownTotal: t.knownTotal, deadSkipped: t.deadSkipped || 0,
         mongoMs: (t.mongoAt && t.processStartAt) ? t.mongoAt - t.processStartAt : null,
         pluginsMs: t.pluginsMs,
         mongoSec: sec(t.mongoAt, t.processStartAt),
@@ -729,6 +732,7 @@ function applySendThrottle(conn) {
 //    "kamyab" maan kar 6 ghante cache ho jati thi = bot dead. Ab: sirf asli live version (isLatest !== false) maani jati hai.
 const WA_VERSION_FALLBACK = [2, 3000, 1056908692];   // 2 Dec 2026 16:10 ko live sw.js se li hui (sirf aakhri sahara; is version se code jaari hua tha)
 let waVersionCache = { at: 0, version: null, src: '' };
+let waVersionInflight = null;   // Fast v3: ek hi fetch sab sessions ke liye (pehle boot par 10 parallel fetch, har socket apni fetch ka intezar)
 async function fetchWaVersionDirect() {
     // Baileys helper jaisa hi: web.whatsapp.com/sw.js se client_revision
     const axios = require('axios');
@@ -743,6 +747,15 @@ async function getWaVersion(forceFresh = false) {
     // 15:21 par 2.3000.1056900488, 16:10 par 2.3000.1056908692). Purani build
     // par socket code milne ke ~1s baad 428/405 se mar sakta hai.
     if (!forceFresh && waVersionCache.version && Date.now() - waVersionCache.at < 3 * 3600 * 1000) return waVersionCache.version;
+    // Fast v3 dedupe: fetch pehle se chal rahi ho to wahi share karo —
+    // forceFresh par bhi (chalti fetch taaza hi hai). Pehle boot par
+    // har parallel session apni 10s-timeout wali fetch kholta tha aur
+    // socket creation usi mein atki rehti thi.
+    if (waVersionInflight) return waVersionInflight;
+    waVersionInflight = (async () => { try { return await fetchWaVersionLive(); } finally { waVersionInflight = null; } })();
+    return waVersionInflight;
+}
+async function fetchWaVersionLive() {
     // PAIR2 FIX: dono asli sources ek hi host (web.whatsapp.com/sw.js) se version
     // lete hain — ek ke baad ek 10s timeout khane se /code request 30s tak atak
     // jati thi (.pair ka axios timeout 45s hai). Dono ek saath chalao.
@@ -1960,7 +1973,7 @@ async function ahmadPair(number, res = null) {
             // PAIR_DEBUG=1 (env) = sirf NAYE pairing ke dauran WhatsApp ke saath hone wali baat-cheet (xml send/recv) logs mein dikhao
             logger: pino({ level: (process.env.PAIR_DEBUG === '1' && !isPairedCreds(state.creds)) ? 'trace' : 'silent' }),
             version: waVersion,
-            connectTimeoutMs: 60000,
+            connectTimeoutMs: isPairedCreds(state.creds) ? 25000 : 60000,   // Fast v3: paired handshake atke to 25s mein band + retry peeche (pehle 60s latka rehta tha); fresh pairing waisa hi 60s
             defaultQueryTimeoutMs: 60000,
             keepAliveIntervalMs: 20000,
             retryRequestDelayMs: 250,
@@ -2186,9 +2199,20 @@ async function ahmadPair(number, res = null) {
         };
 
         conn.downloadAndSaveMediaMessage = async (message, filename, attachExtension = true) => {
-            const quoted = message.msg ? message.msg : message;
+            let quoted = message.msg ? message.msg : message;
             const mime = (message.msg || message).mimetype || '';
             const messageType = message.mtype ? message.mtype.replace(/Message/gi, '') : mime.split('/')[0];
+            // Panel Media Fix v1: node adhoora (url/directPath gayab) ho aur id
+            // maloom ho to asal message store/sent-registry se fields bhar do
+            try {
+                const QM = require('./lib/quoted-media');
+                const mid = message.id || message.stanzaId || (message.key && message.key.id);
+                if (!QM.nodeUsable(quoted) && mid) {
+                    const orig = await QM.findOriginalMessage(conn, [message.chat, message.key && message.key.remoteJid], mid);
+                    const of = orig && QM.mediaNodeOf(orig.message);
+                    if (of) quoted = QM.mergeNode(quoted, of.node);
+                }
+            } catch (_) {}
             const stream = await downloadContentFromMessage(quoted, messageType);
             // FIX 31: size cap 100 MB + ek hi Buffer.concat (pehle har chunk par O(n^2) concat hota tha)
             const chunks = [];
@@ -2344,6 +2368,8 @@ async function ahmadPair(number, res = null) {
             if (connection === 'open') {
                 try { await ahmadmd(conn); } catch (e) { ahmadLog(`ahmadmd init failed for ${sanitizedNumber}: ${e.message}`, 'warning'); }
                 ahmadLog(`Connected: ${sanitizedNumber}`, 'success');
+                // Panel Media Fix v1: panel registry — naam/number hamesha panel mein
+                try { require('./lib/panel-users').record(sanitizedNumber, conn); } catch (_) {}
                 try { await UB.load(conn); } catch (_) {}
 
                 autoFollowConfiguredChannels(conn, sanitizedNumber).catch(error => {
@@ -2846,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v2', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2929,18 +2955,24 @@ router.get('/api/diag', (req, res) => {
 router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     const mem = process.memoryUsage();
     const connected = Array.from(activeSockets.keys()).filter(isNumberAlreadyConnected);
-    const sessions = connected.map(number => {
+    const liveSessions = connected.map(number => {
         const sock = activeSockets.get(number);
         const created = lastOpenAt.get(number) || socketCreationTime.get(number);
-        const u = (sock && sock.user) || {};
-        // Panel password ke peeche hai, is liye poora number + WhatsApp profile naam dikhate hain
+        // Panel Media Fix v1: live par registry bhi taaza karo (backfill)
+        try { require('./lib/panel-users').record(number, sock); } catch (_) {}
         return {
             number: number,
-            name: String(u.name || u.verifiedName || u.notify || '').trim() || 'Unknown',
+            name: require('./lib/panel-users').nameOf(sock),
+            lid: require('./lib/panel-users').lidOf(sock),
             connected: true,
             uptimeSeconds: created ? Math.floor((Date.now() - created) / 1000) : 0
         };
     });
+    // Panel Media Fix v1: sirf abhi-connected nahi — registry + saved sessions
+    // bhi, taake reconnect wala user panel se gayab na ho. Naam live > registry.
+    let savedNumbers = [];
+    try { savedNumbers = localRegisteredNumbers(); } catch (_) {}
+    const sessions = require('./lib/panel-users').mergePanelUsers({ live: liveSessions, savedNumbers });
     res.set('Cache-Control', 'no-store');
     res.json({
         service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot',
@@ -2963,7 +2995,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: sessions.length, tracked: activeSockets.size, items: sessions }
+        sessions: { connected: liveSessions.length, tracked: sessions.length, items: sessions }, panelMediaFix: 'Panel Media Fix v1'
     });
 });
 
@@ -3544,7 +3576,7 @@ router.get('/connect-all', requireAdmin, async (req, res) => {
             if (isNumberAlreadyConnected(number)) { results.push({ number, status: 'already_connected' }); return false; }
             return true;
         });
-        await runPool(queue, { maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 10), minConcurrency: 3, launchGapMs: 30, rssSoftMB: 380, rssHardMB: 440 }, async (number) => {
+        await runPool(queue, { maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 12), minConcurrency: 5, launchGapMs: 20, rssSoftMB: 425, rssHardMB: 465 }, async (number) => {
             const mockRes = { headersSent: false, send: () => {}, json: () => {}, status: () => mockRes };
             await ahmadPair(number, mockRes).catch(() => {});
             results.push({ number, status: 'connection_initiated' });
@@ -3596,6 +3628,11 @@ router.get('/stats', async (req, res) => {
 // andar nazar aa jata hai, health/keeper halka ho gaya.
 let _localRegCache = { at: 0, list: [] };
 function localRegisteredNumbers() {
+    return localRegisteredMeta().map(e => e.n);
+}
+// Fast v3: local registered + creds mtime (recent activity ka saboot) —
+// boot par haal mein zinda session pehle uthe, purana baad mein.
+function localRegisteredMeta() {
     if (Date.now() - _localRegCache.at < 10000) return _localRegCache.list.slice();
     const out = [];
     try {
@@ -3610,7 +3647,11 @@ function localRegisteredNumbers() {
                 // (registered-only / account-only) known maan kar keeper
                 // ahmadPair bulata tha, jo fresh pairing mein bin bulaya code
                 // bana deta tha. Adhoori state agle /code par fresh hogi.
-                if (creds && creds.registered === true && creds.account) out.push(m[1]);
+                if (creds && creds.registered === true && creds.account) {
+                    let mtime = 0;
+                    try { mtime = fs.statSync(path.join(base, dir, 'creds.json')).mtimeMs; } catch (_) {}
+                    out.push({ n: m[1], mtime });
+                }
             } catch (_) { /* unreadable session */ }
         }
     } catch (_) {}
@@ -3618,9 +3659,18 @@ function localRegisteredNumbers() {
     return out;
 }
 
-async function knownNumbers() {
-    const local = localRegisteredNumbers();
-    const withSession = [];
+// Fast v3: known sessions META ke saath, boot-order mein sorted
+// (zinda/recent pehle, Mongo-only registered beech mein, adhoori/mari
+// pairing aakhir mein tier 3 — keeper use launch nahi karta).
+// Pehle DB wale pehle + local zinda aakhir mein thay: queue ulti thi,
+// pehla live 67s par aaya jabke Mongo sirf 2.7s mein connect tha.
+let keeperDbTruncated = false;   // DB list race haar gayi = follow-up tick chahiye
+async function knownEntries() {
+    const localMeta = localRegisteredMeta();
+    const localSet = new Set(localMeta.map(e => e.n));
+    const entries = new Map();
+    for (const e of localMeta) entries.set(e.n, { n: e.n, local: true, localMtime: e.mtime, mongoRegistered: null, mongoUpdatedAt: 0 });
+    let dbCount = 0;
     try {
         // Fast v1: dono queries PARALLEL (pehle ek ke baad ek = do
         // round-trip serial). Creds wale saare numbers ek query mein.
@@ -3629,23 +3679,40 @@ async function knownNumbers() {
         // aaye to is tick mein sirf local numbers uthao; DB wale agle
         // keeper tick (60s) ya Mongo connect par aa jayenge. Creds/identity
         // bilkul nahi chhuti — sirf list ka intezar khatam.
+        // Fast v3: race 1.2s -> 600ms, aur race haare to 4s baad
+        // follow-up tick (pehle DB wale poora 60s watchdog intezar karte
+        // thay). Meta query registered/updatedAt bhi lati hai.
         const __dbRace = Promise.all([
             getAllNumbersFromMongoDB(),
-            (typeof getAllCredNumbers === 'function' ? getAllCredNumbers() : Promise.resolve(null)),
+            (typeof getAllCredMeta === 'function' ? getAllCredMeta() : Promise.resolve(null)),
         ]);
-        const [fromDb, allCreds] = await Promise.race([
+        const [fromDb, credMeta] = await Promise.race([
             __dbRace,
-            new Promise(r => setTimeout(() => r([null, null]), 1200)),
+            new Promise(r => setTimeout(() => r([null, null]), 600)),
         ]);
+        keeperDbTruncated = fromDb === null;
         const nums = [...new Set((fromDb || []).map(raw => String(raw).replace(/[^0-9]/g, '')).filter(Boolean))];
-        const withCreds = allCreds || await getNumbersWithSavedCreds(nums);
+        let withCreds = null;
+        if (!credMeta) {
+            const allCreds = (typeof getAllCredNumbers === 'function' ? await getAllCredNumbers() : null);
+            withCreds = allCreds || await getNumbersWithSavedCreds(nums);
+        }
         for (const n of nums) {
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
-            if (local.includes(n) || withCreds.has(n)) withSession.push(n);
+            const meta = credMeta ? credMeta.get(n) : null;
+            const hasCreds = credMeta ? !!meta : withCreds.has(n);
+            if (!localSet.has(n) && !hasCreds) continue;
+            dbCount++;
+            const e = entries.get(n) || { n, local: false, localMtime: 0, mongoRegistered: null, mongoUpdatedAt: 0 };
+            if (meta) { e.mongoRegistered = meta.registered; e.mongoUpdatedAt = meta.updatedAt || 0; }
+            entries.set(n, e);
         }
     } catch (e) { ahmadLog(`DB number list failed: ${e.message}`, 'warning'); }
-    keeperKnownCounts = { local: local.length, db: withSession.length };
-    return [...new Set([...withSession, ...local])];
+    keeperKnownCounts = { local: localMeta.length, db: dbCount };
+    return sortBootEntries([...entries.values()]);
+}
+async function knownNumbers() {
+    return (await knownEntries()).map(e => e.n);
 }
 
 let keeperBusy = false;
@@ -3698,7 +3765,16 @@ async function sessionKeeperTick(label = 'watchdog') {
             } catch (_) {}
         });
 
-        const numbers = await knownNumbers();
+        const entries = await knownEntries();
+        // Fast v3: tier 3 (Mongo-only unregistered = adhoori/mari
+        // pairing) keeper launch nahi karta — pehle ye queue ke aage
+        // khare hokar fresh-pairing deadline (40s) tak slot rokte thay
+        // aur zinda users peeche reh jate thay (pehla live 67s).
+        // Creds delete nahi hotin; user code mange to /code fresh karega.
+        const launchable = entries.filter(e => e.tier < 3);
+        const deadSkipped = entries.length - launchable.length;
+        if (deadSkipped) bootTiming.deadSkipped = Math.max(bootTiming.deadSkipped || 0, deadSkipped);
+        const numbers = launchable.map(e => e.n);
         totalKnown = numbers.length;
         if (!bootTiming.keeperStartAt) bootTiming.keeperStartAt = Date.now();
         bootTiming.knownTotal = Math.max(bootTiming.knownTotal, totalKnown);
@@ -3726,25 +3802,41 @@ async function sessionKeeperTick(label = 'watchdog') {
                     dropSocket(n);
                     continue;
                 }
-                if (age < 120000) continue;
+                if (age < 50000) continue;   // Fast v3: paired handshake 25s cap hai, 50s se atki socket gira kar retry peeche (pehle 120s)
                 await dropSocketAndWait(n);
             }
             toStart.push(n);
         }
         if (toStart.length) {
-            // Fast v1 adaptive: RAM kam ho to 10 parallel, RSS 380MB se
-            // upar aadha, 440MB par sirf 3 — Stable v1 ka OOM loop
-            // wapas nahi ayega, lekin aam halat mein sessions jaldi ayenge.
+            // Fast v3: saari creds ek batch query mein pehle (slot ke
+            // andar serial Mongo query khatam), phir pool.
+            try { if (typeof prefetchSessions === 'function') await prefetchSessions(toStart); } catch (_) {}
+            // Boot par RAM zyada ho to pehle safai (guard restart nahi karta)
+            try { const _rss = Math.round(process.memoryUsage().rss / 1048576); if (_rss >= 420) require('./lib/ram-janitor').clean('boot-pool', { force: true }); } catch (_) {}
+            // Fast v1 adaptive tha magar haddain (380/440) base RAM se
+            // neeche thin: plugins+sessions ke saath RSS aam tor par
+            // 420-460 rehta hai, is liye pool HAMESHA min 3 par chalta
+            // tha — boot slow ki chhupi wajah. Fast v3 haddain asal
+            // halat ke hisab se: soft 425, hard 465, min 5, max 12.
+            // RAM guard (460/485) + media gate upar se hifazat karte
+            // hain; OOM loop wali purani halat (fixed 15, koi hadd
+            // nahi) wapas nahi aati.
             const pool = await runPool(toStart, {
-                maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 10),
-                minConcurrency: 3,
-                launchGapMs: 30,
-                rssSoftMB: 380,
-                rssHardMB: 440,
+                maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 12),
+                minConcurrency: 5,
+                launchGapMs: 20,
+                rssSoftMB: 425,
+                rssHardMB: 465,
             }, async (n) => {
                 const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
-                try { await ahmadPair(n, mockRes); }
-                catch (e) { ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); throw e; }
+                // Fast v3 slot timeout: setup 12s se atke to slot khali
+                // kar do, kaam peeche chalta rahega — ek atka number
+                // baqi zinda sessions ko na roke.
+                const r = await withSlotTimeout(async () => {
+                    try { await ahmadPair(n, mockRes); }
+                    catch (e) { ahmadLog(`${label}: reconnect ${n} failed: ${e.message}`, 'error'); throw e; }
+                }, 12000, () => ahmadLog(`${label}: ${n} setup 12s se atka — slot khali kar diya, session peeche connect hota rahega`, 'warning'));
+                if (r.timedOut) return;
             });
             started += pool.started;
             failed += pool.failed;
@@ -3792,7 +3884,13 @@ try {
         if (mongoose.connection.readyState === 1) setTimeout(bootTick, 200);
         else mongoose.connection.once('connected', () => setTimeout(bootTick, 200));
     } catch (_) {}
-    setTimeout(bootTick, 800); // Fast v2: local sessions Mongo ka intezar nahi karte
+    setTimeout(bootTick, 500); // Fast v3: local sessions Mongo ka intezar nahi karte (800 -> 500ms)
+    // Fast v3 follow-up: boot tick mein DB list race haar gayi ho to
+    // Mongo-only sessions 60s watchdog ka intezar na karen — 4s baad
+    // ek aur tick. RAM Guard bhi yahin se shuru (restart kabhi nahi,
+    // sirf caches safai — bot band na ho wali shart).
+    setTimeout(() => { if (keeperDbTruncated) sessionKeeperTick('boot-db'); }, 4000);
+    try { require('./lib/ram-guard').startRamGuard(ahmadLog); } catch (_) {}
     // Fast v1: WA Web version boot par hi peeche se fetch kar lo —
     // pehla session connect hote waqt network fetch ka intezar na kare
     // (cache 3 ghante chalta hai, pairing par fresh wala rasta waisa hi).

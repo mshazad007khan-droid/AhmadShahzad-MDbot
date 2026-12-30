@@ -29,10 +29,10 @@ test('main.js adaptive boot (Fast v1) RAM guard ke andar, health mein Stable v1 
     const m = read('main.js');
     // Fast v1: fixed 5 ki jagah adaptive max 10, lekin RAM hard hadd
     // 440MB par pool khud min par aa jata hai — OOM loop wapas nahi.
-    assert.ok(m.includes("BOOT_CONCURRENCY || 10"));
+    assert.ok(m.includes("BOOT_CONCURRENCY || 12"));
     assert.ok(!m.includes("BOOT_CONCURRENCY || 15"));
-    assert.ok(m.includes('rssHardMB: 440'));
-    assert.ok(m.includes('minConcurrency: 3'));
+    assert.ok(m.includes('rssHardMB: 465'));
+    assert.ok(m.includes('minConcurrency: 5'));
     assert.ok(m.includes("stable: 'Stable v1'"));
     assert.ok(m.includes('rssMB'));
 });
@@ -41,10 +41,11 @@ test('Dockerfile heap cap 320MB', () => {
     assert.ok(read('Dockerfile').includes('--max-old-space-size=320'));
 });
 
-test('selfheal mem guard 470MB, 3 lagatar checks, 60s interval', () => {
+test('selfheal mem guard Fast v3: 490MB, 5 lagatar checks, boot grace, 60s interval', () => {
     const s = read('lib/selfheal.js');
-    assert.ok(s.includes('MAX_RSS_MB || 470'));
-    assert.ok(s.includes('memOver >= 3'));
+    assert.ok(s.includes('MAX_RSS_MB || 490'));
+    assert.ok(s.includes('memOver >= 5'));
+    assert.ok(s.includes('__bootGrace'));
     assert.ok(s.includes('}, 60 * 1000);'));
 });
 

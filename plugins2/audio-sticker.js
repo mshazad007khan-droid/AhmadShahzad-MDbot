@@ -33,7 +33,20 @@ const asAudioSecs = (secs) => Math.min(secs, MAX_AS_AUDIO);
 // .asnote ki lambai: EK hi note, kabhi 60s se zyada nahi (hisse nahi bante)
 const noteLen = (want, dur) => Math.min(want || dur || MAX_NOTE, dur || MAX_NOTE, MAX_NOTE);
 
-async function getVideo(m, mek) {
+async function getVideo(conn, m, mek) {
+    // Panel Media Fix v1: bot ke bheje video par reply — quoted node adhoora
+    // (url/directPath gayab) ho to store/sent-registry se asal media uthao.
+    try {
+        const r = await require('../lib/quoted-media').downloadQuotedMedia(conn, mek, m, { kinds: ['video', 'document'], maxBytes: MAX_IN });
+        if (r && r.buffer && r.buffer.length) {
+            if (r.kind === 'document' && !/video|gif/i.test((r.node && r.node.mimetype) || '')) return null;
+            return r.buffer;
+        }
+        if (r) return null;
+    } catch (e) {
+        if (/too large/i.test(e.message || '')) throw new Error('Video bohat badi hai (100MB se chhoti do)');
+        // helper fail -> purana rasta neeche
+    }
     const tryMsg = async (msg) => {
         if (!msg) return null;
         let inner = msg;
@@ -183,7 +196,7 @@ cmd({
     const wantSecs = parseFloat(a.find(x => /^\d+(\.\d+)?$/.test(x))) || 0;   // number diya to utna (hadd tak), warna hadd tak poora
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asx_'));
     try {
-        const buf = await getVideo(m, mek);
+        const buf = await getVideo(conn, m, mek);
         if (!buf) return ctx.reply('🎭 *AUDIO STICKER*\n\nKisi *video par reply* karke likho:\n• *.as*  → ek sound sticker (max 30 second)\n• *.as 6*  → pehle 6 second\n• *.asnote* → gol video-note (max 60 second)\n• *.as sticker* / *.as voice*');
         const input = path.join(dir, 'in.mp4');
         fs.writeFileSync(input, buf);

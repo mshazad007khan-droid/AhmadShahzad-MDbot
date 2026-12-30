@@ -1,4 +1,11 @@
-// plugins/chpoll.js (v14 — .chvote; v14: poll fetch count=5 parallel sessions + window anchors, follow-retry par user ko note; v13: jawab hamesha aayega —
+// plugins/chpoll.js (Chvote v10 — link se poll na mile to short Urdu
+// hint: poll wali post forward karo, reply mein .chvote <option>;
+// forwarded poll se options + newsletterJid/serverMessageId seedha,
+// sab live users vote, asal tally report. Link wala rasta waisa hi.
+// NOTE duplicate: ye file plugins/ aur plugins2/ dono mein hai aur
+// ahmadcore registry mein baad wali (plugins2) jeet-ti hai — dono
+// copies hamesha ek jaisi rakho, warna fix shadow ho jayegi.
+// v14: poll fetch count=5 parallel sessions + window anchors, follow-retry par user ko note; v13: jawab hamesha aayega —
 // immediate progress reply, har stage bounded, watchdog stage ke
 // saath short Urdu error; pehle prepare() ke baad pehla reply tha aur
 // resolve/fetch ladder minutes khamosh reh sakta tha, sirf react
@@ -25,26 +32,56 @@ const HELP =
 .chvote https://whatsapp.com/channel/0029VbCx2Sb5q08a3fe3KZ42/1673 Yes
 
 💡 Option number (1-5), letter (A-E) ya poora naam likho
+📩 Link se poll na mile to poll wali post idhar *forward* karo, phir us par reply karke likho: .chvote 1
 👥 Sab connected users apni taraf se vote karte hain
 🙋 Sirf apna vote: .chvoteme <link> <option>
-🔁 Purana naam .chpoll bhi chalta hai`;
+🔁 Purana naam .chpoll bhi chalta hai
+_(Chvote v10)_`;
 
-async function prepare(conn, args, reply, onStage) {
+const isLinkArg = (a) => !!a && (/whatsapp\.com\/channel\//.test(a) || /@newsletter/.test(a));
+const optionList = (options) => options.map((o, i) => `${i + 1} (${String.fromCharCode(65 + i)}). ${o}`).join('\n');
+
+async function prepare(conn, args, reply, onStage, mek, m) {
     const stage = (x) => { try { if (onStage) onStage(x); } catch (_) {} };
+    // Chvote v10: reply forwarded poll par ho to pehchan message se
+    // seedhi — options exact, newsletterJid + serverMessageId
+    // contextInfo se. Link resolve/fetch ladder ki zaroorat nahi.
+    const quoted = voter.extractQuotedPoll(mek, m);
+    if (quoted) {
+        if (!quoted.channelJid || !quoted.serverId) {
+            await reply('❌ *Ye poll channel wali nahi lagi* (channel ki pehchan nahi mili).\n📩 Asal channel se poll wali post *forward* karke us par reply mein *.chvote 1* likho.\n_(Chvote v10)_');
+            return null;
+        }
+        const qChoice = (isLinkArg(args[0]) ? args.slice(1) : args).join(' ').replace(/^["']|["']$/g, '').trim();
+        if (!qChoice) {
+            await reply(`🗳️ *Poll mil gayi!* Option likho — is post par reply karke:\n.chvote 1\n\n📋 *Options:*\n${optionList(quoted.options)}\n_(Chvote v10)_`);
+            return null;
+        }
+        stage('forwarded poll mil gayi, option check kar raha hoon');
+        const qParsed = voter.parseOption(qChoice, quoted.options);
+        if (!qParsed.ok) {
+            await reply(`❌ *Option galat hai.* Number (1-5), letter (A-E) ya poora naam likho.\n\n📋 *Options:*\n${optionList(quoted.options)}\n_(Chvote v10)_`);
+            return null;
+        }
+        await reply('✅ *Forwarded poll mil gayi* — vote bhej raha hoon… _(Chvote v10)_').catch(() => {});
+        return {
+            resolved: { channelJid: quoted.channelJid, serverId: quoted.serverId, source: 'forwarded-poll' },
+            option: qParsed.option, options: quoted.options, tallyBefore: null
+        };
+    }
     const link = args[0];
     const choice = args.slice(1).join(' ').replace(/^["']|["']$/g, '').trim();
-    if (!link || !choice) { await reply(HELP); return null; }
-    if (!/whatsapp\.com\/channel\//.test(link) && !/@newsletter/.test(link)) { await reply('❌ *Link galat hai.* Poll wali post ka link do (…/1673) ya channel JID.'); return null; }
+    if (!link) { await reply(HELP); return null; }
+    // Sirf option likha, reply poll par nahi — forward wala rasta batao.
+    if (!isLinkArg(link)) { await reply(voter.FORWARD_HINT); return null; }
+    if (!choice) { await reply(HELP); return null; }
 
     stage('channel dhoondh raha hoon');
     const resolved = await voter.resolveChannelLink(conn, link);
     if (!resolved.ok) {
-        if (resolved.reason === 'resolve-timeout') {
-            await reply('⏳ *Channel dhoondhne mein time lag gaya* (server jawab nahi de raha). Dobara try karo, ya JID se: .chvote 120363...@newsletter/1673 2');
-        } else {
-            const tried = (resolved.sources && resolved.sources.length) ? resolved.sources.join(', ') : 'cache, panel, page, mex';
-            await reply('❌ *Channel nahi mila.*\n🔍 Try kiya: ' + tried + '\n💡 Channel ko panel mein add karo, ya JID se try karo: .chvote 120363...@newsletter/1673 2');
-        }
+        // Chvote v10: link se channel/poll na mile to lambi wajah ki
+        // bajaye short Urdu mein forward wala rasta.
+        await reply(voter.FORWARD_HINT);
         return null;
     }
     stage('channel mil gaya, poll dhoondh raha hoon');
@@ -58,20 +95,20 @@ async function prepare(conn, args, reply, onStage) {
         if (info.followed) await reply('ℹ️ Poll parhne ke liye channel follow karna para — ab poll mil gaya hai.').catch(() => {});
         resolved.serverId = info.serverId;
     }
-    if (!resolved.serverId) { await reply('❌ *Poll nahi mili.* Poll wali post ka poora link do (…/1673).'); return null; }
+    if (!resolved.serverId) { await reply(voter.FORWARD_HINT); return null; }
     stage('option check kar raha hoon');
     const options = info && info.options;
     const parsed = voter.parseOption(choice, options);
     if (!parsed.ok) {
         if (parsed.reason === 'options-unknown') {
-            await reply('❌ *Poll nahi mili* (options fetch nahi hue) — blind vote nahi bhejta, warna sab reject hote hain. Poll wali post ka sahi link do ya dobara try karo.');
+            await reply(voter.FORWARD_HINT);
         } else if (options && options.length) {
-            const list = options.map((o, i) => `${i + 1} (${String.fromCharCode(65 + i)}). ${o}`).join('\n');
+            const list = optionList(options);
             await reply(parsed.reason === 'ambiguous'
                 ? `❌ *Option samajh nahi aaya* — ye naam ek se zyada options se milta hai. Number, letter ya poora naam likho.\n\n📋 *Options:*\n${list}`
                 : `❌ *Option galat hai.* Number (1-5), letter (A-E) ya poora naam likho.\n\n📋 *Options:*\n${list}`);
         } else {
-            await reply('❌ *Poll nahi mili* (options fetch nahi hue).');
+            await reply(voter.FORWARD_HINT);
         }
         return null;
     }
@@ -112,9 +149,11 @@ cmd({
         if (!(ctx.isOwner || ctx.isMe || isSessionUser(ctx))) return reply('*YEH COMMAND SIRF PAIRED BOT USER / OWNER KE LIYE HAI 😎*');
         const stats = voter.getAccountStats();
         if (!stats.total) return reply('❌ Koi user connected nahi.');
-        if (!args[0] || !args[1]) return reply(HELP);
-        await reply('🗳️ *CHVOTE shuru* — channel dhoondh raha hoon, thora wait…').catch(() => {});
-        const p = await prepare(conn, args, reply, (x) => { stageNow = x; });
+        // Chvote v10: forwarded poll par reply ho to sirf option
+        // (.chvote 1) kaafi hai; bina reply ke link + option.
+        if (!args[0] && !voter.extractQuotedPoll(mek, m)) return reply(HELP);
+        await reply('🗳️ *CHVOTE shuru* _(Chvote v10)_ — thora wait…').catch(() => {});
+        const p = await prepare(conn, args, reply, (x) => { stageNow = x; }, mek, m);
         if (!p) return;
         stageNow = 'vote bhej raha hoon';
         const { resolved, option } = p;
@@ -122,7 +161,10 @@ cmd({
         await reply(`🗳️ *VOTING*\n👥 Users: *${stats.total}*\n✅ Option: *${option}*\n🎯 Poll: #${resolved.serverId}\n_(har user ke beech chhota gap hai — thora wait)_`);
         let lastPct = 0;
         const r = await voter.voteAllSessions(resolved.channelJid, resolved.serverId, option, {
-            tallyBefore: p.tallyBefore,
+            // tallyBefore sirf tab do jab asal number mila ho;
+            // forwarded-poll par voteAllSessions khud pehle/baad
+            // asal tally fetch karke report karta hai.
+            ...(p.tallyBefore != null ? { tallyBefore: p.tallyBefore } : {}),
             onProgress: (done, total, ok, bad) => {
                 const pct = Math.floor(done / total * 100);
                 if (total > 8 && pct >= lastPct + 25 && pct < 100) {
@@ -137,7 +179,8 @@ cmd({
 👥 Users   : ${r.total}
 ✅ Vote hue : *${r.success}*
 ❌ Fail     : ${r.failed}${r.uncertain ? `\n❔ Ack nahi mila: ${r.uncertain} (vote gaya ho sakta hai — tally dekho)` : ''}
-🎯 Option   : *${option}* (poll #${resolved.serverId})${r.tallyAfter != null && r.tallyBefore != null ? `\n📊 Votes    : ${r.tallyBefore} → *${r.tallyAfter}*` : ''}${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}`);
+🎯 Option   : *${option}* (poll #${resolved.serverId})${r.tallyAfter != null ? `\n📊 Votes    : ${r.tallyBefore != null ? r.tallyBefore : '?'} → *${r.tallyAfter}* (asal tally)` : ''}${errs ? `\n\n⚠️ Wajah:\n${errs}` : ''}
+_(Chvote v10)_`);
     } catch (err) { return reply(shortErr(err, stageNow)); }
     finally { stopWatchdog(); }
 });
@@ -155,9 +198,9 @@ cmd({
     let stageNow = 'shuru';
     const stopWatchdog = startWatchdog(reply, () => stageNow, 45000);
     try {
-        if (!args[0] || !args[1]) return reply(HELP);
-        await reply('🗳️ *CHVOTEME shuru* — channel dhoondh raha hoon, thora wait…').catch(() => {});
-        const p = await prepare(conn, args, reply, (x) => { stageNow = x; });
+        if (!args[0] && !voter.extractQuotedPoll(mek, m)) return reply(HELP);
+        await reply('🗳️ *CHVOTEME shuru* _(Chvote v10)_ — thora wait…').catch(() => {});
+        const p = await prepare(conn, args, reply, (x) => { stageNow = x; }, mek, m);
         if (!p) return;
         stageNow = 'vote bhej raha hoon';
         const r = await voter.voteOneAccount(conn, p.resolved.channelJid, p.resolved.serverId, p.option);

@@ -4,7 +4,7 @@ const axios = require('axios');
 
 // Pairing code apne hi server (/code route) se aata hai. Purani Heroku API band thi.
 // Alag server use karna ho to env me PAIR_API set karo, e.g. https://mybot.up.railway.app
-async function fetchPairCode(number) {
+async function fetchPairCodeOnce(number) {
     const base = (process.env.PAIR_API || `http://127.0.0.1:${process.env.PORT || 8000}`).replace(/\/+$/, '');
     try {
         return await axios.get(`${base}/code`, { params: { number }, timeout: 45000 });
@@ -12,8 +12,37 @@ async function fetchPairCode(number) {
         const msg = e.response && e.response.data && (e.response.data.message || e.response.data.error);
         const err = new Error(msg || e.message);
         err.userMessage = msg || null;
+        err.status = e.response && e.response.status;
+        err.retryAfterSec = e.response && e.response.data && e.response.data.retryAfterSec;
         throw err;
     }
+}
+// Panel Media Fix v1: .pair par kabhi code ki jagah error aa jata tha
+// (connection_in_progress / cooldown / ek pal ki fail). Ab andar hi dobara
+// koshish — user ko ek hi baar sahi code mile, error nahi. Pairing ka
+// tareeqa/identity bilkul nahi chera, sirf /code dobara manga jata hai.
+async function fetchPairCode(number) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+            const r = await fetchPairCodeOnce(number);
+            if (r.data && r.data.code) return r;
+            if (r.data && r.data.status === 'connection_in_progress' && attempt < 3) {
+                await new Promise(res => setTimeout(res, 6000));
+                continue;
+            }
+            return r;
+        } catch (e) {
+            lastErr = e;
+            const waitSec = Number(e.retryAfterSec) ||
+                (String(e.userMessage || '').match(/(\d+)\s*second/) || [])[1];
+            const transient = !e.status || e.status >= 500 || e.status === 429;
+            if (!transient || attempt >= 3) throw e;
+            const waitMs = Math.min(25000, Math.max(4000, (Number(waitSec) || 5) * 1000 + 1000));
+            await new Promise(res => setTimeout(res, waitMs));
+        }
+    }
+    throw lastErr || new Error('Pairing code nahi mila');
 }
 
 cmd({

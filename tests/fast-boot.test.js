@@ -84,14 +84,14 @@ test('settings-store cache: save ke baad nayi value, mutate se cache ganda nahi'
     }
 });
 
-test('main.js: chunked plugin load + dispatch intezar + Fast v2 marker + adaptive keeper', () => {
+test('main.js: chunked plugin load + dispatch intezar + Fast v3 marker + adaptive keeper', () => {
     const m = read('main.js');
     assert.ok(m.includes('__pluginsReady'), 'plugins ready promise');
     assert.ok(m.includes('setImmediate'), 'batch load event loop ko saans de');
-    assert.ok(m.includes("fast: 'Fast v2'"), 'health marker');
-    assert.ok(m.includes('maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 10)'), 'adaptive max 10');
-    assert.ok(m.includes('rssHardMB: 440'), 'RAM hard hadd guard se pehle');
-    assert.ok(m.includes('getAllCredNumbers'), 'keeper queries parallel');
+    assert.ok(m.includes("fast: 'Fast v3'"), 'health marker');
+    assert.ok(m.includes('maxConcurrency: Number(process.env.BOOT_CONCURRENCY || 12)'), 'adaptive max 12');
+    assert.ok(m.includes('rssHardMB: 465'), 'RAM hard hadd guard se pehle');
+    assert.ok(m.includes('getAllCredMeta'), 'keeper queries parallel + meta');
     assert.ok(m.includes('pluginsMs'), 'boot timeline pluginsMs');
     assert.ok(!m.includes('launchGapMs: 500'), 'purana 500ms gap gaya');
 });
@@ -104,7 +104,7 @@ test('database.js: family 4 + chhota timeout + retry gap 2s', () => {
     assert.ok(d.includes('getAllCredNumbers'));
 });
 
-test('dltestowner mein Fast v2 boot line dono copies mein', () => {
-    assert.ok(read('plugins/dltest.js').includes('Fast v2'));
-    assert.ok(read('plugins2/dltest.js').includes('Fast v2'));
+test('dltestowner mein Fast v3 boot line dono copies mein', () => {
+    assert.ok(read('plugins/dltest.js').includes('Fast v3'));
+    assert.ok(read('plugins2/dltest.js').includes('Fast v3'));
 });

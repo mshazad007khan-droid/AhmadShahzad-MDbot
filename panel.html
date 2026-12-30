@@ -170,7 +170,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
         <div class="owner"><div><div><b>𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃</b></div><div class="mut sm">Owner: <span id="ownerNo">923264931117</span></div></div><span class="sp"></span>
         <button class="btn s sq" data-copy="923264931117" title="Copy owner number">📋</button>
         <a class="btn s" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/923264931117" target="_blank" rel="noopener">💬 WhatsApp</a></div></div>
-      <div class="glass card"><h2>📱 Live Sessions <span class="chip g" id="sessCount">0</span></h2><div class="sub">Abhi connected numbers (masked).</div><div id="sessList"><div class="sk"></div><div class="sk"></div></div></div>
+      <div class="glass card"><h2>📱 Users <span class="chip g" id="sessCount">0</span></h2><div class="sub">Har connected user: naam, number, kab connect kiya. 💬 Message = us ki chat, 📣 Notify = sirf usay notification.</div><div id="sessList"><div class="sk"></div><div class="sk"></div></div></div>
       <div class="glass card hide" id="sysCard"><h2>🖥️ System</h2><div id="sysInfo" class="chips"></div></div>
     </section>
 
@@ -210,7 +210,9 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     <!-- NOTIFY -->
     <section class="page" id="p-nt">
       <div class="glass card"><h2>📣 Owner Notification</h2>
-        <div class="sub">Yahan jo likhenge wo <b>sab paired users ke apne inbox</b> (Message yourself) mein chala jayega. Jo user abhi offline hai use wapas connect hote hi mil jayega (7 din tak).</div>
+        <div class="sub">Neeche users chun lo — notification <b>sirf chune hue users</b> ke apne inbox (Message yourself) mein jayegi. Koi na chuna ho to sab ko jayegi. Offline user ko wapas connect hote hi mil jayegi (7 din tak).</div>
+        <div class="row wrap" style="margin:8px 0"><button class="btn s" id="ntAll">✅ Sab chun lo</button><button class="btn s" id="ntNone">⬜ Koi nahi (sab ko jayegi)</button><span class="mut sm" id="ntSelCount"></span></div>
+        <div id="ntUsers" style="max-height:260px;overflow:auto;display:grid;gap:6px;margin-bottom:10px"><div class="sk"></div></div>
         <textarea id="ntText" rows="6" maxlength="3000" placeholder="Misal: Aaj bot mein naye commands add hue hain. .menu likh kar dekhein 🔥" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;background:rgba(5,4,20,.55);border:1px solid var(--line);color:inherit;font:inherit;resize:vertical"></textarea>
         <div class="row wrap" style="margin-top:8px"><input id="ntNums" type="text" placeholder="(optional) sirf in numbers ko: 923001234567, 923009876543 — khali = sab users" autocomplete="off"></div>
         <div class="row wrap" style="margin-top:10px"><span class="mut sm" id="ntCount">0/3000</span><span class="sp"></span><button class="btn" id="ntSend">📤 Send Notification</button></div>
@@ -306,7 +308,15 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     if(box.getAttribute('data-n')!=String(cards.length)){box.setAttribute('data-n',cards.length);box.innerHTML=cards.map(function(c,i){return '<div class="glass stat"><div class="l">'+c[0]+' '+c[1]+'</div><div class="v" id="sv'+i+'">–</div><div class="h">'+c[3]+'</div></div>'}).join('')}
     cards.forEach(function(c,i){var el=$('sv'+i);if(!el)return;if(c[4]!=null)el.textContent=c[4];else if(c[2]!=null)countUp(el,Number(c[2]));else el.textContent='–'});
     var items=s.items||[];$('sessCount').textContent=items.length;
-    $('sessList').innerHTML=items.length?items.map(function(x){return '<div class="sess"><span class="dot"></span><b>+'+esc(x.number)+'</b><span style="opacity:.85">👤 '+esc(x.name||'')+'</span><span class="sp"></span><span class="chip g">'+(x.connected===false?'offline':'connected')+'</span><span class="chip">⏱ '+dur(x.uptimeSeconds)+'</span></div>'}).join(''):'<div class="empty">Abhi koi session connected nahi hai.</div>';
+    $('sessList').innerHTML=items.length?items.map(function(x){
+      var when=x.firstSeenAt?new Date(x.firstSeenAt).toLocaleDateString():'';
+      var last=x.connected?'abhi online':(x.lastConnectedAt?ago(x.lastConnectedAt):'');
+      return '<div class="sess" style="flex-wrap:wrap"><span class="dot'+(x.connected?'':' off')+'"></span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b><br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
+      +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'connected':'offline')+'</span>'
+      +'<a class="btn s" style="text-decoration:none" href="https://wa.me/'+esc(x.number)+'" target="_blank" rel="noopener">💬 Message</a>'
+      +'<button class="btn s" data-ntuser="'+esc(x.number)+'">📣 Notify</button></div>'}).join(''):'<div class="empty">Abhi koi user connected nahi hai.</div>';
+    renderNtUsers(items);
     var chips=[];if(sys.nodeVersion)chips.push('Node '+sys.nodeVersion);if(sys.platform)chips.push(sys.platform);if(sys.cpuCores)chips.push(sys.cpuCores+' CPU');
     if(sys.hostTotalMemoryMB)chips.push('Host RAM '+sys.hostFreeMemoryMB+' / '+sys.hostTotalMemoryMB+' MB free');if(mem.heapUsedMB!=null)chips.push('Heap '+mem.heapUsedMB+' MB');
     if(sys.loadAverage&&sys.loadAverage.length)chips.push('Load '+sys.loadAverage.map(function(x){return x.toFixed(2)}).join(' '));
@@ -414,7 +424,29 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   try{fetch('/api/build',{cache:'no-store'}).then(function(r){return r.json()}).then(function(b){$('build').textContent='build: '+b.build+(b.notify?' · notify ✓':'')}).catch(function(){$('build').textContent='build: purana (v17 nahi)'})}catch(e){}
 
   /* notifications */
-  var lastNt=null;
+  var lastNt=null, ntSelected={};
+  function ntSelList(){return Object.keys(ntSelected).filter(function(n){return ntSelected[n]})}
+  function renderNtUsers(items){
+    var box=$('ntUsers');if(!box)return;
+    items=items||(lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.items:[])||[];
+    box.innerHTML=items.length?items.map(function(x){
+      return '<label class="sess" style="cursor:pointer;flex-wrap:wrap"><input type="checkbox" data-ntsel="'+esc(x.number)+'" '+(ntSelected[x.number]?'checked':'')+' style="width:18px;height:18px;accent-color:#8a4dff">'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b> <span class="mut sm">+'+esc(x.number)+'</span></span><span class="sp"></span>'
+      +'<span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'connected':'offline')+'</span></label>'}).join('')
+      :'<div class="empty">Users load ho rahe hain…</div>';
+    var n=ntSelList().length;
+    $('ntSelCount').textContent=n?('Chune hue: '+n+' user — sirf in ko jayegi'):'Koi nahi chuna — sab users ko jayegi';
+  }
+  document.addEventListener('change',function(e){
+    var c=e.target.closest&&e.target.closest('[data-ntsel]');
+    if(c){ntSelected[c.getAttribute('data-ntsel')]=c.checked;renderNtUsers()}
+  });
+  $('ntAll').onclick=function(){var items=(lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.items:[])||[];items.forEach(function(x){ntSelected[x.number]=true});renderNtUsers()};
+  $('ntNone').onclick=function(){ntSelected={};renderNtUsers()};
+  document.addEventListener('click',function(e){
+    var b=e.target.closest&&e.target.closest('[data-ntuser]');
+    if(b){ntSelected={};ntSelected[b.getAttribute('data-ntuser')]=true;go('nt');renderNtUsers();$('ntText').focus();toast('Sirf is user ko notification jayegi','ok')}
+  });
   function renderNotify(d){lastNt=d;var it=d.items||[];$('ntN').textContent=it.length;var j=d.job||{};
     $('ntJob').innerHTML=j.running?'<div class="note"><span>⏳</span><span>Bhej raha hoon… <b>'+j.done+'/'+j.total+'</b></span></div>':'';
     $('ntList').innerHTML=it.length?it.map(function(x){var t=new Date(x.createdAt);
@@ -423,8 +455,8 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       +(x.pending?'<button class="btn s" data-ntre="'+esc(x.id)+'">🔁 Retry</button>':'')+'<button class="btn s" data-ntdel="'+esc(x.id)+'">🗑️</button></div>'}).join(''):'<div class="empty">Abhi koi notification nahi bheji.</div>'}
   function loadNotify(){return api('/api/panel/notify').then(renderNotify).catch(function(){})}
   $('ntText').addEventListener('input',function(){$('ntCount').textContent=$('ntText').value.length+'/3000'});
-  $('ntSend').onclick=function(){var t=$('ntText').value.trim(),n=$('ntNums').value.trim();if(!t){toast('Message likhein','er');return}
-    confirmDlg({title:'Notification bhejein?',text:n?'Sirf chune hue numbers ko jayegi.':'Ye message SAB paired users ke inbox mein jayega.',ok:'Haan, bhejo'}).then(function(r){if(!r)return;
+  $('ntSend').onclick=function(){var t=$('ntText').value.trim(),sel=ntSelList(),n=sel.length?sel.join(','):$('ntNums').value.trim();if(!t){toast('Message likhein','er');return}
+    confirmDlg({title:'Notification bhejein?',text:n?('Sirf chune hue '+n.split(',').length+' user(s) ko jayegi.'):'Ye message SAB paired users ke inbox mein jayega.',ok:'Haan, bhejo'}).then(function(r){if(!r)return;
       $('ntSend').disabled=true;
       post('/api/panel/notify',{text:t,numbers:n}).then(function(x){$('ntText').value='';$('ntCount').textContent='0/3000';toast('Queue ho gaya — '+x.connectedNow+' abhi connected, baaki connect hote hi','ok');kick();return loadNotify()})
       .catch(function(e){toast(e.message,'er')}).then(function(){$('ntSend').disabled=false})})};

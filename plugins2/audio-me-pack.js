@@ -20,7 +20,15 @@ const CAP = '🎧 𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃';
 const MAX_BYTES = 40 * 1024 * 1024;
 
 // reply kiya hua (ya khud ka) audio / video / audio-document -> { buffer, kind }
-async function getAudioSource(m, mek) {
+async function getAudioSource(conn, m, mek) {
+    // Panel Media Fix v1: quoted node adhoora ho to store/sent-registry se asal media
+    try {
+        const r = await require('../lib/quoted-media').downloadQuotedMedia(conn, mek, m, { kinds: ['audio', 'video', 'document'], maxBytes: MAX_BYTES });
+        if (r && r.buffer && r.buffer.length) return { buffer: r.buffer, kind: r.kind, node: r.node };
+        if (r) return null;
+    } catch (e) {
+        if (/too large/i.test(e.message || '')) throw new Error('File bohat badi hai (40MB se kam do)');
+    }
     const tryMsg = async (msg) => {
         if (!msg) return null;
         let inner = msg;
@@ -50,7 +58,7 @@ async function getAudioSource(m, mek) {
 async function withAudio(conn, mek, m, ctx, label, job) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame_'));
     try {
-        const src = await getAudioSource(m, mek);
+        const src = await getAudioSource(conn, m, mek);
         if (!src) return ctx.reply(`🎧 Kisi *audio / gaane / voice* par reply karke \`.${ctx.command || label}\` likho.`);
         const input = path.join(dir, 'in.' + crypto.randomBytes(3).toString('hex'));
         fs.writeFileSync(input, src.buffer);

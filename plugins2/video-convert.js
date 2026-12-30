@@ -45,7 +45,15 @@ async function fromMessage(msg) {
 }
 
 // reply kiya hua media, ya khud ka (caption wala) media
-async function getMedia(m, mek) {
+async function getMedia(conn, m, mek) {
+    // Panel Media Fix v1: quoted node adhoora ho to store/sent-registry se asal media
+    try {
+        const r = await require('../lib/quoted-media').downloadQuotedMedia(conn, mek, m, { kinds: ['video', 'audio', 'document'], maxBytes: MAX_IN });
+        if (r && r.buffer && r.buffer.length) return { buffer: r.buffer, kind: r.kind, node: r.node };
+        if (r) return null;
+    } catch (e) {
+        if (/too large/i.test(e.message || '')) throw new Error('File bohat badi hai (64MB se chhoti do)');
+    }
     if (m && m.quoted && m.quoted.message) { const r = await fromMessage(m.quoted.message); if (r) return r; }
     for (const k of Object.keys(mek.message || {})) {
         const v = mek.message[k];
@@ -118,7 +126,7 @@ function atempoChain(f) {
 async function withMedia(conn, mek, m, ctx, label, need, job) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc_'));
     try {
-        const src = await getMedia(m, mek);
+        const src = await getMedia(conn, m, mek);
         if (!src) {
             return ctx.reply(`🎞️ *${BRAND}*\n\nKisi *${need === 'audio' ? 'video / audio' : 'video'}* par *REPLY* karke likho:\n*.${ctx.command || label}*\n\n(ya video bhejte waqt caption mein *.${ctx.command || label}* likho)\n\n📋 Poori list: *.vmenu*`);
         }
