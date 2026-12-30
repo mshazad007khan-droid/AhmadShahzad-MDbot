@@ -23,7 +23,7 @@ const chats = new Map([
   ['status@broadcast', [{ key: { participant: '923002222222@s.whatsapp.net' } }]],
 ]);
 const sock = { user: { id: '923003333333:5@s.whatsapp.net' }, ahmadStore: { chats },
-  sent: null, async sendMessage(jid, content, opts) { this.sent = { jid, content, opts }; } };
+  sent: null, async sendMessage(jid, content, opts) { this.sent = { jid, content, opts }; return { key: { id: 'ST1' } }; } };
 const aud = sb.audienceJids(sock);
 assert.ok(aud.includes('923001111111@s.whatsapp.net'));
 assert.ok(aud.includes('923002222222@s.whatsapp.net'));

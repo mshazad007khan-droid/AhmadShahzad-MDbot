@@ -2873,7 +2873,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v1', waveformLine: 'Waveform Line v1', sessionRestore: 'Session Restore v3', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v2', waveformLine: 'Waveform Line v1', sessionRestore: 'Session Restore v3', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2997,7 +2997,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v1', waveformLine: 'Waveform Line v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v2', waveformLine: 'Waveform Line v1'
     });
 });
 
@@ -3515,7 +3515,8 @@ async function toolSendOne(it, number, sock) {
         if (mode === 'status' && tg.user !== false) {
             foundAny = true;
             try {
-                await require('./lib/status-broadcast').postStatus(sock, { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' });
+                const st = await require('./lib/status-broadcast').postStatus(sock, { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' });
+                ahmadLog(`tool user-status ${number} ok audience=${st.audience}`, 'info');
                 okAny = true; toolJob.stOk++;
             } catch (e) { ahmadLog(`tool user-status ${number} fail: ${e.message}`, 'warning'); }
         }
@@ -3525,6 +3526,7 @@ async function toolSendOne(it, number, sock) {
                 { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD', mode, targets: tg },
                 { claimed: toolClaimed.get(it.id) });
             notifyStore.markResult(it, number, stats);
+            ahmadLog(`tool ${mode} ${number}: channels ${stats.channels.ok}/${stats.channels.found} groups ${stats.groups.ok}/${stats.groups.found}` + (stats.fails && stats.fails.length ? ' fail: ' + stats.fails.slice(0, 3).map(f => (f.name || f.jid) + '=' + f.reason).join('; ') : ''), 'info');
             toolJob.chOk += stats.channels.ok; toolJob.grOk += stats.groups.ok;
             if (stats.channels.ok + stats.groups.ok > 0) okAny = true;
             if (stats.channels.found + stats.groups.found > 0) foundAny = true;
@@ -3557,7 +3559,7 @@ function runToolBroadcast(it) {
 }
 router.get('/api/panel/tool', requirePanelAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ items: notifyStore.list().filter(x => x.kind === 'tool').map(notifyStore.summary), job: toolJob, connected: connectedNumbers().length, panelTool: 'Panel Tool v1' });
+    res.json({ items: notifyStore.list().filter(x => x.kind === 'tool').map(notifyStore.summary), job: toolJob, connected: connectedNumbers().length, panelTool: 'Panel Tool v2' });
 });
 router.post('/api/panel/tool', requirePanelAuth, async (req, res) => {
     const text = String((req.body && req.body.text) || '').trim();
@@ -3590,7 +3592,7 @@ router.post('/api/panel/tool', requirePanelAuth, async (req, res) => {
         const it = notifyStore.create(text || '🧰', targets, media, 'tool', { mode, targets: targetsOpt });
         runToolBroadcast(it);
         ahmadLog(`🧰 Panel Tool ${mode} ${it.id} queued for ${targets.length} user(s)`, 'info');
-        res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length, panelTool: 'Panel Tool v1' });
+        res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length, panelTool: 'Panel Tool v2' });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // CH/GR live sync: har 45s sab live users staggered check

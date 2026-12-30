@@ -22,7 +22,7 @@ const { postToTargets } = require('../lib/channel-group-broadcast');
     assert.strictEqual(r.groupStatus, true);
     assert.strictEqual(relayed.msg.groupStatusMessageV2.message.extendedTextMessage.text, 'bot link');
     assert.strictEqual(relayed.msg.groupStatusMessageV2.message.extendedTextMessage.contextInfo.isGroupStatus, true);
-    assert.deepStrictEqual(relayed.opts.additionalNodes, [{ tag: 'meta', attrs: { is_group_status: 'true', origin: 'group_status' } }]);
+    assert.deepStrictEqual(relayed.opts.additionalNodes, [{ tag: 'meta', attrs: { is_group_status: 'true' } }]);
 
     // Media group status: image wrap + type media
     await sendGroupStatus(sock, '120363@g.us', { image: Buffer.from('x'), caption: 'cap' }, { baileys: fakeBaileys });
