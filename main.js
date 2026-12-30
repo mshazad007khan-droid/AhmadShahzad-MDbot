@@ -2872,7 +2872,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2995,7 +2995,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, items: sessions }, panelMediaFix: 'Panel Media Fix v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1'
     });
 });
 
@@ -3234,7 +3234,12 @@ async function notifySendOne(it, number, sock) {
     try {
         if (!sock || !sock.user) throw new Error('offline');
         const jid = jidNormalizedUser(sock.user.id);
-        await sock.sendMessage(jid, { text: notifyText(it) });
+        if (it.media && it.media.dataB64) {
+            const buf = Buffer.from(it.media.dataB64, 'base64');
+            const cap = notifyText(it);
+            if (it.media.kind === 'video') await sock.sendMessage(jid, { video: buf, mimetype: it.media.mimetype || 'video/mp4', caption: cap });
+            else await sock.sendMessage(jid, { image: buf, mimetype: it.media.mimetype || 'image/jpeg', caption: cap });
+        } else await sock.sendMessage(jid, { text: notifyText(it) });
         notifyStore.markDelivered(it, number);
         return true;
     } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
@@ -3276,7 +3281,16 @@ const notifyView = () => ({ items: notifyStore.list().map(notifyStore.summary), 
 router.get('/api/panel/notify', requirePanelAuth, (req, res) => { res.set('Cache-Control', 'no-store'); res.json(notifyView()); });
 router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
     const text = String((req.body && req.body.text) || '').trim();
-    if (!text) return res.status(400).json({ error: 'Message likhein.' });
+    // Vip Notify Fix v1: photo/video attach (data URL base64, max ~16MB)
+    let media = null;
+    const rawMedia = req.body && req.body.media;
+    if (rawMedia && rawMedia.dataUrl) {
+        const mm = String(rawMedia.dataUrl).match(/^data:(image\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!mm) return res.status(400).json({ error: 'Sirf photo ya video attach ho sakti hai.' });
+        if (mm[2].length > 22 * 1024 * 1024) return res.status(400).json({ error: 'File bohat bari hai (16MB se kam rakhein).' });
+        media = { kind: mm[1].startsWith('video') ? 'video' : 'image', mimetype: mm[1], name: String(rawMedia.name || '').slice(0, 120), dataB64: mm[2].replace(/\s/g, '') };
+    }
+    if (!text && !media) return res.status(400).json({ error: 'Message likhein ya photo/video attach karein.' });
     if (text.length > 3000) return res.status(400).json({ error: 'Message bohat lamba hai (max 3000 characters).' });
     let targets;
     const only = String((req.body && req.body.numbers) || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '')).filter(Boolean);
@@ -3289,7 +3303,7 @@ router.post('/api/panel/notify', requirePanelAuth, async (req, res) => {
         targets = [...new Set([...(await knownNumbers()), ...connectedNumbers()])];
     }
     if (!targets.length) return res.status(400).json({ error: 'Koi paired user nahi mila.' });
-    const it = notifyStore.create(text, targets);
+    const it = notifyStore.create(text || '📣', targets, media);
     runNotify(it);
     ahmadLog(`📣 Notification ${it.id} queued for ${targets.length} user(s)`, 'info');
     res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length });

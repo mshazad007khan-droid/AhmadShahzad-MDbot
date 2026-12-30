@@ -1,4 +1,3 @@
-require('./lib/lowmem');
 // v23 SUPERVISOR: bot ko "Completed" / 502 se bachao. `node index.js` pehle supervisor ban kar bot ko CHILD process
 // (AHMAD_CHILD=1) mein chalata hai; child kisi bhi wajah se (exit 0/1, crash, RAM guard, OOM) mare to khud dobara
 // start hota hai, aur hang (ping jawab na de) hone par bhi restart. Platform ka asli SIGTERM (redeploy) saaf band karta hai.
@@ -85,7 +84,7 @@ const bodyParser = require('body-parser');
 const cors = require('cors');
 
 app.use(cors());
-app.use(bodyParser.json());
+app.use(bodyParser.json({ limit: '25mb' })); // notify photo/video attach
 app.use(bodyParser.urlencoded({ extended: true }));
 
 // FIX 6: require('./main') try/catch me — fail ho to saaf error log + exit(1)

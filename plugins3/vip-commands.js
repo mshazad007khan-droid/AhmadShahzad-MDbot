@@ -74,7 +74,7 @@ V({ pattern: 'vipfortune', alias: ['fortunecard', 'kismat'], desc: 'Aaj ki kisma
 // ───────────────── VOICE CHANGE (4) — voice note par reply ─────────────────
 function vc(pattern, alias, desc, filter) {
     V({ pattern, alias, desc, category: 'voicechange', react: '🎙️', use: `.${pattern} (voice note par reply)` }, async (conn, mek, m, ctx) => {
-        const med = await U.getMedia(m, mek, ['audio', 'video']);
+        const med = await U.getMedia(m, mek, ['audio', 'video'], conn);
         if (!med) return ctx.reply(`🎙️ Kisi voice note / audio par reply karke \`.${pattern}\` likho.`);
         if (med.buffer.length > 12 * 1024 * 1024) return ctx.reply('❌ Audio bohat bari hai (12MB se kam rakho).');
         const out = await U.ffmpegBuffer(med.buffer, (i, o) => ['-i', i, '-vn', '-t', '90', '-af', filter, '-c:a', 'libopus', '-b:a', '48k', '-f', 'ogg', o], 'ogg');
@@ -89,7 +89,7 @@ vc('vipvcradio', ['radiovoice', 'vcradio', 'phonevoice'], 'Purane radio / phone 
 // ───────────────── PHOTO EDIT (4) — photo par reply ─────────────────
 function photo(pattern, alias, desc, vf) {
     V({ pattern, alias, desc, category: 'photoedit', react: '🖼️', use: `.${pattern} (photo par reply)` }, async (conn, mek, m, ctx) => {
-        const med = await U.getMedia(m, mek, ['image', 'sticker']);
+        const med = await U.getMedia(m, mek, ['image', 'sticker'], conn);
         if (!med) return ctx.reply(`🖼️ Kisi photo par reply karke \`.${pattern}\` likho.`);
         const out = await U.ffmpegBuffer(med.buffer, (i, o) => ['-i', i, '-frames:v', '1', '-vf', vf, '-q:v', '2', o], 'jpg');
         await conn.sendMessage(ctx.from, { image: out, caption: `✨ ${desc}\n💎 VIP Edit` }, { quoted: mek });
@@ -103,7 +103,7 @@ photo('vippolaroid', ['polaroid', 'polaroidedit'], 'Polaroid frame', 'scale=700:
 // ───────────────── VIDEO EDIT (2) ─────────────────
 function video(pattern, alias, desc, vf, af) {
     V({ pattern, alias, desc, category: 'videoedit', react: '🎬', use: `.${pattern} (video par reply)` }, async (conn, mek, m, ctx) => {
-        const med = await U.getMedia(m, mek, ['video']);
+        const med = await U.getMedia(m, mek, ['video'], conn);
         if (!med) return ctx.reply(`🎬 Kisi video par reply karke \`.${pattern}\` likho.`);
         if (med.buffer.length > 20 * 1024 * 1024) return ctx.reply('❌ Video bohat bari hai (20MB se kam rakho).');
         const out = await U.ffmpegBuffer(med.buffer, (i, o) => ['-i', i, '-t', '15', '-vf', `${vf},scale=trunc(iw/2)*2:trunc(ih/2)*2`, ...(af ? ['-af', af] : ['-an']), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', o], 'mp4', 'mp4', 180000);
@@ -116,7 +116,7 @@ video('vipreverse', ['reversevideo', 'rewind'], 'Video ulti chalao', 'reverse', 
 // ───────────────── AUDIO EDIT (3) ─────────────────
 function audio(pattern, alias, desc, af) {
     V({ pattern, alias, desc, category: 'audioedit', react: '🎧', use: `.${pattern} (audio par reply)` }, async (conn, mek, m, ctx) => {
-        const med = await U.getMedia(m, mek, ['audio', 'video']);
+        const med = await U.getMedia(m, mek, ['audio', 'video'], conn);
         if (!med) return ctx.reply(`🎧 Kisi audio / song par reply karke \`.${pattern}\` likho.`);
         if (med.buffer.length > 25 * 1024 * 1024) return ctx.reply('❌ File bohat bari hai (25MB se kam rakho).');
         const out = await U.ffmpegBuffer(med.buffer, (i, o) => ['-i', i, '-vn', '-t', '300', '-af', af, '-c:a', 'libmp3lame', '-b:a', '128k', o], 'mp3', 'bin', 180000);
