@@ -52,7 +52,7 @@ const CATEGORY_ICONS = {
 };
 const CATEGORY_ORDER = ['owner', 'customize', 'host', 'voice', 'voicechange', 'kashmir', 'video', 'prank', 'group', 'ai', 'download', 'music', 'tools', 'sticker', 'videoedit', 'photoedit', 'audioedit',
     'fun', 'islamic', 'anime', 'name', 'games', 'love', 'emotions', 'main', 'general', 'settings', 'utility', 'image', 'system', 'search', 'misc', 'textfx', 'calc', 'funzone'];
-const TOP_COMMANDS = ['song', 'video', 'play', 'tiktok', 'fb', 'ig', 'ytmp3', 'ai', 'sticker', 'vv', 'tts', 'bgmusicvoice', 'prank', 'ping', 'alive', 'owner', 'menu'];
+const TOP_COMMANDS = ['song', 'video', 'play', 'tiktok', 'fb', 'ig', 'ytmp3', 'ai', 'sticker', 'vv', 'tts', 'addbgmusic', 'bgmusicvoice', 'prank', 'ping', 'alive', 'owner', 'menu'];
 // -------------------------------------------------
 
 const PREFIX = () => config.PREFIX || '.';
@@ -153,37 +153,6 @@ function getHeaderMedia(conn, prepareWAMessageMedia, timeoutMs) {
     return upload;
 }
 
-// v33: MENU CARDS KA VIDEO HEADER — chhoti (≈45KB, 3s, 360px, bina awaaz) video, GIF-style: khud-ba-khud auto-play + loop.
-// Chhoti jpeg thumbnail saath jati hai taake slow net par bhi card foran dikhe. Upload ek baar, phir 20 min cache (har number ka alag).
-const CARD_VIDEO_FILE = path.join(__dirname, '..', 'data', 'assets', 'menu-card.mp4');
-const CARD_VIDEO_THUMB = path.join(__dirname, '..', 'data', 'assets', 'menu-card-thumb.jpg');
-const cardVideoCache = new Map();   // number -> { at, promise }
-function getCardVideoMedia(conn, prepareWAMessageMedia, timeoutMs) {
-    if (!fs.existsSync(CARD_VIDEO_FILE)) return Promise.reject(new Error('menu-card.mp4 nahi mili'));
-    const num = String((conn.user && conn.user.id) || '').split(':')[0].split('@')[0];
-    const hit = cardVideoCache.get(num);
-    if (hit && Date.now() - hit.at < MEDIA_TTL_MS) return hit.promise;
-    const promise = Promise.race([
-        prepareWAMessageMedia({ video: { url: CARD_VIDEO_FILE }, gifPlayback: true, mimetype: 'video/mp4' }, { upload: conn.waUploadToServer }).then(r => {
-            const v = r.videoMessage;
-            v.gifPlayback = true;   // auto-play + loop, play dabana nahi parta
-            v.mimetype = 'video/mp4';
-            try { v.jpegThumbnail = fs.readFileSync(CARD_VIDEO_THUMB); } catch (_) {}
-            return v;
-        }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('card video upload timeout')), timeoutMs || 8000))
-    ]);
-    const entry = { at: Date.now(), promise };
-    cardVideoCache.set(num, entry);
-    promise.catch(() => { if (cardVideoCache.get(num) === entry) cardVideoCache.delete(num); });
-    if (cardVideoCache.size > 20) cardVideoCache.delete(cardVideoCache.keys().next().value);
-    return promise;
-}
-// Card header ke liye: pehle video, na chale to purani photo
-function getCardMedia(conn, prepareWAMessageMedia) {
-    return getCardVideoMedia(conn, prepareWAMessageMedia).catch(() => getHeaderMedia(conn, prepareWAMessageMedia)).catch(() => null);
-}
-
 // Owner card ki apni photo (data/assets/owner.jpg). Na mile to bot ki photo chalegi.
 let ownerMediaCache = null;
 function getOwnerMedia(conn, prepareWAMessageMedia, timeoutMs) {
@@ -216,7 +185,7 @@ const urlButton = (text, url) => ({ name: 'cta_url', buttonParamsJson: JSON.stri
 
 // Owner number hamesha international format mein: 03264931117 -> 923264931117
 function ownerNumberIntl() {
-    const n = String(config.OWNER_DISPLAY_NUMBER || (config.OWNER_NUMBERS && config.OWNER_NUMBERS[0]) || config.OWNER_NUMBER || '').replace(/[^0-9]/g, '');
+    const n = String((config.OWNER_NUMBERS && config.OWNER_NUMBERS[0]) || config.OWNER_NUMBER || '').replace(/[^0-9]/g, '');
     if (!n) return null;
     return n.startsWith('0') ? '92' + n.slice(1) : n;
 }
@@ -263,7 +232,7 @@ const channelUrls = () => {
 };
 const channelAt = (i) => { const l = channelUrls(); return l.length ? l[i % l.length] : channelUrl(); };
 const channelBtnAt = (i) => urlButton('📢 𝐕𝐈𝐄𝐖 𝐂𝐇𝐀𝐍𝐍𝐄𝐋', channelAt(i));   // v13: sirf VIEW CHANNEL (1/2 nahi)
-const channelUrl = config.CHANNEL_LINK || config.FORCE_CHANNEL_1 || config.FORCE_CHANNEL_2 || 'https://whatsapp.com/channel/0029VbERUbuDzgTD9suSvE3h';
+const channelUrl = config.CHANNEL_LINK || config.FORCE_CHANNEL_1 || config.FORCE_CHANNEL_2 || 'https://whatsapp.com/channel/0029VbECaFY3GJOpTccc5c0c';
 const channelButton = () => urlButton('📢 𝐕𝐈𝐄𝐖 𝐂𝐇𝐀𝐍𝐍𝐄𝐋', channelUrl());
 const hasCmd = (n) => commands.some(c => c.pattern === n || (Array.isArray(c.alias) && c.alias.includes(n)));
 
@@ -428,6 +397,7 @@ const _oldChannelUrls = () => [...new Set([config.CHANNEL_LINK, config.FORCE_CHA
 // (card 1 = profile, baaki <= 9 cards). Jo category yahan nahi likhi wo khud "MORE" card mein aa jati hai.
 const CARD_GROUPS = [
     { title: 'OWNER & SETTINGS', icon: '👑', cats: ['owner', 'customize', 'host', 'settings', 'main', 'general', 'system', 'pair', 'channel'] },
+    { title: 'VIP CLUB',        icon: '💎', cats: ['vip'] },
     { title: 'VOICE & AUDIO',    icon: '🎙️', cats: ['voice', 'voicechange', 'music', 'audioedit', 'kashmir'] },
     { title: 'VIDEO & EDIT',     icon: '🎬', cats: ['video', 'videoedit', 'photoedit'] },
     { title: 'GROUP CONTROL',    icon: '👥', cats: ['group'] },
@@ -504,14 +474,14 @@ async function buildCarousels(conn, baileys, mek, ctx) {
     const senderGuess = (ctx && ctx.sender) || (mek && mek.key && (mek.key.participant || mek.key.remoteJid)) || '';
     const [pr, botMedia, dpMedia] = await Promise.all([
         getProfile(conn, mek, ctx),
-        getCardMedia(conn, prepareWAMessageMedia),   // v33: card header = chhoti auto-play video (fail ho to photo)
+        getHeaderMedia(conn, prepareWAMessageMedia).catch(() => null),   // image ke bina bhi chalega
         getProfileMedia(conn, prepareWAMessageMedia, senderGuess, {
             name: String((ctx && ctx.pushname) || (mek && mek.pushName) || '').trim(),
             role: (ctx && ctx.isOwner) ? 'Owner' : ((ctx && ctx.isGroup && ctx.isAdmins) ? 'Group Admin' : 'Member'),
             bot: botName()
         }).catch(() => null)
     ]);
-    const mkHeader = (media) => IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!media, ...(media ? (/^video\//i.test(String(media.mimetype || '')) ? { videoMessage: media } : { imageMessage: media }) : {}) });
+    const mkHeader = (media) => IM.Header.fromObject({ title: '', subtitle: '', hasMediaAttachment: !!media, ...(media ? { imageMessage: media } : {}) });
     const makeCard = (media, body, buttons) => ({
         header: mkHeader(media),
         body: IM.Body.fromObject({ text: body }),
@@ -815,31 +785,28 @@ cmd({
 });
 
 // ---------- .cmdlist: SIRF command names (koi description / hint nahi) ----------
-// v29: naya full-stylish design. Registry se auto (nayi command khud aa jati hai).
-//   header frame -> bot info -> quick start -> category index -> har category ka apna box (command names, copy ho sakte hain)
-// Command ki tafseel ke liye .chelp dekho. Ye ek hi message mein jata hai (maxLen se lamba ho to hi tukde).
-const ORNAMENT = '       ✦ ━━━━━━ ❖ ━━━━━━ ✦';
+// Registry se auto; upar categories ka index, har category ka apna VIP box,
+// neeche .commandshelp ka hint. Tafseel wali list ke liye .chelp dekho.
 function fullListNamesMessages(maxLen, nameOverride, lang) {
-    maxLen = maxLen || 60000;
+    maxLen = maxLen || 3800;
     const p = PREFIX();
     lang = lang || 'ur';
     const { grouped, cats, total } = groupCommands();
     const bn = nameOverride || botName();
-    const have = new Set(); cats.forEach(c => grouped[c].forEach(x => have.add(x)));
-    const quick = TOP_COMMANDS.filter(x => have.has(x));
-    const head = helpFrame([`   💎 *${boldText(bn)}* 💎`, `   ✦ ${smallCaps('all commands list')} ✦`]) + '\n\n' +
+    const head = `✦━━━━━━━━━━━━━━━━━━━━✦\n      💎 *${boldText(bn)}* 💎\n` +
+        `     ✦ ${smallCaps('vip whatsapp bot')} ✦\n` +
+        `✦━━━━━━━━━━━━━━━━━━━━✦\n\n` +
         `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
         `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
         `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
         `┃ 📦 ${boldDigits(total)} ${langLabel('commands', 'menu_commands', lang)} · 📂 ${boldDigits(cats.length)} ${langLabel('categories', 'menu_categories', lang)}\n` +
         `┃ 🔰 ${p}menu ➜ ${langLabel('swipe cards', 'menu_swipe', lang)}  ·  ${p}profile\n` +
         `${boxBot()}\n\n` +
-        (quick.length ? `${boxTop(`⚡ ${boldText('QUICK START')}`)}\n${quick.map((x, i) => i % 4 === 0 ? quick.slice(i, i + 4).map(y => p + y).join('  ·  ') : null).filter(Boolean).map(r => `┃ ${r}`).join('\n')}\n${boxBot()}\n\n` : '') +
         `${langMod.t('menu_lang_hint', lang)}\n\n` +
         `${boxTop(`📜 ${boldText(localT('all_cmds_title', lang))}`)}\n` +
         cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} · ${CATEGORY_ICONS[c] || '📌'} ${boldText(c.toUpperCase())} ⟨${boldDigits(grouped[c].length)}⟩`).join('\n') +
         `\n${boxBot()}`;
-    const foot = `\n\n${ORNAMENT}\n💡 ${langMod.t('menu_tip', lang, { p })}\n📖 ${localT('chelp_hint', lang, { p })}\n\n${DIVIDER}\n${config.BOT_FOOTER || `©𝐏𝐨𝐰𝐞𝐫𝐝 𝐁𝐲 ${bn}`}`;
+    const foot = `\n\n${DIVIDER}\n💡 ${langMod.t('menu_tip', lang, { p })}\n📖 ${localT('chelp_hint', lang, { p })}\n${config.BOT_FOOTER || footerText(bn)}`;
     const blocks = [];
     cats.forEach((cat, idx) => {
         const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
@@ -860,15 +827,13 @@ function fullListNamesMessages(maxLen, nameOverride, lang) {
     const out = [];
     let cur = head;
     for (const b of blocks) {
-        if (cur.length + b.length + ORNAMENT.length + 4 > maxLen - foot.length) { out.push(cur.trimEnd()); cur = ''; }
-        cur += (cur ? `\n\n${ORNAMENT}\n\n` : '\n\n') + b;
+        if (cur.length + b.length + 2 > maxLen - foot.length) { out.push(cur.trimEnd()); cur = ''; }
+        cur += (cur ? '\n\n' : '\n') + b;
     }
     if (cur.trim()) out.push(cur.trimEnd());
     out[out.length - 1] += foot;
     return out;
 }
-// Connect message (inbox) aur .cmdlist dono ke liye: poori list EK hi text mein
-const cmdListText = (lang, nameOverride) => fullListNamesMessages(1e9, nameOverride, lang).join('\n\n');
 
 // ---------- FULL COMMAND LIST (registry se auto; nayi command khud aa jati hai) ----------
 // Messages ki array: har message <= maxLen. Connect message aur .chelp dono yahi use karte hain.
@@ -932,205 +897,17 @@ async function sendCommandList(conn, from, quoted, lang) {
     return parts.length;
 }
 
-// ---------- .chelp / .commandhelp / .commandshelp — v30: EK HI CARD (professional + stylish) ----------
-//   .chelp            -> poori list EK card/message mein: header, quick guide, index, har category ka box (command ➜ tafseel)
-//   .chelp music      -> sirf us category ki tafseel (ek card)
-//   .chelp play       -> ek command ka detail card (alias, category, use, tafseel)
-//   .chelp xyz        -> nahi mila to milti-julti commands / categories suggest karta hai
-// Commands registry se auto aate hain, is liye koi command add/remove nahi hoti — sirf dikhane ka tareeqa badla hai.
-// v30: poori list HAMESHA ek hi message. Lambi ho to commands ki tafseel (description) khud chhoti ki jati hai
-// (48 -> 38 -> 30 -> 24 -> 18 -> 0 akshar, lafz beech mein nahi katta) jab tak sab ek message mein na aa jaye.
-// Card look: message ke upar bot ki photo ka banner (externalAdReply) — fail ho to wahi text bina banner ke.
-// Railway var CHELP_MAX_LEN se limit badal sakte hain (default 40000; WhatsApp ki hadd ~65536 hai).
-const HELP_MAX = Math.max(1500, parseInt(process.env.CHELP_MAX_LEN || '40000', 10) || 40000);
-const HELP_DESC_STEPS = [48, 38, 30, 24, 18, 0];
-const clip = (t, n) => {
-    t = String(t || '').replace(/\s+/g, ' ').trim();
-    if (t.length <= n) return t;
-    let c = t.slice(0, Math.max(1, n - 1));
-    const sp = c.lastIndexOf(' ');
-    if (sp > n * 0.6) c = c.slice(0, sp);   // lafz beech mein na kate
-    return c.trimEnd().replace(/[,:;\-—]+$/, '') + '…';
-};
-const CAT_TITLE = (c) => `${CATEGORY_ICONS[c] || '📌'} ${boldText(String(c).toUpperCase())}`;
-const CAT_PLAIN = (c) => `${CATEGORY_ICONS[c] || '📌'} ${String(c).toUpperCase()}`;
-
-function helpFrame(lines) {
-    const bar = '━'.repeat(25);
-    return `┏${bar}┓\n${lines.map(l => `┃ ${l}`).join('\n')}\n┗${bar}┛`;
-}
-function helpHeader(bn, lang, total, catCount) {
-    const p = PREFIX();
-    return `✧･ﾟ: *✧･ﾟ:*  💎  *:･ﾟ✧*:･ﾟ✧\n` + helpFrame([`  ◈━━ 💎 *${boldText(bn)}* 💎 ━━◈`, `        ✦ ${smallCaps('vip command help center')} ✦`]) + '\n\n' +
-        `${boxTop(`🤖 ${boldText('BOT INFO')}`)}\n` +
-        `┃ 👑 ${langLabel('owner', 'menu_owner', lang)} ➜ ${config.OWNER_NAME || '-'}\n` +
-        `┃ ⚡ ${langLabel('prefix', 'menu_prefix', lang)} ➜ ${p}\n` +
-        `┃ 📦 ${boldDigits(total)} ${langLabel('commands', 'menu_commands', lang)}  ·  📂 ${boldDigits(catCount)} ${langLabel('categories', 'menu_categories', lang)}\n` +
-        `${boxBot()}\n\n` +
-        `${boxTop(`🧭 ${boldText('QUICK GUIDE')}`)}\n` +
-        `┃ 🔎 ${p}chelp ${smallCaps('<command>')} ➜ ${smallCaps('full detail')}\n` +
-        `┃ 📂 ${p}chelp ${smallCaps('<category>')} ➜ ${smallCaps('one category')}\n` +
-        `┃ ✨ ${p}chelp ${smallCaps('<word>')} ➜ ${smallCaps('search')}\n` +
-        `┃ 🏠 ${p}menu ➜ ${smallCaps('swipe menu')}  ·  📜 ${p}cmdlist ➜ ${smallCaps('names only')}\n` +
-        `${boxBot()}`;
-}
-function helpFooter(bn) {
-    return `\n\n${DIVIDER}\n${config.BOT_FOOTER || footerText(bn)}`;
-}
-// ek category ke boxes (lambi category ko tukdon mein — sirf tab jab ek category hi maxLen se bari ho)
-function helpCategoryBlocks(cat, idx, grouped, lang, maxLen, descMax) {
-    const p = PREFIX();
-    const list = grouped[cat].slice().sort((a, b) => a.localeCompare(b));
-    const top = boxTop(`${idx != null ? boldDigits(num2(idx + 1)) + ' · ' : ''}${CAT_TITLE(cat)} ⟨${boldDigits(list.length)}⟩`);
-    const bottom = boxBot();
-    const blocks = [];
-    let cur = [], size = top.length + bottom.length + 2;
-    const flush = () => { if (cur.length) blocks.push(top + '\n' + cur.join('\n') + '\n' + bottom); cur = []; size = top.length + bottom.length + 2; };
-    for (const x of list) {
-        const d = descMax === 0 ? '' : clip(langMod.descFor(x, lang), descMax || 48);
-        const row = `┃ ❖ ${p}${x}${hintOf(x)}${d ? ' ➜ ' + d : ''}`;
-        if (size + row.length + 1 > maxLen - 300) flush();
-        cur.push(row); size += row.length + 1;
-    }
-    flush();
-    return blocks;
-}
-function packBlocks(head, blocks, foot, maxLen) {
-    const out = [];
-    let cur = head;
-    for (const b of blocks) {
-        if (cur.length + b.length + 2 > maxLen - foot.length) { out.push(cur.trimEnd()); cur = ''; }
-        cur += (cur ? '\n\n' : '\n') + b;
-    }
-    if (cur.trim()) out.push(cur.trimEnd());
-    if (!out.length) out.push(head);
-    out[out.length - 1] += foot;
-    return out;
-}
-function helpAllMessages(maxLen, nameOverride, lang) {
-    maxLen = maxLen || HELP_MAX; lang = lang || 'ur';
-    const { grouped, cats, total } = groupCommands();
-    const bn = nameOverride || botName();
-    const p = PREFIX();
-    const index = `\n\n${boxTop(`📑 ${boldText('INDEX')}`)}\n` +
-        cats.map((c, i) => `┃ ${boldDigits(num2(i + 1))} ${CAT_PLAIN(c)} ⟨${grouped[c].length}⟩`).join('\n') + `\n${boxBot()}`;
-    const head = helpHeader(bn, lang, total, cats.length) + index;
-    const foot = helpFooter(bn).replace(DIVIDER, `${DIVIDER}\n💡 ${smallCaps('type')} ${p}chelp ${smallCaps('<category>')} ${smallCaps('for more detail')}\n${DIVIDER}`);
-    let parts = null;
-    // pehle poori tafseel; ek message mein na aaye to descriptions chhoti karte jao (tukde sirf aakhri sahara)
-    for (const dm of HELP_DESC_STEPS) {
-        const blocks = [];
-        cats.forEach((cat, idx) => blocks.push(...helpCategoryBlocks(cat, idx, grouped, lang, maxLen, dm)));
-        parts = packBlocks(head, blocks, foot, maxLen);
-        if (parts.length === 1) break;
-    }
-    return parts;
-}
-function findCommand(name) {
-    const n = String(name || '').toLowerCase().replace(/^[^a-z0-9؀-ۿ]+/i, '');
-    if (!n) return null;
-    return commands.find(c => c.pattern && String(c.pattern).toLowerCase() === n && typeof c.function === 'function')
-        || commands.find(c => Array.isArray(c.alias) && c.alias.some(a => String(a).toLowerCase() === n) && typeof c.function === 'function') || null;
-}
-function helpCommandCard(c, lang) {
-    const p = PREFIX();
-    const { grouped } = groupCommands();
-    let cat = null; for (const k of Object.keys(grouped)) if (grouped[k].includes(c.pattern)) { cat = k; break; }
-    cat = cat || String(c.category || 'misc').toLowerCase();
-    const d = langMod.descFor(c.pattern, lang) || c.desc || '';
-    const aliases = (Array.isArray(c.alias) ? c.alias : []).filter(a => a && a !== c.pattern).map(a => p + a);
-    const use = c.use ? String(c.use).replace(/^\.(?=\w)/, p) : `${p}${c.pattern}`;
-    return `${boxTop(`🔎 ${boldText('COMMAND DETAIL')}`)}\n` +
-        `┃ ✦ ${smallCaps('name')} ➜ *${p}${c.pattern}*${hintOf(c.pattern)}\n` +
-        `┃ 📂 ${smallCaps('category')} ➜ ${CAT_TITLE(cat)}\n` +
-        (aliases.length ? `┃ 🔁 ${smallCaps('alias')} ➜ ${aliases.slice(0, 8).join(', ')}\n` : '') +
-        (d ? `┃ 📝 ${smallCaps('info')} ➜ ${d}\n` : '') +
-        `┃ 💡 ${smallCaps('use')} ➜ ${use}\n` +
-        `${boxBot()}`;
-}
-function helpSuggest(q, lang) {
-    const p = PREFIX();
-    const n = String(q || '').toLowerCase();
-    const { grouped, cats } = groupCommands();
-    const hit = [];
-    for (const k of cats) for (const x of grouped[k]) {
-        const d = String(langMod.descFor(x, lang) || '').toLowerCase();
-        if (x.toLowerCase().includes(n) || (n.length > 2 && d.includes(n))) hit.push(x);
-    }
-    const catHit = cats.filter(c => c.includes(n));
-    let t = `${boxTop(`🔍 ${boldText('NO EXACT MATCH')}`)}\n┃ ❓ "${q}"\n`;
-    if (hit.length || catHit.length) {
-        if (catHit.length) t += `┃ 📂 ${smallCaps('categories')} ➜ ${catHit.slice(0, 6).map(c => `${p}chelp ${c}`).join(' · ')}\n`;
-        if (hit.length) t += `┃ ✨ ${smallCaps('try')} ➜\n` + hit.slice(0, 12).map(x => `┃   ❖ ${p}${x}`).join('\n') + '\n';
-    } else {
-        t += `┃ 😕 ${smallCaps('koi command nahi mili')}\n┃ 📖 ${p}chelp ➜ ${smallCaps('poori list')}\n`;
-    }
-    return t + boxBot();
-}
-
-// Card ka banner: bot ki apni photo (user ki .setbotpic) ya data/assets/banner.jpg — chhoti JPEG thumbnail banakar cache.
-const _thumbCache = new Map();   // file|mtime -> Buffer|null
-async function helpThumb(conn) {
-    try {
-        let f = null;
-        try { const pic = getBotPic(conn); if (pic && pic.url && !/^https?:/i.test(pic.url) && fs.existsSync(pic.url)) f = pic.url; } catch (_) {}
-        if (!f) { const b = path.join(__dirname, '..', 'data', 'assets', 'banner.jpg'); if (fs.existsSync(b)) f = b; }
-        if (!f) return null;
-        const key = f + '|' + fs.statSync(f).mtimeMs;
-        if (_thumbCache.has(key)) return _thumbCache.get(key);
-        let buf = null;
-        try {
-            const sharp = require('sharp');
-            buf = await sharp(f).resize({ width: 720, withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
-        } catch (_) {
-            const raw = fs.readFileSync(f);
-            buf = raw.length <= 300 * 1024 ? raw : null;
-        }
-        if (_thumbCache.size > 8) _thumbCache.clear();
-        _thumbCache.set(key, buf);
-        return buf;
-    } catch (_) { return null; }
-}
-// v31: BANNER HATA DIYA — .chelp ab sirf text (full VIP design), koi photo / card nahi.
-// EK message bhejo; bara fail ho to chhoti (sirf names) wali — tukde kabhi nahi.
-async function sendHelpCard(conn, from, quoted, text, bn, meta, fallbackText) {
-    const opts = quoted ? { quoted } : undefined;
-    try { await conn.sendMessage(from, { text }, opts); return 1; }
-    catch (e) {
-        if (!fallbackText) throw e;
-        try { console.error('[chelp] bara message fail, chhota bhej raha hu:', e && e.message); } catch (_) {}
-        await conn.sendMessage(from, { text: fallbackText }, opts);
-        return 1;
-    }
-}
-async function sendCommandHelp(conn, from, quoted, lang, query) {
+// ---------- .chelp / .commandhelp / .commandshelp: commands + unki tafseel ----------
+// Wahi purani detailed list jo .cmdlist pehle dikhata tha (user ki language mein).
+async function sendCommandHelp(conn, from, quoted, lang) {
     let name; try { name = await resolveBotName(conn); } catch (_) {}
     lang = lang || langOf(null, quoted);
-    const q = String(query || '').trim().replace(/^[.!#/]+/, '').toLowerCase();
-    const bn = name || botName();
-    if (!q) {
-        const { cats, total } = groupCommands();
-        const parts = helpAllMessages(HELP_MAX, bn, lang);
-        let text = parts[0];
-        if (parts.length > 1) text = parts.join('\n\n');   // aakhri sahara (practically kabhi nahi): phir bhi ek hi message
-        const small = helpAllMessages(Math.min(HELP_MAX, 20000), bn, lang);
-        return sendHelpCard(conn, from, quoted, text, bn, { total, cats: cats.length }, small.length === 1 ? small[0] : null);
+    const parts = fullListMessages(60000, name, lang);
+    for (let i = 0; i < parts.length; i++) {
+        await conn.sendMessage(from, { text: parts[i] }, i === 0 ? { quoted } : undefined);
+        if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));
     }
-    let text;
-    const { grouped, cats } = groupCommands();
-    const c = findCommand(q.split(/\s+/)[0]);
-    const catKey = cats.includes(q) ? q : (cats.find(x => x === q.split(/\s+/)[0]) || null);
-    if (catKey) {
-        let parts;
-        for (const dm of HELP_DESC_STEPS) {
-            parts = packBlocks(helpFrame([`   ${CAT_TITLE(catKey)}`, `   ✦ ${smallCaps('command help')} ✦`]) + '\n', helpCategoryBlocks(catKey, null, grouped, lang, HELP_MAX, dm === 48 ? 140 : dm), helpFooter(bn), HELP_MAX);
-            if (parts.length === 1) break;
-        }
-        text = parts.join('\n\n');
-    }
-    else if (c) text = helpCommandCard(c, lang) + helpFooter(bn);
-    else text = helpSuggest(q, lang) + helpFooter(bn);
-    return sendHelpCard(conn, from, quoted, text, bn, null, null);
+    return parts.length;
 }
 
-module.exports = { helpAllMessages, helpCommandCard, helpSuggest, findCommand, sendLinkCard, fullListText, fullListMessages, fullListNamesMessages, cmdListText, sendCommandList, sendCommandHelp, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };
+module.exports = { sendLinkCard, fullListText, fullListMessages, fullListNamesMessages, sendCommandList, sendCommandHelp, sendProfileCard, getProfile, profileText, buildTextMenu, buildCategoryCards, buildCarousels, sendCarouselMenu, sendCategoryPicker, groupCommands, sendOwnerCard, sendOwnerContact, ownerCardText, OWNER_LINKS };
