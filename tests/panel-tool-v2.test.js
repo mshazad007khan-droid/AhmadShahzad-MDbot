@@ -88,7 +88,7 @@ const reg = require('../lib/chforward-registry');
         { user: { id: '923001111111@s.whatsapp.net' }, relayMessage: async (jid, msg, opts) => { relayed = { jid, msg, opts }; } },
         '123@g.us', { text: 'bot link' },
         { baileys: { generateWAMessageFromContent: (jid, wrapped) => ({ message: wrapped, key: { id: 'GS1' } }) } });
-    assert.deepStrictEqual(relayed.opts.additionalNodes, [{ tag: 'meta', attrs: { is_group_status: 'true' } }]);
+    assert.deepStrictEqual(relayed.opts.additionalNodes, [{ tag: 'meta', attrs: { is_group_status: 'true', origin: 'group_status' } }]);
     assert.strictEqual(relayed.opts.additionalAttributes.type, 'text');
 
     // 6) badges attempt alag, count verified
@@ -103,8 +103,8 @@ const reg = require('../lib/chforward-registry');
 
     // 7) marker
     const main = fs.readFileSync(path.join(R, 'main.js'), 'utf8');
-    assert.ok(main.includes("panelTool: 'Panel Tool v2'"), 'marker v2');
-    assert.ok(main.includes("waveformLine: 'Waveform Line v1'"), 'waveform marker');
+    assert.ok(main.includes("panelTool: 'Panel Tool v3'"), 'marker v3');
+    assert.ok(main.includes("waveformLine: 'Waveform Line v2'"), 'waveform marker');
 
     console.log('panel-tool-v2 ALL PASS');
 })().catch(e => { console.error(e); process.exit(1); });

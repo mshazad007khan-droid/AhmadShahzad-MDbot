@@ -45,6 +45,13 @@ const credsLatest = new Map();     // number -> latest creds object (MongoDB ke 
 const knownPaired = new Set();     // numbers jinki paired session MongoDB mein save ho chuki hai
 function flushCredsToDb(n) {
     const t = credsTimers.get(n); if (t) { clearTimeout(t); credsTimers.delete(n); }
+    // Unpair Delete v1: confirmed logout ke baad pending creds flush Mongo
+    // session ko DELETE ke baad wapas na likh de (revoked creds resurrect ho
+    // jati thin). logoutConfirmed ki declaration neeche hai — ye function
+    // hamesha module load ke baad hi bulaya jata hai. Dobara pair par
+    // freshStartAfterLogout pehle logoutConfirmed saaf karta hai, is liye
+    // nayi pairing ki save is guard se nahi rukti.
+    if (logoutConfirmed.has(n)) { credsLatest.delete(n); return Promise.resolve(); }
     const c = credsLatest.get(n);
     if (c) { credsLatest.delete(n); return saveSessionToMongoDB(n, c).catch(() => {}); }
     return Promise.resolve();
@@ -994,6 +1001,12 @@ async function setupCallHandlers(socket, number) {
 const reconnectTimers = new Map();   // number -> timeout handle
 const lastOpenAt = new Map();        // v8: number -> last time its socket was connected
 const bootAt = Date.now();
+// Unpair Delete v1: panel registry se number hatao (file + Mongo mirror).
+// Sirf confirmed logout / reset / fresh-start par — aam disconnect par nahi,
+// warna reconnect wala user panel se gayab ho jayega.
+function removePanelUser(n) {
+    try { return require('./lib/panel-users').remove(n); } catch (_) { return false; }
+}
 // v8: purana/mara hua session saaf kar do taake user dobara naya code le sake
 async function resetNumberSession(n) {
     const t = reconnectTimers.get(n); if (t) { clearTimeout(t); reconnectTimers.delete(n); }
@@ -1001,8 +1014,8 @@ async function resetNumberSession(n) {
     dropSocket(n);   // (pehle cache saaf, warna flush purani creds MongoDB mein wapas likh deta)
     restartCounts.delete(n); blockedUntil.delete(n); lastOpenAt.delete(n);
     global['ahmad_lock_' + n] = false;
-    await deleteSessionFromMongoDB(n).catch(() => {});
-    await removeNumberFromMongoDB(n).catch(() => {});
+    await deleteSessionFromMongoDB(n).catch(() => {});   // Session + session_keys + ActiveNumber (Unpair Delete v1)
+    removePanelUser(n);   // panel registry bhi — reset ke baad mara user panel mein na rahe
     // PAIR10: seedha delete nahi — `.reset-<ts>` rename (creds mehfooz); disk-guard 1 din baad / disk kam hone par khud hata deta hai.
     try {
         const _sp = path.join(SESSION_ROOT, `session_${n}`);
@@ -1043,7 +1056,8 @@ async function freshStartAfterLogout(n) {
         }
         // R0-FIX: bahar wala backup + Mongo row bhi revoked creds hain — sirf local
         // dir hatana kaafi nahi (warna agla ahmadPair unhe wapas laata hai).
-        await deleteSessionFromMongoDB(n).catch(() => {});
+        await deleteSessionFromMongoDB(n).catch(() => {});   // Session + session_keys + ActiveNumber (Unpair Delete v1)
+        removePanelUser(n);   // is fix se pehle unpaired hue users ki purani registry entry bhi yahin saaf
         try {
             const _bak = path.join(SESSION_ROOT, `creds-backup-${n}.json`);
             if (fs.existsSync(_bak)) fs.renameSync(_bak, path.join(SESSION_ROOT, `creds-backup-${n}.revoked-${Date.now()}.json`));
@@ -1381,11 +1395,26 @@ function setupAutoRestart(socket, number) {
             { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); knownPaired.delete(sanitizedNumber); }
             dropSocket(sanitizedNumber, socket);   // PAIR6: sirf apni socket girao
             restartCounts.delete(sanitizedNumber);
-            // PAIR4: Mongo Session row DELETE NAHI — sirf ActiveNumber hatao
-            // (keeper dobara auto-connect na kare). Creds row rehti hai; dobara
-            // LOGIN se rokne ke liye `.loggedout-` quarantine hi mark hai
-            // (ahmadPair dekho) — revoked creds se dobara 401 na aaye (R0).
-            await removeNumberFromMongoDB(sanitizedNumber).catch(() => {});
+            // Unpair Delete v1: logout CONFIRM hai (device_removed, ya 3
+            // lagatar verified 401 + disk theek) — Mongo session poori tarah
+            // delete karo: Session creds + session_keys + ActiveNumber, aur
+            // panel registry se bhi hatao. Pehle sirf ActiveNumber hat-ta tha:
+            // revoked creds Mongo mein reh jati thin (restart par keeper/panel
+            // mara user zinda gin-te, dobara LOGIN par 401 loop) aur panel
+            // counts galat aate thay. Local dir phir bhi DELETE nahi —
+            // `.loggedout-` quarantine rename rehti hai (saboot/recovery),
+            // aur wahi mark ahmadPair ko revoked creds se LOGIN se rokta hai.
+            // Aam disconnect (440/403/515/network), 401 conflict aur pehle
+            // do verify 401 is branch tak aate hi nahi — un par kuch delete
+            // nahi hota, session reconnect hoti hai jaisi pehle hoti thi.
+            // Pending creds chain pehle settle ho jaye taake delete ke baad
+            // koi flush revoked creds wapas na likhe (flushCredsToDb aur
+            // creds.update par logoutConfirmed guard bhi hai).
+            try { const pend = credsChain.get(sanitizedNumber); if (pend) await Promise.race([pend, delay(5000)]); } catch (_) {}
+            { const t = credsTimers.get(sanitizedNumber); if (t) clearTimeout(t); credsTimers.delete(sanitizedNumber); credsLatest.delete(sanitizedNumber); }
+            const _mongoDeleted = await deleteSessionFromMongoDB(sanitizedNumber).catch(() => false);
+            const _panelRemoved = removePanelUser(sanitizedNumber);
+            ahmadLog(`Session ${sanitizedNumber}: unpair confirm — Mongo session ${_mongoDeleted ? 'delete ho gayi (Session + keys + ActiveNumber)' : 'delete POORI nahi hui, logs check karo'}, panel registry ${_panelRemoved ? 'se hat gaya' : 'se nahi hat saka'}`, _mongoDeleted && _panelRemoved ? 'warning' : 'error');
             // SESSION FIX: delete karne se pehle creds ka backup SESSION
             // folder se BAHAR rakho (quarantine ke baad bhi backup kaam aata
             // hai) — PAIR4: dest wasEverOpen se tay hota hai (pehle wali
@@ -1411,11 +1440,11 @@ function setupAutoRestart(socket, number) {
                 qLogout = quarantineRegisteredSession(path.join(SESSION_ROOT, `session_${sanitizedNumber}`), sanitizedNumber, ahmadLog, 'loggedout');
             }
             if (qLogout.quarantined) ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par rakhi (${path.basename(qLogout.dest)}), backup ${backup401Ok ? 'mehfooz' : 'NAHI ban saka'}; dobara pair karne par fresh pairing hogi`, 'warning');
-            else ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par NAHI rakhi ja saki (${qLogout.reason || 'unknown'}) — kuch delete nahi hua, haath se check karo`, 'error');
+            else ahmadLog(`Session ${sanitizedNumber}: logout (401) — session dir side par NAHI rakhi ja saki (${qLogout.reason || 'unknown'}) — Mongo/panel delete ho chuka hai, local dir haath se check karo`, 'error');
             // PAIR4: UB.resetAll NAHI — settings quarantine ke saath mehfooz
             // rehti hain; naya pairing khud reset karta hai (ahmadPair, "naya
             // pairing = purani settings reset").
-            ahmadLog(`${sanitizedNumber} logged out by user — session quarantined (delete nahi hui)`, 'info');
+            ahmadLog(`${sanitizedNumber} logged out by user — Mongo session + panel registry delete, local dir quarantined`, 'info');
             return;
         }
 
@@ -1775,9 +1804,11 @@ async function ahmadPair(number, res = null) {
 
         const localCredsPath = path.join(sessionPath, 'creds.json');
         // PAIR4-LOGOUT-MARK: genuine 401 logout par session dir
-        // `session_<n>.loggedout-<ts>` rename hui hoti hai (delete nahi) aur
-        // Mongo Session row bhi rehti hai — lekin wo creds WhatsApp ne revoke
-        // kar di hain. Inhe dobara LOGIN ke liye istemal karna har baar 401
+        // `session_<n>.loggedout-<ts>` rename hui hoti hai (delete nahi).
+        // Unpair Delete v1 ke baad Mongo Session row logout par hi delete ho
+        // jati hai; ye guard purane (fix se pehle ke) logout aur delete fail
+        // hone ki surat mein bhi revoked creds ko LOGIN se rokta hai.
+        // Inhe dobara LOGIN ke liye istemal karna har baar 401
         // deta (R0). Jab tak live session dir na ho aur `.loggedout-`
         // quarantine maujood ho, Mongo wali purani creds ko nazar-andaz karo
         // — fresh pairing hogi. (Live dir wapas aa jaye — rename kar ke —
@@ -2026,6 +2057,11 @@ async function ahmadPair(number, res = null) {
                 // na ho to likhne do — agla ahmadPair use quarantine kar lega.)
                 const live = activeSockets.get(sanitizedNumber);
                 if (live && live !== conn) return;
+                // Unpair Delete v1: confirmed logout ke baad queue mein pada
+                // purana creds run na disk par session dir dobara banaye
+                // (quarantine ke baad saveCreds ENOENT par folder bana deta
+                // tha) na Mongo mein revoked creds wapas likhe.
+                if (logoutConfirmed.has(sanitizedNumber)) return;
                 let diskOk = true;
                 try { await saveCreds(); } catch (e) {
                     diskOk = false;
@@ -2873,7 +2909,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v2', waveformLine: 'Waveform Line v1', sessionRestore: 'Session Restore v3', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v1', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', sessionRestore: 'Session Restore v3', unpairDelete: 'Unpair Delete v1', antiLinkWarn: 'AntiLinkWarn v1', pairStall: 'Pair Stall v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2997,7 +3033,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v2', waveformLine: 'Waveform Line v1'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2'
     });
 });
 
@@ -3511,14 +3547,14 @@ async function toolSendOne(it, number, sock) {
         const mode = meta.mode === 'post' ? 'post' : 'status';
         const tg = meta.targets || {};
         const text = it.text === '🧰' ? '' : it.text;
-        let okAny = false, foundAny = false;
+        let okAny = false, foundAny = false, allOk = true;
         if (mode === 'status' && tg.user !== false) {
             foundAny = true;
             try {
                 const st = await require('./lib/status-broadcast').postStatus(sock, { text, media: it.media, botName: config.BOT_NAME || 'AhmadShahzad-MD' });
                 ahmadLog(`tool user-status ${number} ok audience=${st.audience}`, 'info');
                 okAny = true; toolJob.stOk++;
-            } catch (e) { ahmadLog(`tool user-status ${number} fail: ${e.message}`, 'warning'); }
+            } catch (e) { allOk = false; ahmadLog(`tool user-status ${number} fail: ${e.message}`, 'warning'); }
         }
         if (tg.channel !== false || tg.group !== false) {
             if (!toolClaimed.has(it.id)) toolClaimed.set(it.id, new Set());
@@ -3530,9 +3566,16 @@ async function toolSendOne(it, number, sock) {
             toolJob.chOk += stats.channels.ok; toolJob.grOk += stats.groups.ok;
             if (stats.channels.ok + stats.groups.ok > 0) okAny = true;
             if (stats.channels.found + stats.groups.found > 0) foundAny = true;
+            // Panel Tool v3: ek hissa lag jaye aur dusra fail ho to
+            // delivered mat ginno — pending rahega, Retry se fail wala
+            // hissa dobara jayega (claimed set kamyab jagah dobara nahi
+            // bhejta). Pehle partial success par channel/group status
+            // hamesha ke liye reh jata tha.
+            if ((tg.channel !== false && stats.channels.fail > 0) ||
+                (tg.group !== false && stats.groups.fail > 0)) allOk = false;
         }
-        if (okAny || !foundAny) { notifyStore.markDelivered(it, number); return true; }
-        notifyStore.markFailed(it, number, 'tool post/status fail');
+        if (!foundAny || (okAny && allOk)) { notifyStore.markDelivered(it, number); return true; }
+        notifyStore.markFailed(it, number, okAny ? 'tool status/post adhoora — Retry dabao' : 'tool post/status fail');
         return false;
     } catch (e) { notifyStore.markFailed(it, number, e.message); return false; }
     finally { notifyInflight.delete(key); }
@@ -3559,7 +3602,7 @@ function runToolBroadcast(it) {
 }
 router.get('/api/panel/tool', requirePanelAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ items: notifyStore.list().filter(x => x.kind === 'tool').map(notifyStore.summary), job: toolJob, connected: connectedNumbers().length, panelTool: 'Panel Tool v2' });
+    res.json({ items: notifyStore.list().filter(x => x.kind === 'tool').map(notifyStore.summary), job: toolJob, connected: connectedNumbers().length, panelTool: 'Panel Tool v3' });
 });
 router.post('/api/panel/tool', requirePanelAuth, async (req, res) => {
     const text = String((req.body && req.body.text) || '').trim();
@@ -3592,7 +3635,7 @@ router.post('/api/panel/tool', requirePanelAuth, async (req, res) => {
         const it = notifyStore.create(text || '🧰', targets, media, 'tool', { mode, targets: targetsOpt });
         runToolBroadcast(it);
         ahmadLog(`🧰 Panel Tool ${mode} ${it.id} queued for ${targets.length} user(s)`, 'info');
-        res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length, panelTool: 'Panel Tool v2' });
+        res.json({ ok: true, id: it.id, targets: targets.length, connectedNow: connectedNumbers().filter(n => targets.includes(n)).length, panelTool: 'Panel Tool v3' });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // CH/GR live sync: har 45s sab live users staggered check

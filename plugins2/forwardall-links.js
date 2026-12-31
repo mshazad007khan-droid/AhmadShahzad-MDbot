@@ -95,13 +95,16 @@ cmd({
     if (running.has(botKey(conn))) return reply('⏳ Pehle wala forward abhi chal raha hai. Rokne ke liye `.forwardall stop`');
 
     // kya bhejna hai: link/text ya reply kiya hua message
-    const ctxInfo = mek.message && mek.message.extendedTextMessage && mek.message.extendedTextMessage.contextInfo;
+    // Quoted media har shape mein: caption/ephemeral/viewOnce reply par bhi
+    // extendedTextMessage nahi hota — asli engine ka getContext use karo,
+    // warna song/voice reply .forwardall par "reply karo" error deta tha.
+    const ctxInfo = require('../lib/chforward').getContext(mek);
     const quoted = ctxInfo && ctxInfo.quotedMessage;
     const text = args.join(' ').trim();
     let payloadFor;
     if (text) {
         payloadFor = () => ({ text });
-    } else if (quoted) {
+    } else if (quoted || require('../lib/chforward').hasForwardable(conn, mek)) {
         const qkey = require('../lib/chforward').quotedKey(conn, from, ctxInfo);
         payloadFor = () => ({ forward: { key: qkey, message: quoted } });
     } else {
@@ -124,7 +127,7 @@ cmd({
         (capped ? `⚠️ ${capped} chats limit ki wajah se chhod diye (max ${MAX_TARGETS}).\n` : '') +
         '\nRokne ke liye: `.forwardall stop`'
     );
-    if (!text && quoted) {
+    if (!text && (quoted || require('../lib/chforward').hasForwardable(conn, mek))) {
         // Reply wala message asli engine (lib/chforward) se jaye: media
         // download/convert, channel role warn+delivery verify, short
         // summary wajah ke saath. Raw {forward} channel media tod deta tha.

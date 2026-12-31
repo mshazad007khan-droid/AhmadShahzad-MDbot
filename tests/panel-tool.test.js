@@ -48,7 +48,7 @@ const { postToTargets } = require('../lib/channel-group-broadcast');
     // Wiring: Tool page, route, marker, command band
     const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     const panel = fs.readFileSync(path.join(__dirname, '..', 'panel.html'), 'utf8');
-    assert.ok(main.includes("panelTool: 'Panel Tool v2'"));
+    assert.ok(main.includes("panelTool: 'Panel Tool v3'"));
     assert.ok(main.includes('/api/panel/tool'));
     assert.ok(main.includes('startSync'));
     assert.ok(!main.includes('global.__statusBroadcast') && !main.includes('global.__channelGroupBroadcast'));

@@ -367,7 +367,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
       var when=x.firstSeenAt?new Date(x.firstSeenAt).toLocaleDateString():'';
       var last=x.connected?'abhi online':(x.lastConnectedAt?ago(x.lastConnectedAt):'');
       return '<div class="sess" style="flex-wrap:wrap"><span class="dot'+(x.connected?'':' off')+'"></span>'
-      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.connected?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+((x.badges&&x.badges.chCount)||0)+((x.badges&&x.badges.syncing)?' ⟳':'')+'</button>':'')+(x.badges&&x.badges.grTotal?' <span class="chip g" title="Groups (admin / kul)">GR '+x.badges.grCount+'/'+x.badges.grTotal+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.connected?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Verified Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+((x.badges&&x.badges.chCount)||0)+((x.badges&&x.badges.attemptCount)?'+'+x.badges.attemptCount+'?':'')+((x.badges&&(x.badges.syncing||x.badges.pending))?' ⟳':'')+'</button>':'')+(x.connected&&x.badges?' <span class="chip g" title="Groups (verified admin / kul)">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+((x.badges.syncing||x.badges.pending)?' ⟳':'')+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
       +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'🟢 online':'⚪ offline (saved)')+'</span>'
       +'<a class="btn s" style="text-decoration:none" href="https://wa.me/'+esc(x.number)+'" target="_blank" rel="noopener">💬 Message</a>'
       +'<button class="btn s" data-ntuser="'+esc(x.number)+'">📣 Notify</button></div>'}).join(''):'<div class="empty">Abhi koi user connected nahi hai.</div>';
@@ -568,7 +568,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     var items=(lastMetrics&&lastMetrics.sessions?lastMetrics.sessions.items:[])||[];
     box.innerHTML=items.length?items.map(function(x){
       return '<label class="sess" style="cursor:pointer;flex-wrap:wrap"><input type="checkbox" data-toolsel="'+esc(x.number)+'" '+(toolSelected[x.number]?'checked':'')+' style="width:18px;height:18px;accent-color:#8a4dff">'
-      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b> <span class="mut sm">+'+esc(x.number)+'</span>'+(x.badges?' <span class="chip">CH '+(x.badges.chCount||0)+'</span> <span class="chip g">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+'</span>':'')+'</span><span class="sp"></span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b> <span class="mut sm">+'+esc(x.number)+'</span>'+(x.badges?' <span class="chip">CH '+(x.badges.chCount||0)+(x.badges.attemptCount?'+'+x.badges.attemptCount+'?':'')+((x.badges.syncing||x.badges.pending)?' ⟳':'')+'</span> <span class="chip g">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+'</span>':'')+'</span><span class="sp"></span>'
       +'<span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'connected':'offline')+'</span></label>'}).join('')
       :'<div class="empty">Users load ho rahe hain…</div>';
     var n=toolSelList().length;

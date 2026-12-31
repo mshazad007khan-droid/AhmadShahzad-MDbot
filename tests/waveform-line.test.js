@@ -69,8 +69,8 @@ Module._load = orig;
 
     // 7) marker health + panel metrics mein
     const main = fs.readFileSync(path.join(R, 'main.js'), 'utf8');
-    assert.ok(main.includes("waveformLine: 'Waveform Line v1'"), 'marker');
-    assert.ok((main.match(/Waveform Line v1/g) || []).length >= 2, 'health + panel marker');
+    assert.ok(main.includes("waveformLine: 'Waveform Line v2'"), 'marker');
+    assert.ok((main.match(/Waveform Line v2/g) || []).length >= 2, 'health + panel marker');
 
     console.log('waveform-line ALL PASS');
 })().catch(e => { console.error(e); process.exit(1); });

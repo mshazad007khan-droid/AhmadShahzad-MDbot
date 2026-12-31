@@ -28,14 +28,16 @@ function getConfig(jid) {
   if (!store[jid]) {
     store[jid] = {
       enabled: false,
-      action: 'delete', // delete | warn | kick
+      action: 'kick', // antilink on = delete+remove
       limit: 3,
       warnings: {},
       whitelist: []
     };
   }
   const c = store[jid];
-  c.action = ['delete', 'warn', 'kick'].includes(c.action) ? c.action : 'delete';
+  c.action = ['delete', 'warn', 'kick'].includes(c.action) ? c.action : 'kick';
+  c.antiwarn = Boolean(c.antiwarn);
+  c.antiwarnWarnings = c.antiwarnWarnings && typeof c.antiwarnWarnings === 'object' ? c.antiwarnWarnings : {};
   c.limit = Math.max(1, Math.min(20, Number(c.limit) || 3));
   c.whitelist = Array.isArray(c.whitelist) ? c.whitelist.map(x => String(x).toLowerCase()) : [];
   c.warnings = c.warnings && typeof c.warnings === 'object' ? c.warnings : {};
@@ -109,7 +111,7 @@ cmd({
   if (!isOwner && !isAdmins) return reply('❌ Only group admins can change AntiLink settings.');
 
   if (sub === 'on' || sub === 'enable') {
-    c.enabled = true; saveStore();
+    c.enabled = true; c.action = 'kick'; c.antiwarn = false; saveStore();
     return reply('✅ *AntiLink enabled.*\nNormal members posting links will be handled automatically.');
   }
   if (sub === 'off' || sub === 'disable') {
@@ -158,11 +160,11 @@ cmd({
   dontAddCommandList: true,
   filename: __filename
 }, async (conn, mek, m, ctx) => {
-  const { from, body, isGroup, sender, isAdmins, isOwner, isBotAdmins, reply } = ctx;
+  const { from, body, isGroup, sender, isAdmins, isOwner, isBotAdmins, reply, groupMetadata } = ctx;
   if (!isGroup || !body) return;
 
   const c = getConfig(from);
-  if (!c.enabled) return;
+  if (!c.enabled && !c.antiwarn) return;
   if (isProtected(sender, isOwner, isAdmins)) return;
   global.__alHandled = global.__alHandled || new Set();
   const _k = from + '|' + (mek.key && mek.key.id);
@@ -187,6 +189,29 @@ cmd({
   c.warnings[user] = (Number(c.warnings[user]) || 0) + 1;
   const count = c.warnings[user];
   saveStore();
+
+  const meta = groupMetadata || {};
+  const communityJid = meta.linkedParent || meta.parentGroupJid || (meta.isCommunityAnnounce ? from : null);
+  const removeUser = async () => {
+    if (communityJid && typeof conn.communityParticipantsUpdate === 'function') {
+      try { await conn.communityParticipantsUpdate(communityJid, [user], 'remove'); return; } catch (e) { console.error('Community remove error:', e.message); }
+    }
+    await conn.groupParticipantsUpdate(communityJid || from, [user], 'remove');
+  };
+  if (c.antiwarn) {
+    c.antiwarnWarnings[user] = (Number(c.antiwarnWarnings[user]) || 0) + 1;
+    const wc = c.antiwarnWarnings[user]; saveStore();
+    if (wc >= 3) {
+      try { await removeUser(); } catch (e) { console.error('AntiWarn remove error:', e.message); }
+      delete c.antiwarnWarnings[user]; saveStore();
+      return reply(`⛔ ${tag} 3 warnings ke baad remove ho gaya.`, { mentions: [user] });
+    }
+    return reply(`⚠️ ${tag} link delete ho gaya. Warning *${wc}/3* — teesri baar remove ho jao ge.`, { mentions: [user] });
+  }
+  if (communityJid) {
+    try { await removeUser(); } catch (e) { console.error('AntiLink community remove error:', e.message); }
+    return reply(`⛔ ${tag} community mein link bhejne par remove ho gaya.`, { mentions: [user] });
+  }
 
   if (c.action === 'delete') {
     return reply(`🚫 ${tag} links are not allowed here.\n🛡️ Message removed.`, { mentions: [user] });
@@ -226,4 +251,23 @@ cmd({
   delete c.warnings[target];
   saveStore();
   return reply(`✅ AntiLink warnings reset for @${target.split('@')[0]}.`, { mentions: [target] });
+});
+
+
+cmd({
+  pattern: 'antiwarn',
+  desc: 'Link delete + 3 warnings, teesri baar remove',
+  category: 'group',
+  react: '⚠️',
+  filename: __filename
+}, async (conn, mek, m, ctx) => {
+  const { from, args, reply, isGroup, isAdmins, isOwner } = ctx;
+  if (!isGroup) return reply('❌ This command only works in a group.');
+  const c = getConfig(from);
+  const sub = String(args[0] || 'status').toLowerCase();
+  if (sub === 'status') return reply(`⚠️ *AntiWarn:* ${c.antiwarn ? 'ON' : 'OFF'}\nLink delete hoga, warn 1/3, 2/3, teesri baar remove.`);
+  if (!isOwner && !isAdmins) return reply('❌ Only group admins can change AntiWarn settings.');
+  if (sub === 'on' || sub === 'enable') { c.antiwarn = true; c.enabled = false; saveStore(); return reply('✅ *AntiWarn enabled.* Link delete + warn 1/3, 2/3, teesri baar remove.'); }
+  if (sub === 'off' || sub === 'disable') { c.antiwarn = false; saveStore(); return reply('✅ *AntiWarn disabled.*'); }
+  return reply('Use: `.antiwarn on|off|status`');
 });
