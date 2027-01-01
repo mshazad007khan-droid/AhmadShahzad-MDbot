@@ -20,3 +20,26 @@ tick();
 assert.strictEqual(reconnects, 1, 'ek atki command par reconnect hona chahiye');
 watchdog.detach('923001');
 console.log('ok - Inactive Fix v1 ek atki command par reconnect');
+
+// v2: status/newsletter upsert pending clear nahi karega
+let now2 = 5000000; const ev2 = new EventEmitter(); const ws2 = new EventEmitter();
+const conn2 = { ev: ev2, ws: ws2, user: { id: '923002@s.whatsapp.net' } };
+let rec2 = 0;
+const h2 = watchdog.attach(conn2, '923002', { now: () => now2, reconnect: () => { rec2++; } });
+ev2.emit('connection.update', { connection: 'open' }); now2 += 100000;
+ws2.emit('CB:message');
+ev2.emit('messages.upsert', { type: 'notify', messages: [{ key: { remoteJid: 'status@broadcast' }, message: {} }] });
+ev2.emit('messages.upsert', { type: 'append', messages: [{ key: { remoteJid: '123@newsletter' }, message: {} }] });
+now2 += 46000; h2.tick();
+assert.strictEqual(rec2, 1, 'status/newsletter upsert stall ko chhupa nahi sakta');
+watchdog.detach('923002');
+// v2 handler stuck
+let now3 = 9000000; const ev3 = new EventEmitter(); const ws3 = new EventEmitter();
+const conn3 = { ev: ev3, ws: ws3, user: { id: '923003@s.whatsapp.net' } };
+let rec3 = 0;
+const h3 = watchdog.attach(conn3, '923003', { now: () => now3, reconnect: () => { rec3++; } });
+ev3.emit('connection.update', { connection: 'open' }); now3 += 100000;
+conn3.__noteHandlerStart(); now3 += 91000; h3.tick();
+assert.strictEqual(rec3, 1, 'handler stuck par reconnect');
+watchdog.detach('923003');
+console.log('ok - Inactive Fix v2 status-upsert + handler stuck');
