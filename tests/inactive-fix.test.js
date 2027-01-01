@@ -58,3 +58,27 @@ ev4.emit('messages.upsert', { type:'append', messages:[{key:{remoteJid:'1@s.what
 now4 += 46000; h4.tick(); assert.strictEqual(rec4, 0, 'append upsert pending saaf kare');
 watchdog.detach('923004');
 console.log('ok - Inactive Fix v3 sync backlog false inactive nahi');
+
+// v4: apna message LID form mein fromMe=false aaye to pehchano
+const selfMsg = require('../lib/self-message');
+const conn5 = { user: { id: '923558153786:12@s.whatsapp.net' }, // user.lid ghayab
+    authState: { creds: { me: { id: '923558153786@s.whatsapp.net', lid: '777888999@lid' } } } };
+assert.strictEqual(selfMsg.isOwnMessage(
+    { key: { remoteJid: '923001234567@s.whatsapp.net', participant: '777888999:3@lid', fromMe: false } },
+    conn5, '923558153786'), true, 'creds.me.lid se apna message pehchano');
+assert.strictEqual(selfMsg.isOwnMessage(
+    { key: { remoteJid: '923001234567@lid', remoteJidAlt: '923001234567@s.whatsapp.net', participant: '111222333@lid', participantAlt: '923558153786@s.whatsapp.net', fromMe: false } },
+    conn5, '923558153786'), true, 'participantAlt PN se apna message pehchano');
+assert.strictEqual(selfMsg.isOwnMessage(
+    { key: { remoteJid: '923001234567@s.whatsapp.net', participant: '111222333@lid', fromMe: false } },
+    conn5, '923558153786', (v) => v === '111222333@lid' ? '923558153786@s.whatsapp.net' : ''), true, 'alias map se apna message pehchano');
+assert.strictEqual(selfMsg.isOwnMessage(
+    { key: { remoteJid: '923001234567@s.whatsapp.net', participant: '923001234567@s.whatsapp.net', fromMe: false } },
+    conn5, '923558153786'), false, 'dusre ka message apna nahi');
+assert.strictEqual(selfMsg.isOwnMessage(
+    { key: { remoteJid: '777888999@lid', fromMe: false } },
+    conn5, '923558153786'), true, 'self-chat LID apna hai');
+// v4: redeploy backlog command ki umar hadd
+assert.strictEqual(selfMsg.maxAgeSec(true), 600, 'prefix command 10 minute');
+assert.strictEqual(selfMsg.maxAgeSec(false), 120, 'aam message purani hadd');
+console.log('ok - Inactive Fix v4 LID self-message + backlog command');

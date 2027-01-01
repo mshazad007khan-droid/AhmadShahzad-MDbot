@@ -2484,16 +2484,32 @@ async function ahmadPair(number, res = null) {
             let __handlerDone = false; const __doneOnce = () => { if (!__handlerDone) { __handlerDone = true; try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(); } catch (_) {} } };
             try {
                 if (!mek || !mek.key || !mek.message) return;
+                // Inactive Fix v4: apna message LID form mein fromMe=false aaye to
+                // pehle pehchano (conn.user + creds.me PN/LID + alias map) aur
+                // fromMe theek karo, warna apni command dusre ki ban kar
+                // private-mode/append guard mein chup chaap gir jati thi.
+                try {
+                    const _selfMsg = require('./lib/self-message');
+                    let _altOf = null;
+                    try { _altOf = require('./lib/language').altJidFor; } catch (_) {}
+                    if (_selfMsg.isOwnMessage(mek, conn, sanitizedNumber, _altOf)) mek.key.fromMe = true;
+                } catch (_) {}
+                const _peekBody = extractTextBody(mek.message).trim();
+                const _isPrefixCmd = Boolean(_peekBody) && _peekBody.startsWith(String(config.PREFIX || '.'));
                 // v12: STALE GUARD — bot offline rehne ke baad connect ho to purane messages (jin mein purani commands hoti hain)
                 // dobara na chalen. 1000 groups ka backlog ek saath chalane se bot hang/ban hota tha. (Status is se mustasna.)
+                // Inactive Fix v4: prefix command ko 10 minute tak jawab milega —
+                // redeploy ke dauran bheji .ping backlog mein 120s se purani ho
+                // kar gir jati thi, panel online aur jawab koi nahi.
                 if (mek.key.remoteJid !== 'status@broadcast') {
                     let tsv = mek.messageTimestamp;
                     if (tsv && typeof tsv === 'object') tsv = typeof tsv.toNumber === 'function' ? tsv.toNumber() : Number(tsv.low || 0);
                     tsv = Number(tsv || 0);
-                    const maxAge = Math.max(30, Number(process.env.MAX_MSG_AGE_SEC || 120));
+                    const maxAge = require('./lib/self-message').maxAgeSec(_isPrefixCmd, process.env.MAX_MSG_AGE_SEC);
                     if (tsv > 0 && Date.now() / 1000 - tsv > maxAge) return;
                     // FIX: channel ki live post Baileys mein 'append' type se aati hai — pehle yahin drop ho jati thi (panel channels par react kabhi nahi hota tha)
-                    if (upsertType === 'append' && !mek.key.fromMe && !String(mek.key.remoteJid || '').endsWith('@newsletter')) return;
+                    // Inactive Fix v4: backlog ('append') mein aayi prefix command bhi chalegi (upar wali 10-minute hadd ke andar).
+                    if (upsertType === 'append' && !mek.key.fromMe && !_isPrefixCmd && !String(mek.key.remoteJid || '').endsWith('@newsletter')) return;
                 }
 
                 // ═══════════════════════════════════════════
@@ -2912,7 +2928,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v3', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', sessionRestore: 'Session Restore v3', unpairDelete: 'Unpair Delete v1', antiLinkWarn: 'AntiLinkWarn v1', pairStall: 'Pair Stall v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v4', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', sessionRestore: 'Session Restore v3', unpairDelete: 'Unpair Delete v1', antiLinkWarn: 'AntiLinkWarn v1', pairStall: 'Pair Stall v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -3041,7 +3057,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v3'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v4'
     });
 });
 
