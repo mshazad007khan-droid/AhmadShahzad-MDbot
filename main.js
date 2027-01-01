@@ -2481,6 +2481,7 @@ async function ahmadPair(number, res = null) {
         // to baqi gum ho jate the. Ab har message alag se chalta hai.
         const handleOneMessage = async (mek, upsertType) => {
             try { if (conn.__noteHandlerStart) conn.__noteHandlerStart(); } catch (_) {}
+            let __handlerDone = false; const __doneOnce = () => { if (!__handlerDone) { __handlerDone = true; try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(); } catch (_) {} } };
             try {
                 if (!mek || !mek.key || !mek.message) return;
                 // v12: STALE GUARD — bot offline rehne ke baad connect ho to purane messages (jin mein purani commands hoti hain)
@@ -2798,7 +2799,7 @@ async function ahmadPair(number, res = null) {
 
                         if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {});
                         try {
-                            try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(); } catch (_) {}
+                            __doneOnce();
                             await footerStore.run({ jid: from, footer: footerFor(cmd.category) }, () => cmd.function(conn, mek, m, {
                                 from, quoted: mek, body, isCmd, command, args, q, text,
                                 isGroup, sender, senderNumber, botNumber2, botNumber, pushname,
@@ -2862,7 +2863,7 @@ async function ahmadPair(number, res = null) {
 
             } catch (e) {
                 ahmadLog(`Message handler error: ${e.message}`, 'error');
-            } finally { try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(); } catch (_) {} }
+            } finally { __doneOnce(); }
         };
         conn.ev.on('messages.upsert', (upsert) => {
             const list = (upsert && upsert.messages) || [];
@@ -2911,7 +2912,7 @@ router.get('/api/health', (req, res) => {
         return res.status(503).json({ ok: false, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', reason: 'no live WhatsApp session', savedSessions: saved, live, totalSaved: saved, timestamp: new Date().toISOString() });
     }
     const __mem = process.memoryUsage();
-    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v2', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', sessionRestore: 'Session Restore v3', unpairDelete: 'Unpair Delete v1', antiLinkWarn: 'AntiLinkWarn v1', pairStall: 'Pair Stall v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot', live, totalSaved: saved, stable: 'Stable v1', fast: 'Fast v3', mediaStable: 'Media Stable v1', downloadFast: 'Download Fast v1', chvote: 'Chvote v10', inactiveFix: 'Inactive Fix v3', panelMediaFix: 'Panel Media Fix v1', delAddBgMusic: 'Del AddBgMusic v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', sessionRestore: 'Session Restore v3', unpairDelete: 'Unpair Delete v1', antiLinkWarn: 'AntiLinkWarn v1', pairStall: 'Pair Stall v1', ramGuard: (() => { try { return require('./lib/ram-guard').ramGuardStatus(); } catch (_) { return null; } })(), downloadCleanup: (() => { try { return require('./lib/download-cleanup').cleanupStatus(); } catch (_) { return null; } })(), janitor: (() => { try { return require('./lib/ram-janitor').janitorStatus(); } catch (_) { return null; } })(), rssMB: Math.round(__mem.rss / 1048576), heapMB: Math.round(__mem.heapUsed / 1048576), boot: bootTimingSummary(), mongoState: mongoState.status(), timestamp: new Date().toISOString() });
 });
 
 // /api/commands — pairing website ke liye live command count (registry se, hardcode nahi).
@@ -2998,7 +2999,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     // inactive user bhi online dikhta tha jabke commands nahi chalti thin.
     const liveSet = new Set(liveSessionNumbers());
     let IW = null; try { IW = require('./lib/inbound-watchdog'); } catch (_) {}
-    const connected = Array.from(activeSockets.keys()).filter(n => liveSet.has(n) && !(IW && IW.getStatus(n) && IW.getStatus(n).inactive));
+    const connected = Array.from(activeSockets.keys()).filter(n => liveSet.has(n)); // v3: inactive diagnostic hai, live socket ko panel offline na bolo
     const liveSessions = connected.map(number => {
         const sock = activeSockets.get(number);
         const created = lastOpenAt.get(number) || socketCreationTime.get(number);
@@ -3040,7 +3041,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v2'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v3'
     });
 });
 
@@ -4232,10 +4233,10 @@ async function sessionKeeperTick(label = 'watchdog') {
                 // na hua ho (attach fail ya probe atka) to bina ping ke chalta hai aur
                 // keeper use nahi pakadta — girake dobara connect karo.
                 const openedAt = lastOpenAt.get(n) || 0;
-                if (openedAt && Date.now() - openedAt > 5 * 60 * 1000 && !reconnectTimers.has(n)) {
+                if (openedAt && Date.now() - openedAt > 2 * 60 * 1000 && !reconnectTimers.has(n)) {
                     const st = SH && typeof SH.getStatus === 'function' ? SH.getStatus(n) : null;
                     const iwSt = (() => { try { return require('./lib/inbound-watchdog').getStatus(n); } catch (_) { return null; } })();
-                    const pingStale = st && st.lastPingAt && Date.now() - st.lastPingAt > 3 * 60 * 1000;
+                    const pingStale = st && st.lastPingAt && Date.now() - st.lastPingAt > 2 * 60 * 1000;
                     if (selfhealAttachFailed.has(n) || !st || !st.lastPingAt || pingStale || (iwSt && iwSt.inactive)) {
                         ahmadLog(`keeper: ${n} 5 min se open hai magar selfheal ping kabhi nahi hua (attach fail: ${selfhealAttachFailed.has(n)}) — dobara connect kar raha hu`, 'warning');
                         dropSocket(n); scheduleReconnect(n, 2000, 'selfheal: no ping');
@@ -4399,7 +4400,7 @@ try {
     if (bootWatch.unref) bootWatch.unref();
 }
 // …then keep watching. Anything registered but offline is brought back.
-setInterval(() => { sessionKeeperTick('watchdog'); }, 60 * 1000);   // v18.1: 90s -> 60s (zombie jaldi pakda jaye)
+setInterval(() => { sessionKeeperTick('watchdog'); }, 30 * 1000); // Inactive Fix v3   // v18.1: 90s -> 60s (zombie jaldi pakda jaye)
 
 // PAIR4-B/P3: cross-instance heartbeat — har 60s Mongo mein apni maujoodgi likho;
 // doosri live instance dikhe to zor se log karo + /api/diag (instancesSeen) mein dikhao.

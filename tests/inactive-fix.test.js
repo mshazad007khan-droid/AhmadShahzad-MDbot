@@ -27,7 +27,7 @@ const conn2 = { ev: ev2, ws: ws2, user: { id: '923002@s.whatsapp.net' } };
 let rec2 = 0;
 const h2 = watchdog.attach(conn2, '923002', { now: () => now2, reconnect: () => { rec2++; } });
 ev2.emit('connection.update', { connection: 'open' }); now2 += 100000;
-ws2.emit('CB:message');
+ws2.emit('CB:message'); ws2.emit('CB:message'); ws2.emit('CB:message');
 ev2.emit('messages.upsert', { type: 'notify', messages: [{ key: { remoteJid: 'status@broadcast' }, message: {} }] });
 ev2.emit('messages.upsert', { type: 'append', messages: [{ key: { remoteJid: '123@newsletter' }, message: {} }] });
 now2 += 46000; h2.tick();
@@ -43,3 +43,18 @@ conn3.__noteHandlerStart(); now3 += 91000; h3.tick();
 assert.strictEqual(rec3, 1, 'handler stuck par reconnect');
 watchdog.detach('923003');
 console.log('ok - Inactive Fix v2 status-upsert + handler stuck');
+
+// v3: connect ke baad sync backlog healthy session ko inactive na bole
+let now4 = 20000000; const ev4 = new EventEmitter(); const ws4 = new EventEmitter();
+const conn4 = { ev: ev4, ws: ws4, user: { id: '923004@s.whatsapp.net' } };
+let rec4 = 0; const h4 = watchdog.attach(conn4, '923004', { now: () => now4, reconnect: () => { rec4++; } });
+ev4.emit('connection.update', { connection: 'open' });
+for (let i=0;i<50;i++) ws4.emit('CB:message');
+now4 += 100000; h4.tick();
+assert.strictEqual(rec4, 0, 'sync backlog par reconnect nahi');
+assert.strictEqual(watchdog.getStatus('923004').inactive, false);
+ws4.emit('CB:message'); ws4.emit('CB:message');
+ev4.emit('messages.upsert', { type:'append', messages:[{key:{remoteJid:'1@s.whatsapp.net'},message:{}},{key:{remoteJid:'2@s.whatsapp.net'},message:{}}] });
+now4 += 46000; h4.tick(); assert.strictEqual(rec4, 0, 'append upsert pending saaf kare');
+watchdog.detach('923004');
+console.log('ok - Inactive Fix v3 sync backlog false inactive nahi');
