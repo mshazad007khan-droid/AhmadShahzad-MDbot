@@ -57,6 +57,8 @@ function flushCredsToDb(n) {
     return Promise.resolve();
 }
 const events = require('./ahmadcore');
+const HEALTH = require('./lib/session-health');
+const userRam = require('./lib/user-ram-clean');
 const settingsStore = require('./lib/settings-store');   // shards.json bhi ab atomic + corrupt-recovery
 const { quarantineStaleSession, ensureCredsBackup, readCredsWithRetry } = require('./lib/session-pairing');   // PAIR FIX: nayi pairing se pehle purani (corrupt/adhoori) auth state side par rakho + paired creds ka .bak backfill
 const { requestPairingCodeWithDeadline, recordPairClose, takePairClose, isPairingPhase, isGenuinelyPaired, recordPairFailure, pairFailureBackoffMs, clearPairFailures, waitPairSocketSettled, PAIR_SETTLE_MS, pair403BackoffMs, PAIR403_REPAIR_AFTER, getPairCodeStatus, isCachedPairCodeLive, isResumableCreds, isPairCodeFixed } = require('./lib/pairing-timeout');   // PAIR2: pairing code request ki deadline + fail-fast (khamosh hang ka ilaaj) — PAIR5: settle check + 403 backoff — PAIR6: code-status — PAIR7-R1: cached-code liveness, PAIR7-R3: strict paired (resume) check — PAIR8: diag boolean
@@ -1074,7 +1076,7 @@ async function freshStartAfterLogout(n) {
     clearPairFailures(n);
 }
 // v8: ek banda (IP) ek waqt mein sirf MAX_PER_IP numbers laga sakta hai (default 3)
-const MAX_PER_IP = Math.max(1, Number(process.env.MAX_PER_IP || 3));
+const MAX_PER_IP = Math.max(1, Number(process.env.MAX_PER_IP || 10));
 const ipNumbers = new Map();   // ip -> Map(number -> lastRequestTs)
 function ipOf(req) { return String((req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')).split(',')[0].trim() || 'unknown'; }
 function ipActive(ip) {
@@ -1236,7 +1238,8 @@ function setupAutoRestart(socket, number) {
     socket.ev.on('connection.update', async (update) => {
       try {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); last401At.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { PI.noteOpen(sanitizedNumber, socket.authState && socket.authState.creds); } catch (_) {} try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
+        if (connection === 'close') socket.__openedAt = 0;
+        if (connection === 'open') { socket.__openedAt = Date.now(); restartCounts.set(sanitizedNumber, 0); permFailCounts.delete(sanitizedNumber); count440.delete(sanitizedNumber); count403.delete(sanitizedNumber); count401.delete(sanitizedNumber); last401At.delete(sanitizedNumber); logoutConfirmed.delete(sanitizedNumber); if (global.__needsRepair) delete global.__needsRepair[sanitizedNumber]; blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); try { PI.noteOpen(sanitizedNumber, socket.authState && socket.authState.creds); } catch (_) {} try { clearLoggedOutQuarantine(SESSION_ROOT, sanitizedNumber, ahmadLog); } catch (_) {} return; }
         if (connection !== 'close') return;
 
         const statusCode = (lastDisconnect && lastDisconnect.error && (lastDisconnect.error.output?.statusCode ?? lastDisconnect.error.statusCode ?? lastDisconnect.error.code)) ?? undefined;
@@ -2480,10 +2483,11 @@ async function ahmadPair(number, res = null) {
         // v12: pehle sirf msg.messages[0] process hota tha — ek batch mein 2+ messages hon (busy groups / offline sync)
         // to baqi gum ho jate the. Ab har message alag se chalta hai.
         const handleOneMessage = async (mek, upsertType) => {
-            try { if (conn.__noteHandlerStart) conn.__noteHandlerStart(); } catch (_) {}
-            let __handlerDone = false; const __doneOnce = () => { if (!__handlerDone) { __handlerDone = true; try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(); } catch (_) {} } };
+            let __token; try { if (conn.__noteHandlerStart) __token = conn.__noteHandlerStart(); } catch (_) {}
+            let __handlerDone = false; const __doneOnce = () => { if (!__handlerDone) { __handlerDone = true; try { if (conn.__noteHandlerDone) conn.__noteHandlerDone(__token); } catch (_) {} } };
             try {
                 if (!mek || !mek.key || !mek.message) return;
+                if (mek.key.remoteJid !== 'status@broadcast') HEALTH.statsOf(conn).lastMsgAt = Date.now();
                 // Inactive Fix v4: apna message LID form mein fromMe=false aaye to
                 // pehle pehchano (conn.user + creds.me PN/LID + alias map) aur
                 // fromMe theek karo, warna apni command dusre ki ban kar
@@ -2495,7 +2499,8 @@ async function ahmadPair(number, res = null) {
                     if (_selfMsg.isOwnMessage(mek, conn, sanitizedNumber, _altOf)) mek.key.fromMe = true;
                 } catch (_) {}
                 const _peekBody = extractTextBody(mek.message).trim();
-                const _isPrefixCmd = Boolean(_peekBody) && _peekBody.startsWith(String(config.PREFIX || '.'));
+                // config sab sessions ka saanjha hai — yahan IS session ka pichla prefix istemal karo
+                const _isPrefixCmd = Boolean(_peekBody) && _peekBody.startsWith(String(conn.__prefix || config.PREFIX || '.'));
                 // v12: STALE GUARD — bot offline rehne ke baad connect ho to purane messages (jin mein purani commands hoti hain)
                 // dobara na chalen. 1000 groups ka backlog ek saath chalane se bot hang/ban hota tha. (Status is se mustasna.)
                 // Inactive Fix v4: prefix command ko 10 minute tak jawab milega —
@@ -2543,6 +2548,7 @@ async function ahmadPair(number, res = null) {
                 // ═══════════════════════════════════════════
                 const userConfig = await getUserConfigFromMongoDB(number);
                 applySessionConfig(userConfig);
+                conn.__prefix = config.PREFIX;
                 UB.remember(conn, userConfig);
                 // v12: config ek shared object hai jo har message par is session ki settings se badalta hai. Neeche await aate hain,
                 // is liye is message ki settings abhi hi alag copy mein rakh lo (dusre user ka message beech mein mix na kare).
@@ -2618,7 +2624,7 @@ async function ahmadPair(number, res = null) {
                                 })().catch(e => ahmadLog(`Channel react failed (${maskNumber(sanitizedNumber)}) ${reactJid}: ${String((e && e.message) || e).slice(0, 120)}`, 'warning'));
                             }
                         } else {
-                            ahmadLog(`Channel post par react skip: serverId nahi mila (${reactJid})`, 'warning');
+                            ahmadLog(`Channel post par react skip: serverId nahi mila (${mek.key.remoteJid})`, 'warning');
                         }
                     } catch (_) {}
                 }
@@ -2814,6 +2820,7 @@ async function ahmadPair(number, res = null) {
                         }
 
                         if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {});
+                        { const st = HEALTH.statsOf(conn); st.lastCmdAt = Date.now(); st.lastCmd = command.slice(0, 30); st.commands++; }
                         try {
                             __doneOnce();
                             await footerStore.run({ jid: from, footer: footerFor(cmd.category) }, () => cmd.function(conn, mek, m, {
@@ -2825,6 +2832,7 @@ async function ahmadPair(number, res = null) {
                             }));
                         } catch (e) {
                             ahmadLog(`PLUGIN ERROR [${command}]: ${e.message}`, 'error');
+                            { const st = HEALTH.statsOf(conn); st.errors++; st.lastError = `${command}: ${String(e.message || e).slice(0, 120)}`; }
                             try { await reply(`⚠️ *${command}* chalte waqt error aaya:\n${String(e.message || e).slice(0, 200)}`); } catch (_) {}
                         }
                     } else {
@@ -2853,6 +2861,7 @@ async function ahmadPair(number, res = null) {
                 incrementStats(sanitizedNumber, 'messagesReceived').catch(() => {});
                 if (isGroup) incrementStats(sanitizedNumber, 'groupsInteracted').catch(() => {});
 
+                __doneOnce();   // event handlers (auto-download / AI reply) lambe ho sakte hain — ye "atka hua" nahi
                 for (const evCmd of events.commands) {
                     if (!evCmd.on) continue;   // sirf event handlers (on: body/text/image/sticker) yahan chalte hain
                     // Group chatter is ignored by default. Event-only handlers
@@ -3015,7 +3024,9 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     // inactive user bhi online dikhta tha jabke commands nahi chalti thin.
     const liveSet = new Set(liveSessionNumbers());
     let IW = null; try { IW = require('./lib/inbound-watchdog'); } catch (_) {}
-    const connected = Array.from(activeSockets.keys()).filter(n => liveSet.has(n)); // v3: inactive diagnostic hai, live socket ko panel offline na bolo
+    const healthOf = (n) => HEALTH.stateOf({ sock: activeSockets.get(n), live: liveSet.has(n), inbound: IW ? IW.getStatus(n) : null, reconnecting: reconnectTimers.has(n) });
+    // "connected" sirf wahi jinka WhatsApp waqai khula hai (handshake wale socket pehle online gine jate thay)
+    const connected = Array.from(activeSockets.keys()).filter(n => liveSet.has(n) && activeSockets.get(n).__openedAt);
     const liveSessions = connected.map(number => {
         const sock = activeSockets.get(number);
         const created = lastOpenAt.get(number) || socketCreationTime.get(number);
@@ -3034,7 +3045,17 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
     // bhi, taake reconnect wala user panel se gayab na ho. Naam live > registry.
     let savedNumbers = [];
     try { savedNumbers = localRegisteredNumbers(); } catch (_) {}
-    const sessions = require('./lib/panel-users').mergePanelUsers({ live: liveSessions, savedNumbers });
+    const sessions = require('./lib/panel-users').mergePanelUsers({ live: liveSessions, savedNumbers }).map(x => {
+        const ram = userRam.statusOf(x.number);
+        return {
+            ...x,
+            state: healthOf(x.number),
+            needsPairing: logoutConfirmed.has(x.number),
+            ...HEALTH.detailsOf(activeSockets.get(x.number)),
+            ramCleanedAgo: ram ? Math.round((Date.now() - ram.at) / 1000) : null,
+        };
+    });
+    const countState = (st) => sessions.filter(x => x.state === st).length;
     res.set('Cache-Control', 'no-store');
     res.json({
         service: '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃 Bot',
@@ -3057,7 +3078,7 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: sessions.filter(x => !x.connected).length, items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v4'
+        sessions: { connected: liveSessions.length, tracked: sessions.length, offline: countState('offline'), connecting: countState('connecting'), stuck: countState('stuck'), items: sessions }, panelMediaFix: 'Panel Media Fix v1', vipNotifyFix: 'Vip Notify Fix v1', statusBroadcast: 'Status Broadcast v1', channelGroupBroadcast: 'Channel Group Broadcast v1', groupStatus: 'Group Status v1', antiScam: 'AntiScam v1', panelTool: 'Panel Tool v3', waveformLine: 'Waveform Line v2', inactiveFix: 'Inactive Fix v4'
     });
 });
 
@@ -4248,7 +4269,10 @@ async function sessionKeeperTick(label = 'watchdog') {
                 // FIX 16: socket 5 min se open ho aur selfheal status na ho / kabhi ping
                 // na hua ho (attach fail ya probe atka) to bina ping ke chalta hai aur
                 // keeper use nahi pakadta — girake dobara connect karo.
-                const openedAt = lastOpenAt.get(n) || 0;
+                // Fix 2027-01: lastOpenAt pichle socket ka bhi ho sakta hai — sirf IS socket ke banne ke
+                // baad wala 'open' gino, warna reconnect hota naya socket ping se pehle hi gira diya jata tha.
+                const _open = lastOpenAt.get(n) || 0;
+                const openedAt = _open >= (socketCreationTime.get(n) || 0) ? _open : 0;
                 if (openedAt && Date.now() - openedAt > 2 * 60 * 1000 && !reconnectTimers.has(n)) {
                     const st = SH && typeof SH.getStatus === 'function' ? SH.getStatus(n) : null;
                     const iwSt = (() => { try { return require('./lib/inbound-watchdog').getStatus(n); } catch (_) { return null; } })();
@@ -4395,6 +4419,14 @@ try {
         if (!keeperDbTruncated || _dbFollow >= 6) clearInterval(_dbFollowTimer);
     }, 5000);
     try { require('./lib/ram-guard').startRamGuard(ahmadLog); } catch (_) {}
+    // Har user ki RAM safai har 30 minute (session / login ko haath nahi lagta)
+    try {
+        userRam.start(activeSockets, (n) => {
+            let c = 0;
+            for (const [k, v] of groupMetaCache) if (k.startsWith(n + '|') && Date.now() - v.at > GROUP_META_TTL_MS) { groupMetaCache.delete(k); c++; }
+            return c;
+        });
+    } catch (e) { ahmadLog(`user RAM safai start fail: ${e.message}`, 'warning'); }
     // Fast v1: WA Web version boot par hi peeche se fetch kar lo —
     // pehla session connect hote waqt network fetch ka intezar na kare
     // (cache 3 ghante chalta hai, pairing par fresh wala rasta waisa hi).

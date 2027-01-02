@@ -83,9 +83,9 @@ cmd({
     try {
         await ctx.reply('🌫️ Blur kar raha hun…');
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/blur_${Date.now()}`);
+        const out = `./tmp/blurout_${Date.now()}.png`;
         try {
             const sharp = require('sharp');
-            const out = `./tmp/blurout_${Date.now()}.png`;
             await sharp(filePath).blur(15).png().toFile(out);
             await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🌫️ Blurred' }, { quoted: mek });
         } finally {
@@ -112,9 +112,9 @@ cmd({
     if (!img) return ctx.reply('❌ Image pe reply karo.');
     try {
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/sepia_${Date.now()}`);
+        const out = `./tmp/sepiaout_${Date.now()}.png`;
         try {
             const sharp = require('sharp');
-            const out = `./tmp/sepiaout_${Date.now()}.png`;
             await sharp(filePath).modulate({ saturation: 0.5 }).tint({ r: 112, g: 66, b: 20 }).png().toFile(out);
             await conn.sendMessage(ctx.from, { image: { url: out }, caption: '🟤 Sepia' }, { quoted: mek });
         } finally {
@@ -143,9 +143,9 @@ cmd({
     const mode = (ctx.q || 'h').trim().toLowerCase();
     try {
         const filePath = await conn.downloadAndSaveMediaMessage({ msg: img, mtype: 'imageMessage' }, `./tmp/flip_${Date.now()}`);
+        const out = `./tmp/flipout_${Date.now()}.png`;
         try {
             const sharp = require('sharp');
-            const out = `./tmp/flipout_${Date.now()}.png`;
             let pipeline = sharp(filePath);
             if (mode === 'v') pipeline = pipeline.flip();
             else pipeline = pipeline.flop();
@@ -405,7 +405,9 @@ cmd({
     const mentioned = mek.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
     const target = mentioned[0] || mek.message?.extendedTextMessage?.contextInfo?.participant || ctx.sender;
     const num = target.split('@')[0];
-    const [status] = await conn.fetchStatus(target).catch(() => [{}]);
+    const [statusRow] = [].concat(await conn.fetchStatus(target).catch(() => []) || []);
+    // Baileys v7: [{ id, status: { status, setAt } }]
+    const status = typeof statusRow?.status === 'object' ? statusRow.status : statusRow;
     let pp = '';
     try { pp = await conn.profilePictureUrl(target, 'image'); } catch {}
 

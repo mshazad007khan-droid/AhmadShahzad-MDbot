@@ -468,7 +468,9 @@ cmd({
     const mentioned = mek.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
     const target = mentioned[0] || mek.message?.extendedTextMessage?.contextInfo?.participant || ctx.sender;
     const num = target.split('@')[0];
-    const [status] = await conn.fetchStatus(target).catch(() => [{}]);
+    const [statusRow] = [].concat(await conn.fetchStatus(target).catch(() => []) || []);
+    // Baileys v7: [{ id, status: { status, setAt } }]
+    const status = typeof statusRow?.status === 'object' ? statusRow.status : statusRow;
     let pp = '';
     try { pp = await conn.profilePictureUrl(target, 'image'); } catch {}
 

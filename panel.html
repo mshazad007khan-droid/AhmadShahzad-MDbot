@@ -354,7 +354,7 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
   function pick(o,keys){for(var i=0;i<keys.length;i++){var v=o&&o[keys[i]];if(v!=null&&typeof v!=='object')return v}return null}
   function renderStats(m){
     var s=m.sessions||{},mem=m.memory||{},sys=m.system||{},st=m.stats||m.counters||{};
-    var cards=[['📱','Connected',s.connected,'sessions online'],['🗂️','Total tracked',s.tracked,'numbers'],['⏱️','Uptime',null,'',dur(m.processUptimeSeconds)],['💾','RAM',mem.rssMB,'MB used']];
+    var cards=[['📱','Connected',s.connected,'sessions online'],['🗂️','Total tracked',s.tracked,'numbers'],['⏱️','Uptime',null,'',dur(m.processUptimeSeconds)],['💾','RAM',mem.rssMB,'MB used'],['🔄','Connecting',s.connecting||0,'jud rahe hain'],['⚠️','Atke hue',s.stuck||0,'khud reconnect honge'],['⚪','Offline',s.offline||0,'saved']];
     var cmds=pick(m,['commandsUsed','commands','totalCommands'])!=null?pick(m,['commandsUsed','commands','totalCommands']):pick(st,['commandsUsed','commands','totalCommands']);
     var msgs=pick(m,['messagesProcessed','messages','totalMessages'])!=null?pick(m,['messagesProcessed','messages','totalMessages']):pick(st,['messagesProcessed','messages','totalMessages']);
     if(cmds!=null)cards.push(['⚡','Commands used',cmds,'total']);
@@ -366,9 +366,16 @@ input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(24,200,255,.15)}
     $('sessList').innerHTML=items.length?items.map(function(x){
       var when=x.firstSeenAt?new Date(x.firstSeenAt).toLocaleDateString():'';
       var last=x.connected?'abhi online':(x.lastConnectedAt?ago(x.lastConnectedAt):'');
+      var STATES={online:'🟢 online',connecting:'🟡 connecting',stuck:'🔴 atka hua',offline:'⚪ offline (saved)'};
+      var stateText=x.needsPairing?'🔴 dobara pair karein':(STATES[x.state]||(x.connected?STATES.online:STATES.offline));
+      var secs=function(v){return v==null?null:(v<60?v+'s':v<3600?Math.floor(v/60)+'m':Math.floor(v/3600)+'h')+' pehle'};
+      var info=[];
+      if(x.connected){info.push('msg: '+(secs(x.lastMessageAgo)||'abhi tak nahi'));info.push('cmd: '+(x.lastCommand?'.'+x.lastCommand+' ('+secs(x.lastCommandAgo)+')':'abhi tak nahi'));info.push('total cmd: '+(x.commands||0));}
+      if(x.errors)info.push('errors: '+x.errors+' — '+x.lastError);
+      if(x.ramCleanedAgo!=null)info.push('RAM safai: '+secs(x.ramCleanedAgo));
       return '<div class="sess" style="flex-wrap:wrap"><span class="dot'+(x.connected?'':' off')+'"></span>'
-      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.connected?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Verified Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+((x.badges&&x.badges.chCount)||0)+((x.badges&&x.badges.attemptCount)?'+'+x.badges.attemptCount+'?':'')+((x.badges&&(x.badges.syncing||x.badges.pending))?' ⟳':'')+'</button>':'')+(x.connected&&x.badges?' <span class="chip g" title="Groups (verified admin / kul)">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+((x.badges.syncing||x.badges.pending)?' ⟳':'')+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span></span>'
-      +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+(x.connected?'🟢 online':'⚪ offline (saved)')+'</span>'
+      +'<span><b>👤 '+esc(x.name||'Unknown')+'</b>'+(x.connected?' <button class="chip" data-chuser="'+esc(x.number)+'" style="background:#f5c542;color:#111;cursor:pointer;border:0" title="Verified Channel Admin/Owner — tap karke channels dekho aur post karo">CH '+((x.badges&&x.badges.chCount)||0)+((x.badges&&x.badges.attemptCount)?'+'+x.badges.attemptCount+'?':'')+((x.badges&&(x.badges.syncing||x.badges.pending))?' ⟳':'')+'</button>':'')+(x.connected&&x.badges?' <span class="chip g" title="Groups (verified admin / kul)">GR '+(x.badges.grCount||0)+'/'+(x.badges.grTotal||0)+((x.badges.syncing||x.badges.pending)?' ⟳':'')+'</span>':'')+'<br><span class="mut sm">+'+esc(x.number)+(when?' · connect: '+esc(when):'')+(last?' · '+esc(last):'')+'</span>'+(info.length?'<br><span class="mut sm">'+esc(info.join(' · '))+'</span>':'')+'</span>'
+      +'<span class="sp"></span><span class="chip '+(x.connected?'g':'')+'">'+stateText+'</span>'
       +'<a class="btn s" style="text-decoration:none" href="https://wa.me/'+esc(x.number)+'" target="_blank" rel="noopener">💬 Message</a>'
       +'<button class="btn s" data-ntuser="'+esc(x.number)+'">📣 Notify</button></div>'}).join(''):'<div class="empty">Abhi koi user connected nahi hai.</div>';
     renderNtUsers(items);

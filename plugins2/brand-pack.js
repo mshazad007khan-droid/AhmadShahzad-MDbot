@@ -138,7 +138,9 @@ cmd({
     let pp = '';
     try { pp = await conn.profilePictureUrl(conn.user.id, 'image'); } catch {}
 
-    const [status] = await conn.fetchStatus(conn.user.id).catch(() => [{}]);
+    const [statusRow] = [].concat(await conn.fetchStatus(conn.user.id).catch(() => []) || []);
+    // Baileys v7: [{ id, status: { status, setAt } }]
+    const status = typeof statusRow?.status === 'object' ? statusRow.status : statusRow;
 
     const text = [
         `🤖 *${config.BOT_NAME || '𝐀𝐡𝐦𝐚𝐝𝐒𝐡𝐚𝐡𝐳𝐚𝐝-𝐌𝐃'} BOT INFO*`,
